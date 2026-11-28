@@ -1,0 +1,37 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct PaletteFlashBlock {
+    float4 u_flash_color_amt;
+    float4 u_lut_params;
+};
+
+struct main0_out {
+    float4 o_color [[color(0)]];
+};
+
+struct main0_in {
+    float4 v_color [[user(locn0)]];
+    float2 v_uv [[user(locn1)]];
+};
+
+fragment main0_out main0(main0_in in [[stage_in]],
+                         constant PaletteFlashBlock& _28 [[buffer(0)]],
+                         texture2d<float> u_sprite_tex [[texture(0)]],
+                         texture2d<float> u_palette_lut [[texture(1)]],
+                         sampler u_sprite_texSmplr [[sampler(0)]],
+                         sampler u_palette_lutSmplr [[sampler(1)]]) {
+    main0_out out = {};
+    float4 texel = u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv);
+    if (texel.w <= _28.u_lut_params.z) {
+        out.o_color = float4(0.0);
+        return out;
+    }
+    float3 lut_rgb = u_palette_lut.sample(u_palette_lutSmplr, float2(texel.x, _28.u_lut_params.x)).xyz;
+    float3 base_rgb = mix(texel.xyz, lut_rgb, float3(_28.u_lut_params.y)) * in.v_color.xyz;
+    float3 final_rgb = mix(base_rgb, _28.u_flash_color_amt.xyz, float3(_28.u_flash_color_amt.w));
+    out.o_color = float4(final_rgb, texel.w * in.v_color.w);
+    return out;
+}

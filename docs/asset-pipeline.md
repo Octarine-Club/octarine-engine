@@ -1,6 +1,6 @@
 # Asset pipeline
 
-How Octarine discovers, processes, and loads project assets — the dev-time
+How Octarine discovers, processes, and loads project assets - the dev-time
 filesystem scan, the bake step that emits `asset_manifest.lua`, and the
 runtime resolution path used by both dev builds and shipped bundles.
 
@@ -24,7 +24,7 @@ Two ways the catalog gets populated:
 | **Filesystem scan** | Dev builds; bake step | Recursively walks the project directory, classifies files by extension, parses `.meta` sidecars, emits one `CatalogEntry` per asset. |
 | **Manifest load** | Shipped builds (`OCTARINE_SHIPPED=ON`); dev override `--use-manifest` | Reads `asset_manifest.lua` directly from `asset_bundle.pak` (or project root via SDL_IO if loose assets are permitted), restoring entries verbatim without a filesystem walk. See [`docs/security.md`](security.md). |
 
-The shipped manifest is produced by the **bake step** (§ 4) — a headless run
+The shipped manifest is produced by the **bake step** (§ 4) - a headless run
 that scans the project, validates every asset reference, optionally packs
 atlases / rasterizes glyphs / normalizes audio, then writes
 `asset_manifest.lua`.
@@ -44,12 +44,13 @@ default still produce a catalog entry as long as the extension matches.
 | UI View | `.oxml` | Project-relative path / stem (validated on `-m bake`; hot-reloaded in dev). |
 | UI Style | `.oss` | Project-relative path / stem (validated on `-m bake`; hot-reloaded in dev). |
 | Tilemap | `.ldtk`, `.ldtkl` | Project-relative path / stem (loaded via `tilemap.load`). |
+| Shader | `.spv`, `.msl`, `.dxil`, `.metallib` | Full filename (e.g. `palette_flash.frag.msl`; loaded via `materials.load_shader`, see [`docs/shaders-and-materials.md`](shaders-and-materials.md)). |
 
 > [!NOTE]
 > `sdl3-image` is built with PNG + core BMP support only (`"features": ["png"]` in `vcpkg.json`); JPEG decoding (`libjpeg-turbo`) is disabled. Even though `AssetCatalog` still classifies `.jpg`/`.jpeg` filenames during directory scans, runtime `IMG_LoadTexture_IO` will reject JPEG files.
 
 Override the derived id via `meta.id` in the sidecar (§ 3). Id collisions
-across the project are a hard error — the bake refuses to emit and the dev
+across the project are a hard error - the bake refuses to emit and the dev
 build refuses to start.
 
 ---
@@ -98,7 +99,7 @@ single-size convenience.
 return {
     id        = "explosion",   -- override the derived id (filename stem)
     stream    = false,         -- true = stream from disk; false = full-decode into memory
-    normalize = true,          -- bake-time BS.1770 loudness normalize (WAV only — see § 5)
+    normalize = true,          -- bake-time BS.1770 loudness normalize (WAV only - see § 5)
 }
 ```
 
@@ -129,7 +130,7 @@ Headless run that:
 
 1. **Scans the filesystem.** Builds the catalog from the live tree
    (sidecars + extension classification). No manifest probe, even if one
-   exists — the bake is the source of truth.
+   exists - the bake is the source of truth.
 2. **Runs the project headless.** Executes the startup script
    (`config.ini` `StartupScript=`). Scene loaders call
    `acquire_scene_assets`, which validates references but skips the GPU /
@@ -145,7 +146,7 @@ Headless run that:
    per-string `TTF_RenderText`.
 5. **Normalizes audio.** Entries with `normalize = true` get BS.1770
    integrated-loudness measurement; gain is applied to land at the target
-   LUFS (default `-16.0`). Out-of-range samples clamp to int16. WAV-only —
+   LUFS (default `-16.0`). Out-of-range samples clamp to int16. WAV-only -
    `.ogg` / `.mp3` skip normalize with a warning (the engine doesn't vendor
    their decoders yet).
 6. **Emits `asset_manifest.lua`.** Lua table mapping every id to
@@ -164,7 +165,7 @@ benchmark harness.
 | Platform | Commit it? |
 |----------|------------|
 | Desktop dev | No. Dev runs scan; manifest is regenerated at package time. |
-| Android (experimental) | **Yes** — or pass `-Poctarine.bakeExe=<host binary>` so Gradle re-bakes during the APK build. The cross-compiled engine binary can't run on the build host, so Gradle can't bake at package time. Most projects commit. |
+| Android (experimental) | **Yes** - or pass `-Poctarine.bakeExe=<host binary>` so Gradle re-bakes during the APK build. The cross-compiled engine binary can't run on the build host, so Gradle can't bake at package time. Most projects commit. |
 | iOS (deferred) | (Parked on `defer/ios`.) Same constraint as Android once it reattaches. |
 
 The `--use-manifest` CLI flag forces a non-shipped engine binary to load
@@ -185,7 +186,7 @@ group into one PNG via `stb_rect_pack`. Defaults:
   ceiling that survives every shipping target.
 
 A group that won't fit fails the bake. There is **no silent fallback to
-multiple atlases per group** — the bake forces you to either split the
+multiple atlases per group** - the bake forces you to either split the
 group or shrink the art so the manifest stays one-atlas-per-group.
 
 Packing is deterministic: same input catalog → same atlas bytes. Member
@@ -198,7 +199,7 @@ is fixed.
 companion metrics Lua file:
 
 - Default codepoint set is ASCII printable (32–126).
-- Accented Latin or non-Latin scripts need an explicit list — `meta.glyphs`
+- Accented Latin or non-Latin scripts need an explicit list - `meta.glyphs`
   is on the roadmap but not yet plumbed; track it through the doc rather
   than working around it.
 
@@ -223,7 +224,7 @@ normalize at bake time. Implementation:
 
 **Format support:** PCM 16-bit WAV in / out, mono or stereo, any sample
 rate (filter coefficients derived per-rate via bilinear transform). `.ogg`
-/ `.mp3` are skipped — they need a decoder this engine doesn't yet vendor.
+/ `.mp3` are skipped - they need a decoder this engine doesn't yet vendor.
 
 When normalize fails (unsupported format, signal entirely below `-70 LUFS`,
 I/O error), the bake falls through to shipping the original. Check the
@@ -274,7 +275,7 @@ load_asset({ type = "texture", id = "player", file = "images/player.png" })
 load_asset({ type = "font",    id = "ui",     file = "fonts/ui.ttf", font_size = 16 })
 ```
 
-Bypasses the catalog — `file` is taken verbatim. Used for projects that
+Bypasses the catalog - `file` is taken verbatim. Used for projects that
 predate `acquire_scene_assets`. The bake step still validates that `file`
 exists on disk, so a typo'd path fails the bake the same way an unresolved
 catalog id does.
@@ -319,34 +320,34 @@ Strongly preferred over hand-rolling string literals.
 
 The directory names (`images/`, `fonts/`, `sounds/`, `scripts/`) are
 convention, not enforced. The catalog scan is recursive and classifies by
-extension — put assets wherever you want as long as ids stay unique.
+extension - put assets wherever you want as long as ids stay unique.
 
 ---
 
 ## Troubleshooting
 
-**Bake exits nonzero with "id 'X' maps to a missing file"** — `load_asset`
+**Bake exits nonzero with "id 'X' maps to a missing file"** - `load_asset`
 was called with a `file=` that doesn't exist. Real FS path is checked
 during bake mode. Fix the path or switch to the catalog (`assets.X`).
 
 **Bake exits nonzero with "acquire_scene_assets: N unresolved
-reference(s)"** — a scene references an id the catalog doesn't have. The
+reference(s)"** - a scene references an id the catalog doesn't have. The
 bake tallies every miss across every scene the startup script loads (it
 doesn't stop at the first), so the log lists all of them. Add the file,
 fix the id, or add the id to `preload` if it's runtime-spawned.
 
-**"id collision 'X' between A and B"** — two files would derive the same
+**"id collision 'X' between A and B"** - two files would derive the same
 id. Set `meta.id = "...different..."` on one of them.
 
-**Atlas pack fails** — group doesn't fit in one 4096² atlas. Split the
+**Atlas pack fails** - group doesn't fit in one 4096² atlas. Split the
 group (give some sprites a different `meta.atlas` value), shrink the art,
 or move textures out of the group with `no_atlas = true`.
 
-**`AudioNormalizer: format not supported`** — `normalize = true` on a
+**`AudioNormalizer: format not supported`** - `normalize = true` on a
 non-WAV file. Convert the source to PCM WAV, or drop `normalize` and ship
 the original.
 
-**Manifest hijacks dev iteration** — a stale `asset_manifest.lua` sitting
+**Manifest hijacks dev iteration** - a stale `asset_manifest.lua` sitting
 in the project root froze the catalog on an old snapshot. Dev builds gate
 manifest loads off (`OCTARINE_SHIPPED=OFF` + no `--use-manifest`), but if
 you flipped one of those, delete the manifest and re-run.

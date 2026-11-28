@@ -2,6 +2,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <utility>
@@ -11,6 +12,7 @@
 #include "Game/EngineOptions.h"
 #include "Renderer/RenderQueue.h"
 
+class MaterialRegistry;
 class Registry;
 
 // Owns the off-screen scene target the game renders into each frame, plus SDL_RenderTarget
@@ -25,6 +27,7 @@ class Renderer {
   struct RenderPassContext {
     SDL_Renderer* sdlRenderer = nullptr;
     SDL_Texture* sceneTexture = nullptr;
+    MaterialRegistry* materials = nullptr;
     int logicalWidth = 0;
     int logicalHeight = 0;
     int targetWidth = 0;
@@ -115,6 +118,13 @@ class Renderer {
   void ClearPostScenePasses() noexcept { post_scene_passes_.clear(); }
   [[nodiscard]] size_t PostScenePassCount() const noexcept { return post_scene_passes_.size(); }
 
+  void SetMaterialRegistry(MaterialRegistry* materials) noexcept { material_registry_ = materials; }
+  [[nodiscard]] MaterialRegistry* GetMaterialRegistry() const noexcept { return material_registry_; }
+
+  // Executes an in-scene fullscreen material pass over scene_texture_ using post_scene_texture_
+  // as a ping-pong scratch render target. Returns false when no scene texture or material is active.
+  bool ApplyFullscreenPass(SDL_Renderer* sdlRenderer, std::uint8_t materialId) const;
+
   // Hand RenderDebugGUI access to the scene texture.
   // Returns nullptr when CreateScene never ran (headless / bake / pre-Init paths).
   [[nodiscard]] SDL_Texture* GetSceneTexture() const { return scene_texture_; }
@@ -132,7 +142,11 @@ class Renderer {
   bool CaptureScene(SDL_Renderer* sdlRenderer, const std::string& path) const;
 
  private:
+  bool EnsurePostSceneTexture(SDL_Renderer* sdlRenderer) const;
+
   SDL_Texture* scene_texture_ = nullptr;
+  mutable SDL_Texture* post_scene_texture_ = nullptr;
+  MaterialRegistry* material_registry_ = nullptr;
   mutable std::vector<SDL_Vertex> batch_verts_;
   mutable std::vector<int> batch_indices_;
   std::vector<RenderPassCallback> post_scene_passes_;

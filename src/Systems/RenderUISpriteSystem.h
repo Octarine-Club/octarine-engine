@@ -148,7 +148,7 @@ class RenderUISpriteSystem {
                        const octarine::Color& activeColor) {
     static constexpr float kHalf = 0.5f;
     auto& cmd = renderQueue.EmplaceSprite(static_cast<unsigned int>(std::max(0, rect.layer)), rect.top, texture,
-                                          sprite.blendMode, rect.clipId);
+                                          sprite.blendMode, rect.clipId, sprite.materialId);
     cmd.destX = dx;
     cmd.destY = dy;
     cmd.destW = dw;

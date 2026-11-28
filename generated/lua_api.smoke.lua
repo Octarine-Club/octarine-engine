@@ -1971,6 +1971,10 @@ function get_presentation_mode() end
 function get_sim_substeps() end
 
 ---@param arg1 entity
+---@return integer
+function get_sprite_material(arg1) end
+
+---@param arg1 entity
 ---@return number, number, number, number
 function get_sprite_src_rect(arg1) end
 
@@ -2277,6 +2281,91 @@ function log_w(arg1) end
 
 ---@param arg1 string
 function mark_verify_failed(arg1) end
+
+---@class materials
+materials = {}
+
+function materials.clear() end
+
+---@param arg1 integer
+---@return integer
+function materials.clone(arg1) end
+
+---@param arg1 any
+---@param arg2? table
+---@return integer
+function materials.create(arg1, arg2) end
+
+---@param arg1 integer
+---@return boolean
+function materials.destroy(arg1) end
+
+---@param arg1 integer
+---@return integer
+function materials.get_layer_material(arg1) end
+
+---@return integer
+function materials.get_post_process() end
+
+---@return boolean
+function materials.is_supported() end
+
+---@param arg1 string
+---@param arg2? any
+---@param arg3? table
+---@return integer
+function materials.load_shader(arg1, arg2, arg3) end
+
+---@param arg1 integer
+---@param arg2 integer
+function materials.set_layer_material(arg1, arg2) end
+
+---@param arg1 integer
+function materials.set_post_process(arg1) end
+
+---@param arg1 integer
+---@param arg2 integer
+---@param arg3 string
+---@param arg4? string
+---@return boolean
+function materials.set_texture(arg1, arg2, arg3, arg4) end
+
+---@param arg1 integer
+---@param arg2 integer
+---@param arg3 number
+---@param arg4? number
+---@param arg5? number
+---@param arg6? number
+---@return boolean
+function materials.set_uniform(arg1, arg2, arg3, arg4, arg5, arg6) end
+
+---@param arg1 integer
+---@param ... any
+---@return boolean
+function materials.set_uniform_block(arg1, ...) end
+
+---@param arg1 integer
+---@param arg2 integer
+---@param arg3 number
+---@return boolean
+function materials.set_uniform_float(arg1, arg2, arg3) end
+
+---@param arg1 integer
+---@param arg2 integer
+---@param arg3 number
+---@param arg4 number
+---@return boolean
+function materials.set_uniform_vec2(arg1, arg2, arg3, arg4) end
+
+---@param arg1 integer
+---@param arg2 integer
+---@param arg3 number
+---@param arg4 number
+---@param arg5 number
+---@param arg6 number
+---@return boolean
+function materials.set_uniform_vec4(arg1, arg2, arg3, arg4, arg5, arg6) end
+
 
 ---@class name_component
 ---@field name string
@@ -3327,6 +3416,10 @@ function set_sim_seed(arg1) end
 function set_sim_substeps(arg1) end
 
 ---@param arg1 entity
+---@param arg2 integer
+function set_sprite_material(arg1, arg2) end
+
+---@param arg1 entity
 ---@param arg2 string
 ---@param arg3 number
 ---@param arg4 number
@@ -3433,6 +3526,7 @@ function settings.set(arg1, arg2) end
 ---@field color_mod color
 ---@field height number
 ---@field layer integer
+---@field material_id integer
 ---@field width number
 sprite_component = {}
 

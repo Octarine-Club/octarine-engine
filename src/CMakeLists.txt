@@ -114,9 +114,10 @@ if (NOT MSVC)
 endif ()
 
 # -----------------------------------------------------------------------------
-# octarine_renderer — render-queue producer drain + SDL_Renderer wrapper.
+# octarine_renderer - render-queue producer drain + SDL_Renderer wrapper.
 # -----------------------------------------------------------------------------
 octarine_library(octarine_renderer
+        Renderer/MaterialRegistry.cpp
         Renderer/Renderer.cpp
         Renderer/RenderQueueStats.cpp
 )
@@ -171,6 +172,7 @@ set(OCTARINE_LUA_SOURCES
         Lua/Modules/GameModuleLuaBinding.cpp
         Lua/Modules/IoModuleLuaBinding.cpp
         Lua/Modules/LogModuleLuaBinding.cpp
+        Lua/Modules/MaterialsModuleLuaBinding.cpp
         Lua/Modules/RegisterAllModules.cpp
         Lua/Modules/SceneModuleLuaBinding.cpp
         Lua/Modules/StorageModuleLuaBinding.cpp

@@ -15,7 +15,7 @@ class state;
 
 class GameConfig;
 
-enum class AssetType : uint8_t { Texture, Font, Audio, UIView, UIStyle, Tilemap };
+enum class AssetType : uint8_t { Texture, Font, Audio, UIView, UIStyle, Tilemap, Shader };
 
 inline const char* toAssetTypeString(AssetType type) {
   switch (type) {
@@ -31,6 +31,8 @@ inline const char* toAssetTypeString(AssetType type) {
       return "ui_style";
     case AssetType::Tilemap:
       return "tilemap";
+    case AssetType::Shader:
+      return "shader";
   }
   return "unknown";
 }

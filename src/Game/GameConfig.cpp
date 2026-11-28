@@ -140,6 +140,7 @@ bool GameConfig::LoadConfig(const std::unordered_map<std::string, std::string>& 
   success &= SetValue(settings, "DebugOverlayBackgroundColor", &GameConfig::SetDebugOverlayBackgroundColor, false);
   success &= SetValue(settings, "AngleUnit", &GameConfig::SetAngleUnit, false);
   success &= SetValue(settings, "RenderQueueCapacity", &GameConfig::SetRenderQueueCapacity, false);
+  success &= SetValue(settings, "RendererBackend", &GameConfig::SetRendererBackend, false);
 
   if (base_width_ < 0 || base_height_ < 0) {
     Logger::Error("BaseResolutionWidth and BaseResolutionHeight cannot be negative (got " +
@@ -360,4 +361,13 @@ void GameConfig::SetRenderQueueCapacity(const int capacity) {
   }
   engine_options_.renderQueueCapacity = static_cast<size_t>(capacity);
   Logger::Info("RenderQueue capacity set to: " + std::to_string(capacity));
+}
+
+void GameConfig::SetRendererBackend(const std::string& backend) {
+  if (const auto parsed = ParseRendererBackend(backend)) {
+    engine_options_.rendererBackend = *parsed;
+    Logger::Info("Renderer backend set to: " + std::string(RendererBackendToString(*parsed)));
+  } else {
+    Logger::Warn("Unknown RendererBackend '" + backend + "' (expected gpu|auto|standard|software); keeping current.");
+  }
 }

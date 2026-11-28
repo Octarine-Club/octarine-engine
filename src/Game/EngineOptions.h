@@ -93,12 +93,41 @@ enum class PresentationMode : std::uint8_t {
   return "letterbox";
 }
 
+// SDL 2D renderer backend selection. config.ini: RendererBackend=gpu|auto|standard|software
+enum class RendererBackend : std::uint8_t {
+  AutoGpu = 0,   // Try SDL_GPU_RENDERER ("gpu") first, fall back to default accelerated, then software
+  Standard = 1,  // Use SDL default 2D renderer (metal/direct3d11/opengl) without SDL_GPU
+  Software = 2,  // Force SDL software renderer
+};
+
+[[nodiscard]] inline std::optional<RendererBackend> ParseRendererBackend(std::string_view str) {
+  if (str == "gpu" || str == "auto" || str == "auto_gpu" || str == "sdl_gpu") return RendererBackend::AutoGpu;
+  if (str == "standard" || str == "default" || str == "legacy" || str == "accelerated") {
+    return RendererBackend::Standard;
+  }
+  if (str == "software" || str == "sw") return RendererBackend::Software;
+  return std::nullopt;
+}
+
+[[nodiscard]] constexpr std::string_view RendererBackendToString(RendererBackend backend) {
+  switch (backend) {
+    case RendererBackend::AutoGpu:
+      return "gpu";
+    case RendererBackend::Standard:
+      return "standard";
+    case RendererBackend::Software:
+      return "software";
+  }
+  return "gpu";
+}
+
 struct EngineOptions {
-  // Frame-rate cap enforced by FrameLoop::WaitTime. config.ini: FpsTarget= (0 = uncapped — the
+  // Frame-rate cap enforced by FrameLoop::WaitTime. config.ini: FpsTarget= (0 = uncapped - the
   // loop runs as fast as it can and deltaTime carries the real elapsed time).
   int fpsTarget = Constants::kFps;
   WindowMode windowMode = WindowMode::Windowed;
   PresentationMode presentationMode = PresentationMode::Letterbox;
+  RendererBackend rendererBackend = RendererBackend::AutoGpu;
   bool vsync = false;
   bool windowResizable = true;
   bool showDebugGUI = false;

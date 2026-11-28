@@ -31,6 +31,7 @@ std::optional<AssetType> ClassifyByExtension(const fs::path& path) {
   if (ext == ".oxml") return AssetType::UIView;
   if (ext == ".oss") return AssetType::UIStyle;
   if (ext == ".ldtk" || ext == ".ldtkl") return AssetType::Tilemap;
+  if (ext == ".spv" || ext == ".msl" || ext == ".dxil" || ext == ".metallib") return AssetType::Shader;
   return std::nullopt;
 }
 
@@ -40,7 +41,7 @@ std::optional<ScaleMode> ParseScaleMode(const std::string& s) {
   return std::nullopt;
 }
 
-// Inverse of toAssetTypeString — parse the manifest's `type` field back to an AssetType.
+// Inverse of toAssetTypeString - parse the manifest's `type` field back to an AssetType.
 std::optional<AssetType> ParseAssetType(const std::string& s) {
   if (s == "texture") return AssetType::Texture;
   if (s == "font") return AssetType::Font;
@@ -48,6 +49,7 @@ std::optional<AssetType> ParseAssetType(const std::string& s) {
   if (s == "ui_view") return AssetType::UIView;
   if (s == "ui_style") return AssetType::UIStyle;
   if (s == "tilemap") return AssetType::Tilemap;
+  if (s == "shader") return AssetType::Shader;
   return std::nullopt;
 }
 
@@ -210,6 +212,7 @@ std::optional<CatalogEntry> ParseManifestEntry(const std::string& id, const sol:
     case AssetType::UIView:
     case AssetType::UIStyle:
     case AssetType::Tilemap:
+    case AssetType::Shader:
       break;
   }
   return entry;
@@ -330,7 +333,8 @@ void ScanCatalogFile(const fs::path& path, sol::state& lua, const std::optional<
     }
     case AssetType::UIView:
     case AssetType::UIStyle:
-    case AssetType::Tilemap: {
+    case AssetType::Tilemap:
+    case AssetType::Shader: {
       CatalogEntry entry;
       entry.type = *type;
       entry.id = ParseSidecarId(sidecar).value_or(path.filename().string());
@@ -554,6 +558,7 @@ bool AssetCatalog::WriteManifest(const std::string& outPath, const std::string& 
       case AssetType::UIView:
       case AssetType::UIStyle:
       case AssetType::Tilemap:
+      case AssetType::Shader:
         break;
     }
 

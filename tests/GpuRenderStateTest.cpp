@@ -1,0 +1,397 @@
+// Unit and integration tests for SDL 3.4 SDL_GPURenderState custom fragment shaders,
+// MaterialRegistry lifecycle, uniform buffer management, post-process material ID,
+// graceful headless/non-GPU fallback, RenderKey material sorting/batching invariants,
+// and Lua materials.* + set_sprite_material / get_sprite_material round-trip.
+
+#include <SDL3/SDL.h>
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <sol/sol.hpp>
+#include <string>
+#include <vector>
+
+#include "AssetManager/AssetManager.h"
+#include "Components/SpriteComponent.h"
+#include "ECS/Registry.h"
+#include "Engine/EngineBootstrap.h"
+#include "Game/EngineContext.h"
+#include "Game/Game.h"
+#include "Game/GameConfig.h"
+#include "General/BlendMode.h"
+#include "General/Logger.h"
+#include "Lua/Bindings/RegisterAllBindings.h"
+#include "Lua/Modules/RegisterAllModules.h"
+#include "Renderer/MaterialRegistry.h"
+#include "Renderer/RenderKey.h"
+#include "Renderer/RenderQueue.h"
+#include "Renderer/RenderQueueStats.h"
+#include "Renderer/Renderer.h"
+#include "Systems/ScriptSystem.h"
+#include "TestHarness.h"
+
+using octarine::BlendMode;
+using octarine::test::Check;
+using octarine::test::CheckEq;
+
+namespace {
+
+alignas(64) char g_matTexA[64];
+alignas(64) char g_matTexB[64];
+
+bool RunLua(sol::state& lua, const std::string& script) {
+  const auto res = lua.safe_script(script, sol::script_pass_on_error);
+  if (!res.valid()) {
+    const sol::error err = res;
+    std::cerr << "    lua error: " << err.what() << "\n";
+    return false;
+  }
+  return true;
+}
+
+void TestMaterialRegistryLifecycleAndSlotExhaustion() {
+  std::cout << "[MaterialRegistry: lifecycle, clone, clear, and 255-slot exhaustion]\n";
+  MaterialRegistry reg(nullptr, nullptr);
+  Check(!reg.IsGpuSupported(), "headless/null renderer reports IsGpuSupported() == false");
+  Check(reg.GpuDevice() == nullptr, "headless/null renderer reports GpuDevice() == nullptr");
+
+  ShaderLoadOptions opts;
+  opts.path = "shaders/palette_flash";
+  opts.numSamplers = 2;
+  opts.numUniformBuffers = 1;
+  const auto sh1 = reg.LoadShader("palette_flash", opts);
+  Check(sh1 != 0, "LoadShader returns non-zero handle in headless fallback mode");
+  CheckEq(reg.FindShader("palette_flash"), sh1, "FindShader locates loaded shader");
+  CheckEq(reg.LoadShader("palette_flash", "shaders/palette_flash"), sh1, "LoadShader deduplicates by shaderId");
+  CheckEq(reg.FindShader("nonexistent_shader"), static_cast<MaterialRegistry::ShaderHandle>(0),
+          "FindShader returns 0 for unknown shaderId");
+
+  CheckEq(reg.CreateMaterial(static_cast<MaterialRegistry::ShaderHandle>(0)), MaterialRegistry::kDefaultMaterialId,
+          "CreateMaterial(0) returns 0");
+  CheckEq(reg.CreateMaterial("unknown_shader"), MaterialRegistry::kDefaultMaterialId,
+          "CreateMaterial(unknown_shader) returns 0");
+
+  const auto mat1 = reg.CreateMaterial(sh1);
+  Check(mat1 >= 1, "CreateMaterial allocates valid slot >= 1");
+  Check(reg.IsValidMaterial(mat1), "IsValidMaterial true for allocated slot");
+  Check(!reg.IsValidMaterial(0), "IsValidMaterial false for slot 0");
+  CheckEq(reg.GetMaterialShader(mat1), sh1, "GetMaterialShader matches shader handle");
+
+  Check(reg.SetUniformVec4(mat1, 0, 1.0f, 0.5f, 0.25f, 0.75f), "SetUniformVec4 succeeds on mat1");
+  Check(reg.SetMaterialTexture(mat1, 0, "lut_undead", SDL_SCALEMODE_NEAREST), "SetMaterialTexture slot 0 succeeds");
+
+  const auto cloned = reg.CloneMaterial(mat1);
+  Check(cloned >= 1 && cloned != mat1, "CloneMaterial allocates distinct slot");
+  CheckEq(reg.GetMaterialShader(cloned), sh1, "cloned material preserves shader handle");
+
+  std::uint32_t clonedUniformSize = 0;
+  const std::uint8_t* clonedBytes = reg.GetUniformBytes(cloned, &clonedUniformSize);
+  Check(clonedBytes != nullptr && clonedUniformSize >= 16u, "cloned material preserves uniform buffer");
+  if (clonedBytes != nullptr) {
+    float vals[4]{};
+    std::memcpy(vals, clonedBytes, sizeof(vals));
+    Check(std::abs(vals[0] - 1.0f) < 1e-5f && std::abs(vals[1] - 0.5f) < 1e-5f && std::abs(vals[2] - 0.25f) < 1e-5f &&
+              std::abs(vals[3] - 0.75f) < 1e-5f,
+          "cloned uniform values match source material");
+  }
+
+  Check(reg.DestroyMaterial(cloned), "DestroyMaterial succeeds on cloned slot");
+  Check(!reg.IsValidMaterial(cloned), "destroyed slot is no longer valid");
+  Check(!reg.DestroyMaterial(cloned), "DestroyMaterial returns false on already-destroyed slot");
+  Check(!reg.DestroyMaterial(0), "DestroyMaterial(0) is a safe no-op returning false");
+
+  // Allocate remaining slots up to 255 total active custom materials (slots 1..255).
+  std::size_t allocatedCount = 1;  // mat1 is already active
+  for (std::size_t i = 0; i < 300; ++i) {
+    const auto m = reg.CreateMaterial("palette_flash");
+    if (m == 0) {
+      break;
+    }
+    ++allocatedCount;
+  }
+  CheckEq(allocatedCount, static_cast<std::size_t>(255), "MaterialRegistry allocates all 255 custom slots (1..255)");
+  CheckEq(reg.CreateMaterial(sh1), MaterialRegistry::kDefaultMaterialId,
+          "CreateMaterial returns 0 when all 255 slots are exhausted");
+
+  // Free one slot and verify reuse.
+  Check(reg.DestroyMaterial(mat1), "DestroyMaterial frees mat1 when full");
+  const auto reused = reg.CreateMaterial(sh1);
+  Check(reused != 0, "CreateMaterial reuses freed slot after exhaustion");
+
+  reg.SetPostProcessMaterial(reused);
+  CheckEq(reg.GetPostProcessMaterial(), reused, "SetPostProcessMaterial stores material ID");
+
+  reg.ClearMaterials();
+  Check(!reg.IsValidMaterial(reused), "ClearMaterials invalidates custom slots");
+  CheckEq(reg.GetPostProcessMaterial(), MaterialRegistry::kDefaultMaterialId,
+          "ClearMaterials resets post-process material ID to 0");
+}
+
+void TestMaterialUniformUpdatesAndBounds() {
+  std::cout << "[MaterialRegistry: SetUniformFloat, SetUniformVec2, SetUniformVec4, SetUniformBytes]\n";
+  MaterialRegistry reg(nullptr, nullptr);
+  const auto sh = reg.LoadShader("pixel_outline", "shaders/pixel_outline");
+  const auto mat = reg.CreateMaterial(sh);
+  Check(mat != 0, "created material for uniform tests");
+
+  // Float write at offset 0 and offset 4
+  Check(reg.SetUniformFloat(mat, 0, 2.5f), "SetUniformFloat at offset 0");
+  Check(reg.SetUniformFloat(mat, 4, 9.0f), "SetUniformFloat at offset 4");
+  // Unaligned Vec2 write at offset 4 must fail (std140 requires 8-byte alignment)
+  Check(!reg.SetUniformVec2(mat, 4, 1.0f, 2.0f), "SetUniformVec2 rejects unaligned offset 4");
+  // Vec2 write at 8-byte aligned offset 8
+  Check(reg.SetUniformVec2(mat, 8, 3.5f, 4.5f), "SetUniformVec2 at offset 8");
+  // Vec4 write at offset 16
+  Check(reg.SetUniformVec4(mat, 16, 0.1f, 0.2f, 0.3f, 0.4f), "SetUniformVec4 at offset 16");
+
+  std::uint32_t size = 0;
+  const std::uint8_t* raw = reg.GetUniformBytes(mat, &size);
+  Check(raw != nullptr && size >= 32u, "GetUniformBytes returns non-null and size >= 32");
+  if (raw != nullptr) {
+    float f[8]{};
+    std::memcpy(f, raw, sizeof(f));
+    Check(std::abs(f[0] - 2.5f) < 1e-5f, "float at offset 0 matches");
+    Check(std::abs(f[1] - 9.0f) < 1e-5f, "float at offset 4 matches");
+    Check(std::abs(f[2] - 3.5f) < 1e-5f && std::abs(f[3] - 4.5f) < 1e-5f, "vec2 at offset 8 matches");
+    Check(std::abs(f[4] - 0.1f) < 1e-5f && std::abs(f[5] - 0.2f) < 1e-5f && std::abs(f[6] - 0.3f) < 1e-5f &&
+              std::abs(f[7] - 0.4f) < 1e-5f,
+          "vec4 at offset 16 matches");
+  }
+
+  // Raw bytes write at offset 32
+  const std::array<float, 4> block = {10.0f, 20.0f, 30.0f, 40.0f};
+  Check(reg.SetUniformBytes(mat, 32, block.data(), sizeof(block)), "SetUniformBytes 16B at offset 32");
+  raw = reg.GetUniformBytes(mat, &size);
+  Check(raw != nullptr && size >= 48u, "uniform size expands to cover 48B");
+
+  // Out-of-bounds and invalid slot checks
+  Check(!reg.SetUniformFloat(0, 0, 1.0f), "SetUniformFloat rejects material 0");
+  Check(!reg.SetUniformFloat(mat, 64, 1.0f), "SetUniformFloat rejects offset >= kMaxUniformBytes (64)");
+  Check(!reg.SetUniformVec4(mat, 52, 1.0f, 2.0f, 3.0f, 4.0f), "SetUniformVec4 rejects write exceeding 64B");
+  Check(!reg.SetUniformBytes(mat, 48, block.data(), 32), "SetUniformBytes rejects write exceeding 64B");
+  Check(!reg.SetMaterialTexture(mat, 4, "some_tex"), "SetMaterialTexture rejects slot >= kMaxExtraSamplers (4)");
+}
+
+void TestSoftwareFallbackAndBindResetSafety() {
+  std::cout << "[MaterialRegistry: graceful software SDL_Renderer fallback and Bind/Reset safety]\n";
+  SDL_Surface* surf = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+  SDL_Renderer* swRenderer = surf != nullptr ? SDL_CreateSoftwareRenderer(surf) : nullptr;
+  Check(swRenderer != nullptr, "created software SDL_Renderer");
+  if (swRenderer == nullptr) {
+    SDL_DestroySurface(surf);
+    return;
+  }
+
+  AssetManager assets;
+  MaterialRegistry matReg(swRenderer, &assets);
+  Check(!matReg.IsGpuSupported(), "software SDL_Renderer reports IsGpuSupported() == false");
+
+  const auto sh = matReg.LoadShader("palette_flash", "shaders/palette_flash");
+  const auto mat = matReg.CreateMaterial(sh);
+  Check(mat != 0, "CreateMaterial succeeds on software renderer fallback");
+  Check(matReg.SetUniformVec4(mat, 0, 1.0f, 1.0f, 1.0f, 1.0f), "SetUniformVec4 succeeds on software fallback");
+
+  // BindMaterial and ResetMaterial must safely no-op without crashing on a software renderer.
+  matReg.BindMaterial(swRenderer, mat);
+  matReg.BindMaterial(swRenderer, 0);
+  matReg.ResetMaterial(swRenderer);
+  matReg.SetPostProcessMaterial(mat);
+
+  Renderer renderer;
+  renderer.SetMaterialRegistry(&matReg);
+  Check(renderer.CreateScene(swRenderer, 64, 64), "Renderer::CreateScene on software renderer");
+  RenderQueue rq(32);
+  auto& sq = rq.EmplaceSquare(0, 0.0f, nullptr, BlendMode::Blend, 0, mat);
+  sq.destRect = {4.0f, 4.0f, 16.0f, 16.0f};
+  sq.color = {255, 128, 64, 255};
+  rq.Sort();
+
+  renderer.BeginScene(swRenderer);
+  renderer.DrawQueue(rq, swRenderer);
+  renderer.EndScene(swRenderer, true);
+  Check(true, "Renderer::DrawQueue and EndScene with custom materialId execute safely on software renderer");
+
+  renderer.DestroyScene();
+  matReg.Shutdown();
+  SDL_DestroyRenderer(swRenderer);
+  SDL_DestroySurface(surf);
+}
+
+void TestRenderKeyMaterialSortingAndBatchingInvariants() {
+  std::cout << "[RenderKey & RenderQueue: material sorting, layer default material, and batch stats]\n";
+  auto* texA = reinterpret_cast<SDL_Texture*>(g_matTexA);
+  auto* texB = reinterpret_cast<SDL_Texture*>(g_matTexB);
+
+  // Precedence: layer > depthBand > materialId > type > blendMode > batchKey
+  const std::uint64_t kLayer0Mat2 = RenderKey::ComputeSortKey(0, 0.0f, SPRITE, texA, 0, 2);
+  const std::uint64_t kLayer1Mat0 = RenderKey::ComputeSortKey(1, 0.0f, SPRITE, texA, 0, 0);
+  Check(kLayer1Mat0 > kLayer0Mat2, "layer outranks materialId");
+
+  const std::uint64_t kBand0Mat5 = RenderKey::ComputeSortKey(0, 0.0f, SPRITE, texA, 0, 5);
+  const std::uint64_t kBand1Mat1 = RenderKey::ComputeSortKey(0, 32.0f, SPRITE, texA, 0, 1);
+  Check(kBand1Mat1 > kBand0Mat5, "depthBand outranks materialId");
+
+  const std::uint64_t kMat1AddTexB =
+      RenderKey::ComputeSortKey(0, 0.0f, TILE_CHUNK, texB, static_cast<std::uint8_t>(BlendMode::Add), 1);
+  const std::uint64_t kMat2BlendTexA =
+      RenderKey::ComputeSortKey(0, 0.0f, SPRITE, texA, static_cast<std::uint8_t>(BlendMode::Blend), 2);
+  Check(kMat2BlendTexA > kMat1AddTexB, "materialId outranks type, blendMode, and texture hash within a depthBand");
+
+  // Alternating materials coalescing within a band
+  RenderQueue rq(128);
+  for (int i = 0; i < 32; ++i) {
+    const auto matId = static_cast<std::uint8_t>((i % 4) + 1);
+    auto& sp = rq.EmplaceSprite(0, 0.0f, texA, BlendMode::Blend, 0, matId);
+    sp.texture = texA;
+  }
+  rq.Sort();
+
+  int materialTransitions = 0;
+  std::uint8_t prevMat = rq.begin()->materialId;
+  for (const RenderKey& key : rq) {
+    if (key.materialId != prevMat) {
+      Check(key.materialId > prevMat, "materials sorted in ascending materialId order");
+      ++materialTransitions;
+      prevMat = key.materialId;
+    }
+  }
+  CheckEq(materialTransitions, 3, "32 sprites across 4 alternating materials sort into 4 contiguous material runs");
+
+  const auto stats = AnalyzeRenderQueue(rq);
+  CheckEq(stats.commandCount, static_cast<std::size_t>(32), "32 commands analyzed");
+  CheckEq(stats.drawBatches, static_cast<std::size_t>(4), "4 materials produce 4 draw batches after sort");
+  CheckEq(stats.materialSwitches, static_cast<std::size_t>(3), "3 material switches tracked in RenderQueueStats");
+
+  // Layer default material inheritance and per-entity override
+  rq.Clear();
+  rq.SetLayerMaterial(2, 7);
+  CheckEq(rq.GetLayerMaterial(2), static_cast<std::uint8_t>(7), "GetLayerMaterial returns configured layer material");
+  auto& inheritedSp = rq.EmplaceSprite(2, 0.0f, texA, BlendMode::Blend, 0, 0);
+  inheritedSp.texture = texA;
+  auto& overriddenSp = rq.EmplaceSprite(2, 0.0f, texA, BlendMode::Blend, 0, 9);
+  overriddenSp.texture = texA;
+
+  auto it = rq.begin();
+  CheckEq(it->materialId, static_cast<std::uint8_t>(7), "materialId=0 inherits layer's defaultMaterialId (7)");
+  ++it;
+  CheckEq(it->materialId, static_cast<std::uint8_t>(9), "explicit materialId=9 overrides layer's defaultMaterialId");
+}
+
+void TestLuaMaterialsAndSpriteMaterialBindings() {
+  std::cout << "[Lua: materials.* module and sprite.material_id / set_sprite_material round-trip]\n";
+  Game game;
+  auto* reg = game.GetRegistry();
+  reg->Set<GameConfig>(GameConfig{});
+  reg->Set<EngineContext>(EngineContext{});
+  sol::state& lua = game.GetLua();
+  engine_bootstrap::InstallLuaLibraries(lua);
+  engine_bootstrap::InstallCoreSingletons(*reg, reg->Get<EngineContext>(), 640, 360, true, &lua);
+  RegisterAllLuaBindings();
+  ScriptSystem scriptSystem;
+  scriptSystem.CreateLuaBindings(lua);
+  RegisterAllLuaModules(lua, game);
+
+  const bool luaOk = RunLua(lua, R"LUA(
+    sup = materials.is_supported()
+    sh_pal = materials.load_shader("palette_flash", {
+      path = "shaders/palette_flash",
+      samplers = 2,
+      uniform_buffers = 1,
+    })
+    sh_out = materials.load_shader("pixel_outline", "shaders/pixel_outline")
+
+    mat_a = materials.create(sh_pal, { texture_0 = "lut_undead", scale_mode_0 = "nearest" })
+    mat_b = materials.create("pixel_outline")
+    tex_ok = materials.set_texture(mat_a, 1, "lut_alt", "linear")
+
+    u_f_ok = materials.set_uniform_float(mat_a, 0, 0.75)
+    u_v2_ok = materials.set_uniform_vec2(mat_a, 8, 1.5, 2.5)
+    u_v4_ok = materials.set_uniform_vec4(mat_a, 16, 0.1, 0.2, 0.3, 0.4)
+    u_alias_ok = materials.set_uniform(mat_b, 0, 1.0, 0.5, 0.25, 1.0)
+    u_blk_ok = materials.set_uniform_block(mat_b, 4.0, 5.0, 6.0, 7.0)
+
+    mat_clone = materials.clone(mat_a)
+
+    materials.set_post_process(mat_b)
+    pp_before = materials.get_post_process()
+
+    materials.set_layer_material(3, mat_a)
+    layer3_mat = materials.get_layer_material(3)
+
+    ent = load_entity({
+      components = {
+        sprite = {
+          texture_asset_id = "hero_idle",
+          width = 16,
+          height = 16,
+          layer = 1,
+          material_id = mat_a,
+        }
+      }
+    })
+    ent_mat_init = get_sprite_material(ent)
+    sp_comp = registry.get_sprite(ent)
+    comp_mat_init = sp_comp and sp_comp.material_id or -1
+
+    set_sprite_material(ent, mat_b)
+    ent_mat_after_fn = get_sprite_material(ent)
+
+    if sp_comp then
+      sp_comp.material_id = 999 -- clamps to 255
+    end
+    ent_mat_clamped_hi = get_sprite_material(ent)
+    set_sprite_material(ent, -10) -- clamps to 0
+    ent_mat_clamped_lo = get_sprite_material(ent)
+
+    del_ok = materials.destroy(mat_clone)
+    del_again = materials.destroy(mat_clone)
+    materials.clear()
+    pp_after_clear = materials.get_post_process()
+    layer3_after_clear = materials.get_layer_material(3)
+  )LUA");
+  Check(luaOk, "Lua materials.* and sprite material script executed cleanly");
+  if (!luaOk) {
+    return;
+  }
+
+  CheckEq(lua["sup"].get_or(true), false, "materials.is_supported() is false in headless unit test");
+  Check(lua["sh_pal"].get_or(0) > 0, "materials.load_shader with opts table returns non-zero handle");
+  Check(lua["sh_out"].get_or(0) > 0, "materials.load_shader with path string returns non-zero handle");
+  const int matA = lua["mat_a"].get_or(0);
+  const int matB = lua["mat_b"].get_or(0);
+  Check(matA >= 1 && matB >= 1 && matA != matB, "materials.create returns distinct valid material IDs");
+  CheckEq(lua["tex_ok"].get_or(false), true, "materials.set_texture returns true");
+  CheckEq(lua["u_f_ok"].get_or(false), true, "materials.set_uniform_float returns true");
+  CheckEq(lua["u_v2_ok"].get_or(false), true, "materials.set_uniform_vec2 returns true");
+  CheckEq(lua["u_v4_ok"].get_or(false), true, "materials.set_uniform_vec4 returns true");
+  CheckEq(lua["u_alias_ok"].get_or(false), true, "materials.set_uniform alias returns true");
+  CheckEq(lua["u_blk_ok"].get_or(false), true, "materials.set_uniform_block returns true");
+  Check(lua["mat_clone"].get_or(0) > 0, "materials.clone returns valid material ID");
+  CheckEq(lua["pp_before"].get_or(-1), matB, "materials.get_post_process matches set_post_process");
+  CheckEq(lua["layer3_mat"].get_or(-1), matA, "materials.get_layer_material matches set_layer_material");
+  CheckEq(lua["ent_mat_init"].get_or(-1), matA, "SpriteComponent fromLua parses material_id");
+  CheckEq(lua["comp_mat_init"].get_or(-1), matA, "sprite_component.material_id property reads materialId");
+  CheckEq(lua["ent_mat_after_fn"].get_or(-1), matB, "set_sprite_material updates SpriteComponent.materialId");
+  CheckEq(lua["ent_mat_clamped_hi"].get_or(-1), 255, "sprite_component.material_id clamps >255 to 255");
+  CheckEq(lua["ent_mat_clamped_lo"].get_or(-1), 0, "set_sprite_material clamps <0 to 0");
+  CheckEq(lua["del_ok"].get_or(false), true, "materials.destroy returns true for active material");
+  CheckEq(lua["del_again"].get_or(true), false, "materials.destroy returns false when already destroyed");
+  CheckEq(lua["pp_after_clear"].get_or(-1), 0, "materials.clear resets post_process to 0");
+  CheckEq(lua["layer3_after_clear"].get_or(-1), 0, "materials.clear resets layer materials to 0");
+  reg->ValidateInvariants();
+  Check(true, "Registry invariants hold after Lua material & sprite mutations");
+}
+
+}  // namespace
+
+int main() {
+  Logger::Init();
+  TestMaterialRegistryLifecycleAndSlotExhaustion();
+  TestMaterialUniformUpdatesAndBounds();
+  TestSoftwareFallbackAndBindResetSafety();
+  TestRenderKeyMaterialSortingAndBatchingInvariants();
+  TestLuaMaterialsAndSpriteMaterialBindings();
+  return octarine::test::ReportSummary("OctarineGpuRenderStateTest");
+}

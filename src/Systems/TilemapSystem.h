@@ -115,6 +115,8 @@ class TilemapSystem {
   void SetStitchMode(Registry& registry, octarine::tilemap::StitchMode mode, uint32_t seed);
   void SetWindowRadii(int32_t loadRadius, int32_t unloadRadius);
   void SetYSortLayer(unsigned int layer) noexcept { ysort_layer_ = layer; }
+  void SetYSortMaterial(std::uint8_t materialId) noexcept { ysort_material_id_ = materialId; }
+  [[nodiscard]] std::uint8_t GetYSortMaterial() const noexcept { return ysort_material_id_; }
   void SetPropSpawner(sol::protected_function callback);
   void ClearPropSpawner();
   void SetVariantGenerator(octarine::tilemap::VariantGeneratorFn generator);
@@ -214,6 +216,7 @@ class TilemapSystem {
   int32_t load_radius_ = 1;
   int32_t unload_radius_ = 2;
   unsigned int ysort_layer_ = 3u;
+  std::uint8_t ysort_material_id_ = 0;
   float tile_scale_ = 1.0f;
   int32_t variant_count_ = 1;
   int32_t camera_chunk_x_ = 0;

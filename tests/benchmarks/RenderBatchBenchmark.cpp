@@ -164,4 +164,44 @@ BENCHMARK(BM_RenderQueue_MixedPrimitives)
     ->RangeMultiplier(4)
     ->Range(256, 16384);
 
+void BM_RenderQueue_MaterialBatching(benchmark::State& state) {
+  constexpr size_t kSpriteCount = 16384;
+  const auto materialCount = static_cast<size_t>(state.range(0));
+  RenderQueue queue(kSpriteCount + 16);
+  auto* dummyTex = reinterpret_cast<SDL_Texture*>(0x1000);
+
+  // Warm-up pass to populate internal scratch vectors without polluting AllocScope.
+  queue.Clear();
+  for (size_t i = 0; i < kSpriteCount; ++i) {
+    const auto matId = static_cast<std::uint8_t>((i % materialCount) + 1);
+    auto& sprite = queue.EmplaceSprite(0, 10.0f, dummyTex, octarine::BlendMode::Blend, 0, matId);
+    sprite.texture = dummyTex;
+  }
+  queue.Sort();
+
+  bench::AllocScope allocScope;
+  bench::HwCounterScope hwScope(static_cast<double>(kSpriteCount));
+
+  for (auto _ : state) {
+    queue.Clear();
+    for (size_t i = 0; i < kSpriteCount; ++i) {
+      const auto matId = static_cast<std::uint8_t>((i % materialCount) + 1);
+      auto& sprite = queue.EmplaceSprite(0, 10.0f, dummyTex, octarine::BlendMode::Blend, 0, matId);
+      sprite.texture = dummyTex;
+    }
+    queue.Sort();
+    benchmark::DoNotOptimize(queue.Size());
+  }
+
+  allocScope.Stop();
+  hwScope.Stop();
+
+  state.counters["materials"] = static_cast<double>(materialCount);
+  bench::ReportPerEntity(state, static_cast<double>(kSpriteCount));
+  bench::ReportRenderQueue(state, queue);
+  allocScope.Report(state);
+  hwScope.Report(state);
+}
+BENCHMARK(BM_RenderQueue_MaterialBatching)->Name("Sys/RenderQueue/MaterialBatching")->Arg(1)->Arg(4)->Arg(16)->Arg(64);
+
 }  // namespace

@@ -1,0 +1,52 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct PixelOutlineBlock {
+    float4 u_outline_color;
+    float4 u_texel_params;
+};
+
+struct main0_out {
+    float4 o_color [[color(0)]];
+};
+
+struct main0_in {
+    float4 v_color [[user(locn0)]];
+    float2 v_uv [[user(locn1)]];
+};
+
+fragment main0_out main0(main0_in in [[stage_in]],
+                         constant PixelOutlineBlock& _24 [[buffer(0)]],
+                         texture2d<float> u_sprite_tex [[texture(0)]],
+                         sampler u_sprite_texSmplr [[sampler(0)]]) {
+    main0_out out = {};
+    float4 center = u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv);
+    float2 step_uv = _24.u_texel_params.xy;
+
+    float n_alpha = fast::max(
+        fast::max(u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2( step_uv.x, 0.0)).w,
+                  u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2(-step_uv.x, 0.0)).w),
+        fast::max(u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2(0.0,  step_uv.y)).w,
+                  u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2(0.0, -step_uv.y)).w)
+    );
+
+    if (_24.u_texel_params.z > 0.5) {
+        float diag_alpha = fast::max(
+            fast::max(u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2( step_uv.x,  step_uv.y)).w,
+                      u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2(-step_uv.x,  step_uv.y)).w),
+            fast::max(u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2( step_uv.x, -step_uv.y)).w,
+                      u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2(-step_uv.x, -step_uv.y)).w)
+        );
+        n_alpha = fast::max(n_alpha, diag_alpha);
+    }
+
+    float4 base = center * in.v_color;
+    float outline_mask = (1.0 - step(0.05, center.w)) * step(0.05, n_alpha);
+    float blend_t = clamp(outline_mask + (center.w * _24.u_texel_params.w), 0.0, 1.0);
+    float3 rgb = mix(base.xyz, _24.u_outline_color.xyz, float3(blend_t));
+    float a = fast::max(base.w, outline_mask * _24.u_outline_color.w * in.v_color.w);
+    out.o_color = float4(rgb, a);
+    return out;
+}

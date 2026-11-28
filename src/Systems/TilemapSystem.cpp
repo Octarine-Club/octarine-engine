@@ -889,7 +889,8 @@ void SubmitChunkStaticLayers(ActiveChunk& chunk, RenderQueue& renderQueue, const
     }
 
     SDL_Texture* tex = layer.cachedTexture;
-    auto& cmd = renderQueue.EmplaceTileChunk(layer.renderLayer, layer.renderDepth, tex);
+    auto& cmd = renderQueue.EmplaceTileChunk(layer.renderLayer, layer.renderDepth, tex, octarine::BlendMode::Blend,
+                                             /*clipId=*/0, layer.materialId);
     cmd.vertices = screenVerts.data();
     cmd.indices = indices.data();
     cmd.vertexCount = static_cast<int>(screenVerts.size());
@@ -909,8 +910,9 @@ void SubmitChunkStaticLayers(ActiveChunk& chunk, RenderQueue& renderQueue, const
 }
 
 void SubmitChunkYSortTiles(const ActiveChunk& chunk, RenderQueue& renderQueue, const unsigned int ysortLayer,
-                           const double worldOriginX, const double worldOriginY, const TilemapSnapTransform& xform,
-                           const float minVisX, const float maxVisX, const float minVisY, const float maxVisY) {
+                           const std::uint8_t ysortMaterialId, const double worldOriginX, const double worldOriginY,
+                           const TilemapSnapTransform& xform, const float minVisX, const float maxVisX,
+                           const float minVisY, const float maxVisY) {
   const auto originXf = static_cast<float>(worldOriginX);
   const auto originYf = static_cast<float>(worldOriginY);
   for (const auto& ytile : chunk.templatePtr->ysortTiles) {
@@ -921,7 +923,8 @@ void SubmitChunkYSortTiles(const ActiveChunk& chunk, RenderQueue& renderQueue, c
     }
     SDL_Texture* tex = ytile.cachedTexture;
     const float worldSortY = originYf + ytile.sortLocalY;
-    auto& scmd = renderQueue.EmplaceSprite(ysortLayer, worldSortY, tex);
+    auto& scmd = renderQueue.EmplaceSprite(ysortLayer, worldSortY, tex, octarine::BlendMode::Blend, /*clipId=*/0,
+                                           ysortMaterialId);
     ComputeSnappedLogicalSpan(worldOriginX + static_cast<double>(ytile.localX), static_cast<double>(ytile.width),
                               xform.camX, xform.zoom, xform.scaleX, scmd.destX, scmd.destW);
     ComputeSnappedLogicalSpan(worldOriginY + static_cast<double>(ytile.localY), static_cast<double>(ytile.height),
@@ -1024,8 +1027,8 @@ void TilemapSystem::SubmitChunkRenderCommands(Registry& registry, RenderQueue& r
     }
 
     SubmitChunkStaticLayers(chunk, renderQueue, worldOriginX, worldOriginY, snapXform);
-    SubmitChunkYSortTiles(chunk, renderQueue, ysort_layer_, worldOriginX, worldOriginY, snapXform, minVisX, maxVisX,
-                          minVisY, maxVisY);
+    SubmitChunkYSortTiles(chunk, renderQueue, ysort_layer_, ysort_material_id_, worldOriginX, worldOriginY, snapXform,
+                          minVisX, maxVisX, minVisY, maxVisY);
   }
 }
 

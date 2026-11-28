@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -20,6 +21,7 @@ struct SpriteComponent {
   octarine::Color colorMod{Constants::kUint8Max, Constants::kUint8Max, Constants::kUint8Max, Constants::kUint8Max};
   octarine::BlendMode blendMode = octarine::BlendMode::Blend;
   bool isFixed;
+  std::uint8_t materialId = 0;
 
   explicit SpriteComponent(std::string t_assetId = "", const float t_width = 0, const float t_height = 0,
                            const int t_layer = 0, const bool t_isFixed = false, const float t_srcRectX = 0,

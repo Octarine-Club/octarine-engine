@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <sol/sol.hpp>
 #include <string>
@@ -32,6 +33,7 @@ struct LuaBinding<SpriteComponent> {
     sprite.colorMod.a =
         static_cast<std::uint8_t>(SafeGetOptionalValue<int>(t, "alpha", static_cast<int>(sprite.colorMod.a)));
     sprite.blendMode = octarine::BlendModeFromString(SafeGetOptionalValue<std::string>(t, "blend_mode", "blend"));
+    sprite.materialId = static_cast<std::uint8_t>(std::clamp(SafeGetOptionalValue<int>(t, "material_id", 0), 0, 255));
     return sprite;
   }
 
@@ -46,6 +48,11 @@ struct LuaBinding<SpriteComponent> {
         sol::property([](const SpriteComponent& s) { return octarine::ToString(s.blendMode); },
                       [](SpriteComponent& s, const std::string_view mode) {
                         s.blendMode = octarine::BlendModeFromString(mode, s.blendMode);
+                      }),
+        "material_id",
+        sol::property([](const SpriteComponent& s) { return static_cast<int>(s.materialId); },
+                      [](SpriteComponent& s, const int id) {
+                        s.materialId = static_cast<std::uint8_t>(std::clamp(id, 0, 255));
                       }));
   }
 };

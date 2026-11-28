@@ -24,6 +24,7 @@
 #include "General/Constants.h"
 #include "General/Logger.h"
 #include "General/Rotation2D.h"
+#include "Renderer/MaterialRegistry.h"
 
 namespace {
 constexpr Uint8 kSceneClearGrey = 24;
@@ -132,6 +133,10 @@ bool Renderer::EnsureSceneTargetSize(SDL_Renderer* sdlRenderer, const int target
   if (scene_texture_ != nullptr) {
     SDL_DestroyTexture(scene_texture_);
   }
+  if (post_scene_texture_ != nullptr) {
+    SDL_DestroyTexture(post_scene_texture_);
+    post_scene_texture_ = nullptr;
+  }
   scene_texture_ = newTex;
   target_width_ = clampedW;
   target_height_ = clampedH;
@@ -157,10 +162,51 @@ void Renderer::DestroyScene() {
     SDL_DestroyTexture(scene_texture_);
     scene_texture_ = nullptr;
   }
+  if (post_scene_texture_ != nullptr) {
+    SDL_DestroyTexture(post_scene_texture_);
+    post_scene_texture_ = nullptr;
+  }
   target_width_ = 0;
   target_height_ = 0;
   render_scale_x_ = 1.0F;
   render_scale_y_ = 1.0F;
+}
+
+bool Renderer::EnsurePostSceneTexture(SDL_Renderer* sdlRenderer) const {
+  if (sdlRenderer == nullptr || target_width_ <= 0 || target_height_ <= 0) return false;
+  if (post_scene_texture_ != nullptr) return true;
+  SDL_Texture* tex =
+      SDL_CreateTexture(sdlRenderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, target_width_, target_height_);
+  if (tex == nullptr) {
+    Logger::Error("Renderer::EnsurePostSceneTexture SDL_CreateTexture failed: " + std::string(SDL_GetError()));
+    return false;
+  }
+  SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
+  SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
+  post_scene_texture_ = tex;
+  return true;
+}
+
+bool Renderer::ApplyFullscreenPass(SDL_Renderer* sdlRenderer, const std::uint8_t materialId) const {
+  if (sdlRenderer == nullptr || scene_texture_ == nullptr || material_registry_ == nullptr || materialId == 0) {
+    return false;
+  }
+  if (!EnsurePostSceneTexture(sdlRenderer)) {
+    return false;
+  }
+  SDL_SetRenderScale(sdlRenderer, 1.0F, 1.0F);
+  SDL_SetRenderTarget(sdlRenderer, post_scene_texture_);
+  SDL_SetRenderDrawColor(sdlRenderer, kSceneClearGrey, kSceneClearGrey, kSceneClearGrey, Constants::kUint8Max);
+  SDL_RenderClear(sdlRenderer);
+
+  material_registry_->BindMaterial(sdlRenderer, materialId);
+  SDL_RenderTexture(sdlRenderer, scene_texture_, nullptr, nullptr);
+  material_registry_->ResetMaterial(sdlRenderer);
+
+  SDL_SetRenderTarget(sdlRenderer, scene_texture_);
+  SDL_RenderTexture(sdlRenderer, post_scene_texture_, nullptr, nullptr);
+  SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
+  return true;
 }
 
 void Renderer::BeginScene(SDL_Renderer* sdlRenderer) const {
@@ -188,9 +234,15 @@ void Renderer::EndScene(SDL_Renderer* sdlRenderer, const bool clearBackbuffer) c
 }
 
 void Renderer::CompositeSceneToWindow(SDL_Renderer* sdlRenderer, const SDL_FRect* destRect) const {
-  if (scene_texture_ != nullptr) {
+  if (scene_texture_ == nullptr) return;
+  const std::uint8_t postMat = (material_registry_ != nullptr) ? material_registry_->GetPostProcessMaterial() : 0;
+  if (postMat != 0) {
+    material_registry_->BindMaterial(sdlRenderer, postMat);
     SDL_RenderTexture(sdlRenderer, scene_texture_, nullptr, destRect);
+    material_registry_->ResetMaterial(sdlRenderer);
+    return;
   }
+  SDL_RenderTexture(sdlRenderer, scene_texture_, nullptr, destRect);
 }
 
 SDL_FRect Renderer::ComputeCompositeRect(const int sceneW, const int sceneH, const int windowW, const int windowH,
@@ -301,7 +353,20 @@ bool Renderer::CaptureScene(SDL_Renderer* sdlRenderer, const std::string& path) 
     Logger::Error("Renderer::CaptureScene: no scene texture to capture");
     return false;
   }
-  SDL_SetRenderTarget(sdlRenderer, scene_texture_);
+  SDL_Texture* readTarget = scene_texture_;
+  const std::uint8_t postMat = (material_registry_ != nullptr) ? material_registry_->GetPostProcessMaterial() : 0;
+  if (postMat != 0 && EnsurePostSceneTexture(sdlRenderer)) {
+    SDL_SetRenderScale(sdlRenderer, 1.0F, 1.0F);
+    SDL_SetRenderTarget(sdlRenderer, post_scene_texture_);
+    SDL_SetRenderDrawColor(sdlRenderer, kSceneClearGrey, kSceneClearGrey, kSceneClearGrey, Constants::kUint8Max);
+    SDL_RenderClear(sdlRenderer);
+    material_registry_->BindMaterial(sdlRenderer, postMat);
+    SDL_RenderTexture(sdlRenderer, scene_texture_, nullptr, nullptr);
+    material_registry_->ResetMaterial(sdlRenderer);
+    readTarget = post_scene_texture_;
+  } else {
+    SDL_SetRenderTarget(sdlRenderer, readTarget);
+  }
   SDL_Surface* surface = SDL_RenderReadPixels(sdlRenderer, nullptr);
   SDL_SetRenderTarget(sdlRenderer, nullptr);
   if (surface == nullptr) {
@@ -476,8 +541,9 @@ void BuildCapsuleContour(const glm::vec2 p1, const glm::vec2 p2, const glm::vec2
 
 class GeometryBatcher {
  public:
-  GeometryBatcher(std::vector<SDL_Vertex>& verts, std::vector<int>& indices, DrawStateCache& state)
-      : verts_(verts), indices_(indices), state_(state) {
+  GeometryBatcher(std::vector<SDL_Vertex>& verts, std::vector<int>& indices, DrawStateCache& state,
+                  MaterialRegistry* materials)
+      : verts_(verts), indices_(indices), state_(state), materials_(materials) {
     verts_.clear();
     indices_.clear();
   }
@@ -495,6 +561,7 @@ class GeometryBatcher {
         verts_.size() + 4 > kMaxBatchVerts) {
       Flush(renderer);
       if (!ResolveTextureInvSize(cmd.texture)) {
+        BindActiveMaterial(renderer);
         DrawSprite(renderer, state_, cmd);
         return;
       }
@@ -528,6 +595,7 @@ class GeometryBatcher {
         verts_.size() + 4 > kMaxBatchVerts) {
       Flush(renderer);
       if (!ResolveTextureInvSize(cmd.texture)) {
+        BindActiveMaterial(renderer);
         DrawText(renderer, state_, cmd);
         return;
       }
@@ -558,6 +626,7 @@ class GeometryBatcher {
     const float effectiveThickness = std::max(cmd.thickness, 1.0F);
     if (effectiveThickness * renderScale <= kHairlineScaleThreshold) {
       Flush(renderer);
+      BindActiveMaterial(renderer);
       state_.ApplyDrawBlend(renderer, cmd.blendMode);
       state_.ApplyDrawColor(renderer, cmd.color);
       SDL_RenderLine(renderer, cmd.start.x, cmd.start.y, cmd.end.x, cmd.end.y);
@@ -613,6 +682,7 @@ class GeometryBatcher {
     const float twiceArea = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[1].y - v[0].y) * (v[2].x - v[0].x);
     if (effectiveThickness * renderScale <= kHairlineScaleThreshold || std::abs(twiceArea) < 0.0001f) {
       Flush(renderer);
+      BindActiveMaterial(renderer);
       state_.ApplyDrawBlend(renderer, cmd.blendMode);
       state_.ApplyDrawColor(renderer, cmd.color);
       const SDL_FPoint points[4] = {cmd.p1, cmd.p2, cmd.p3, cmd.p1};
@@ -686,6 +756,7 @@ class GeometryBatcher {
     const auto vCount = static_cast<size_t>(cmd.vertexCount);
     if (vCount > kMaxBatchVerts) {
       Flush(renderer);
+      BindActiveMaterial(renderer);
       DrawTileChunk(renderer, state_, cmd);
       return;
     }
@@ -698,6 +769,7 @@ class GeometryBatcher {
         verts_.size() + vCount > kMaxBatchVerts) {
       Flush(renderer);
       if (!ResolveTextureInvSize(cmd.texture)) {
+        BindActiveMaterial(renderer);
         DrawTileChunk(renderer, state_, cmd);
         return;
       }
@@ -710,6 +782,7 @@ class GeometryBatcher {
 
   void Flush(SDL_Renderer* renderer) {
     if (verts_.empty()) return;
+    BindActiveMaterial(renderer);
     if (kind_ == BatchKind::Sprite) {
       state_.ApplyTextureState(renderer, batch_tex_, SDL_Color{255, 255, 255, 255}, batch_blend_);
       SDL_RenderGeometry(renderer, batch_tex_, verts_.data(), static_cast<int>(verts_.size()), indices_.data(),
@@ -794,6 +867,7 @@ class GeometryBatcher {
     const float effectiveThickness = std::max(cmd.thickness, 1.0F);
     if (effectiveThickness * renderScale <= kHairlineScaleThreshold) {
       Flush(renderer);
+      BindActiveMaterial(renderer);
       state_.ApplyDrawBlend(renderer, cmd.blendMode);
       state_.ApplyDrawColor(renderer, cmd.color);
       SDL_FPoint points[kMaxCircleSegments + 1];
@@ -837,6 +911,7 @@ class GeometryBatcher {
     const float effectiveThickness = std::max(cmd.thickness, 1.0F);
     if (effectiveThickness * renderScale <= kHairlineScaleThreshold) {
       Flush(renderer);
+      BindActiveMaterial(renderer);
       state_.ApplyDrawBlend(renderer, cmd.blendMode);
       state_.ApplyDrawColor(renderer, cmd.color);
       SDL_FPoint points[kMaxCapsuleVerts + 1];
@@ -929,9 +1004,16 @@ class GeometryBatcher {
     }
   }
 
+  void BindActiveMaterial(SDL_Renderer* renderer) const {
+    if (materials_ != nullptr) {
+      materials_->BindMaterial(renderer, batch_material_);
+    }
+  }
+
   std::vector<SDL_Vertex>& verts_;
   std::vector<int>& indices_;
   DrawStateCache& state_;
+  MaterialRegistry* materials_ = nullptr;
   BatchKind kind_ = BatchKind::None;
   std::uint8_t batch_material_ = 0;
   SDL_Texture* batch_tex_ = nullptr;
@@ -982,7 +1064,7 @@ void DispatchRenderCommand(SDL_Renderer* renderer, const RenderQueue& renderQueu
 void Renderer::DrawQueue(const RenderQueue& renderQueue, SDL_Renderer* renderer) const {
   const float renderScale = std::max(render_scale_x_, render_scale_y_);
   DrawStateCache state{};
-  GeometryBatcher batcher(batch_verts_, batch_indices_, state);
+  GeometryBatcher batcher(batch_verts_, batch_indices_, state, material_registry_);
   std::uint8_t activeClipId = 0;
   for (const RenderKey& key : renderQueue) {
     if (key.clipId != activeClipId) {
@@ -994,14 +1076,20 @@ void Renderer::DrawQueue(const RenderQueue& renderQueue, SDL_Renderer* renderer)
     DispatchRenderCommand(renderer, renderQueue, key, batcher, renderScale);
   }
   batcher.Flush(renderer);
+  if (material_registry_ != nullptr) {
+    material_registry_->ResetMaterial(renderer);
+  }
   if (activeClipId != 0) {
     SDL_SetRenderClipRect(renderer, nullptr);
   }
   if (!post_scene_passes_.empty()) {
-    const RenderPassContext passCtx{renderer,      scene_texture_, logical_width_,  logical_height_,
-                                    target_width_, target_height_, render_scale_x_, render_scale_y_};
+    const RenderPassContext passCtx{renderer,      scene_texture_, material_registry_, logical_width_, logical_height_,
+                                    target_width_, target_height_, render_scale_x_,    render_scale_y_};
     for (const auto& pass : post_scene_passes_) {
       pass(passCtx);
+    }
+    if (material_registry_ != nullptr) {
+      material_registry_->ResetMaterial(renderer);
     }
     SDL_SetRenderTarget(renderer, scene_texture_);
     SDL_SetRenderScale(renderer, render_scale_x_, render_scale_y_);

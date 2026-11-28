@@ -158,10 +158,12 @@ struct BatchTracker {
   const SDL_Texture* texture = nullptr;
   SDL_BlendMode blendMode = SDL_BLENDMODE_NONE;
   uint8_t clipId = 0;
+  uint8_t materialId = 0;
   Topology topology = Topology::None;
   bool isFirst = true;
 
-  void ProcessCommand(const CommandGeometry& geom, const uint8_t nextClipId, RenderQueueStats& stats) noexcept {
+  void ProcessCommand(const CommandGeometry& geom, const uint8_t nextClipId, const uint8_t nextMaterialId,
+                      RenderQueueStats& stats) noexcept {
     bool isSwitch = false;
     if (isFirst) {
       isSwitch = true;
@@ -169,6 +171,10 @@ struct BatchTracker {
     } else {
       if (nextClipId != clipId) {
         ++stats.clipSwitches;
+        isSwitch = true;
+      }
+      if (nextMaterialId != materialId) {
+        ++stats.materialSwitches;
         isSwitch = true;
       }
       if (geom.texture != texture) {
@@ -188,6 +194,7 @@ struct BatchTracker {
     if (isSwitch) {
       ++stats.drawBatches;
       clipId = nextClipId;
+      materialId = nextMaterialId;
       texture = geom.texture;
       blendMode = geom.blendMode;
       topology = geom.topology;
@@ -205,7 +212,7 @@ RenderQueueStats AnalyzeRenderQueue(const RenderQueue& queue, const float render
     const auto geom = ClassifyCommand(key, renderScale);
     if (!geom.valid) continue;
 
-    tracker.ProcessCommand(geom, key.clipId, stats);
+    tracker.ProcessCommand(geom, key.clipId, key.materialId, stats);
     ++stats.commandCount;
     stats.totalVertices += geom.vertexCount;
     stats.totalIndices += geom.indexCount;

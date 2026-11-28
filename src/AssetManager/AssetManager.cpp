@@ -148,6 +148,7 @@ bool AssetManager::LoadFromCatalog(const CatalogEntry& entry, const std::string&
     case AssetType::UIView:
     case AssetType::UIStyle:
     case AssetType::Tilemap:
+    case AssetType::Shader:
       return true;
   }
   return false;

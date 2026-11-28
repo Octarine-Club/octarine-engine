@@ -80,6 +80,7 @@ inline void ReportRenderQueue(benchmark::State& state, const RenderQueue& queue,
   state.counters["draw_batches"] = static_cast<double>(stats.drawBatches);
   state.counters["keys_per_batch"] = stats.keysPerBatch;
   state.counters["tex_switches"] = static_cast<double>(stats.textureSwitches);
+  state.counters["mat_switches"] = static_cast<double>(stats.materialSwitches);
   state.counters["blend_switches"] = static_cast<double>(stats.blendSwitches);
   state.counters["clip_switches"] = static_cast<double>(stats.clipSwitches);
   state.counters["vertices"] = static_cast<double>(stats.totalVertices);

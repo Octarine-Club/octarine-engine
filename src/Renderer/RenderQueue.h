@@ -35,6 +35,7 @@ class RenderQueue {
   struct LayerYSortConfig {
     bool enabled = true;
     float bandPx = RenderKey::kDefaultYBandPx;
+    std::uint8_t defaultMaterialId = 0;
   };
 
   static constexpr size_t kMaxClipRects = 255;
@@ -86,7 +87,8 @@ class RenderQueue {
   void SetLayerYSort(const unsigned int layer, const bool enabled,
                      const float bandPx = RenderKey::kDefaultYBandPx) noexcept {
     if (layer >= layer_y_sort_.size()) return;
-    layer_y_sort_[layer] = LayerYSortConfig{enabled, std::max(0.0f, bandPx)};
+    const std::uint8_t prevMat = layer_y_sort_[layer].defaultMaterialId;
+    layer_y_sort_[layer] = LayerYSortConfig{enabled, std::max(0.0f, bandPx), prevMat};
   }
 
   void set_layer_y_sort(const unsigned int layer, const bool enabled,
@@ -101,7 +103,30 @@ class RenderQueue {
     return LayerYSortConfig{};
   }
 
-  void ResetLayerYSort() noexcept { std::fill(layer_y_sort_.begin(), layer_y_sort_.end(), LayerYSortConfig{}); }
+  void ResetLayerYSort() noexcept {
+    for (auto& cfg : layer_y_sort_) {
+      cfg.enabled = true;
+      cfg.bandPx = RenderKey::kDefaultYBandPx;
+    }
+  }
+
+  void SetLayerMaterial(const unsigned int layer, const std::uint8_t materialId) noexcept {
+    if (layer >= layer_y_sort_.size()) return;
+    layer_y_sort_[layer].defaultMaterialId = materialId;
+  }
+
+  [[nodiscard]] std::uint8_t GetLayerMaterial(const unsigned int layer) const noexcept {
+    if (layer < layer_y_sort_.size()) {
+      return layer_y_sort_[layer].defaultMaterialId;
+    }
+    return 0;
+  }
+
+  void ResetLayerMaterials() noexcept {
+    for (auto& cfg : layer_y_sort_) {
+      cfg.defaultMaterialId = 0;
+    }
+  }
 
   SpriteCommand& EmplaceSprite(unsigned int layer, float depth, const void* batchKey = nullptr,
                                octarine::BlendMode blendMode = octarine::BlendMode::Blend, std::uint8_t clipId = 0,
@@ -273,11 +298,12 @@ class RenderQueue {
                      const void* batchKey, const std::uint8_t blendBits, const std::uint8_t clipId,
                      const std::uint8_t materialId, const std::uint16_t gradientId = 0) const noexcept {
     const LayerYSortConfig ySort = GetLayerYSort(layer);
-    key.sortKey =
-        RenderKey::ComputeSortKey(layer, depth, type, batchKey, blendBits, materialId, ySort.bandPx, ySort.enabled);
+    const std::uint8_t effectiveMaterialId = (materialId != 0) ? materialId : ySort.defaultMaterialId;
+    key.sortKey = RenderKey::ComputeSortKey(layer, depth, type, batchKey, blendBits, effectiveMaterialId, ySort.bandPx,
+                                            ySort.enabled);
     key.type = type;
     key.clipId = clipId;
-    key.materialId = materialId;
+    key.materialId = effectiveMaterialId;
     key.gradientId = gradientId;
   }
 

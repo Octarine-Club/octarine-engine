@@ -1,16 +1,48 @@
 #include <SDL3/SDL_main.h>
 
+#include <optional>
 #include <string>
 
+#include "Game/EngineOptions.h"
 #include "Game/Game.h"
 #include "General/Logger.h"
+
+namespace {
+bool TryParseRendererCliFlag(const std::string& currentArg, const int argc, char* argv[], int& idx,
+                             std::optional<RendererBackend>& outOverride, bool& outError) {
+  outError = false;
+  if (currentArg != "--renderer" && !currentArg.starts_with("--renderer=")) {
+    return false;
+  }
+  std::string backendVal;
+  if (currentArg == "--renderer") {
+    if (idx + 1 < argc) {
+      backendVal = argv[++idx];
+    } else {
+      Logger::Error("Error: --renderer flag requires a backend argument (gpu|standard|software).");
+      outError = true;
+      return true;
+    }
+  } else {
+    backendVal = currentArg.substr(std::string("--renderer=").size());
+  }
+  if (const auto parsed = ParseRendererBackend(backendVal)) {
+    outOverride = *parsed;
+    Logger::Info("Renderer backend override set to: " + std::string(RendererBackendToString(*parsed)));
+  } else {
+    Logger::Error("Error: unknown --renderer backend '" + backendVal + "' (expected gpu|standard|software).");
+    outError = true;
+  }
+  return true;
+}
+}  // namespace
 
 // <SDL3/SDL_main.h> renames this main to SDL_main and supplies the real platform entry point. On
 // desktop that wrapper is a thin shim; on Android it is what SDLActivity calls into via JNI (the
 // activity dlopens libmain.so and invokes "SDL_main"), so the include is required for the mobile build
 // and harmless on desktop.
 // Sequential CLI flag dispatch table for engine startup options.
-// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+// NOLINTNEXTLINE(readability-function-cognitive-complexity,readability-function-size)
 int main(const int argc, char* argv[]) {
   Logger::Init();
 
@@ -22,6 +54,7 @@ int main(const int argc, char* argv[]) {
   bool devMode = false;
   bool quitOnError = false;
   int devListenPort = 0;  // 0 = disabled; >0 = bind on that TCP port
+  std::optional<RendererBackend> rendererBackendOverride{};
   Game::UiPreviewCliOptions uiPreviewOpts{};
 
   // Parse command-line arguments
@@ -35,6 +68,12 @@ int main(const int argc, char* argv[]) {
                                       previewParseErr)) {
       if (consumedNext) ++i;
       if (previewParseErr) return 1;
+      continue;
+    }
+
+    bool rendererParseErr = false;
+    if (TryParseRendererCliFlag(currentArg, argc, argv, i, rendererBackendOverride, rendererParseErr)) {
+      if (rendererParseErr) return 1;
       continue;
     }
 
@@ -139,6 +178,9 @@ int main(const int argc, char* argv[]) {
   game.SetStartupMode(startupMode);
   game.SetUseManifest(useManifest);
   game.SetHeadless(headless);
+  if (rendererBackendOverride.has_value()) {
+    game.SetRendererBackendOverride(*rendererBackendOverride);
+  }
   game.SetDevMode(devMode);
   game.SetQuitOnError(quitOnError);
 #ifndef OCTARINE_SHIPPED
