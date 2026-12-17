@@ -134,6 +134,9 @@ struct EngineOptions {
   bool drawColliders = false;
   bool showEntityInfo = false;
   octarine::Color debugOverlayBackgroundColor = {0, 0, 0, 0};
+  // Optional SDL key/scancode name (config.ini: DebugOverlayToggleKey=) to toggle showDebugGUI
+  // in dev mode and ui-preview (non-shipped builds). Empty means unbound.
+  std::string debugOverlayToggleKey{};
   bool showImGuiDemoWindow = false;
   bool logInputEvents = false;
   bool audioEnabled = true;

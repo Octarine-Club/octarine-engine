@@ -130,6 +130,23 @@ int main() {
   Check(lua["game_window_height"].is<int>(), "game_window_height global installed");
   Check(lua["oct_startup_mode"].is<std::string>(), "oct_startup_mode global installed");
   Check(lua["oct_dev_mode"].is<bool>(), "oct_dev_mode global installed");
+  Check(IsFunction(lua, "set_debug_gui"), "set_debug_gui global installed");
+  Check(IsFunction(lua, "toggle_debug_gui"), "toggle_debug_gui global installed");
+  Check(IsFunction(lua, "is_debug_gui_visible"), "is_debug_gui_visible global installed");
+  Check(!lua["is_debug_gui_visible"].call<bool>(), "is_debug_gui_visible returns false before GameConfig is set");
+  if (game.GetRegistry()->TryGet<GameConfig>() == nullptr) {
+    game.GetRegistry()->Set<GameConfig>(GameConfig{});
+  }
+  Check(!lua["is_debug_gui_visible"].call<bool>(), "is_debug_gui_visible starts false");
+#ifdef OCTARINE_SHIPPED
+  lua["set_debug_gui"].call(true);
+  Check(!lua["is_debug_gui_visible"].call<bool>(), "is_debug_gui_visible stays false in shipped build");
+#else
+  lua["set_debug_gui"].call(true);
+  Check(lua["is_debug_gui_visible"].call<bool>(), "is_debug_gui_visible reflects set_debug_gui(true)");
+  lua["set_debug_gui"].call(false);
+  Check(!lua["is_debug_gui_visible"].call<bool>(), "is_debug_gui_visible reflects set_debug_gui(false)");
+#endif
 
   std::cout << "[file write surface] storage.*\n";
   for (const auto* fn : {"write", "read", "write_table", "read_table", "exists", "remove", "list"}) {

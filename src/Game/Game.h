@@ -74,6 +74,7 @@ class Game : public LuaBindingContext {
     return startup_mode_ == "bench" || startup_mode_ == "stress" ||
            startup_mode_.find("benchmark") != std::string::npos;
   }
+  [[nodiscard]] bool IsUiPreviewMode() const { return startup_mode_ == "ui-preview"; }
 
   // Dev override (--use-manifest) letting a non-shipped binary load asset_manifest.lua instead of
   // scanning — the only way to exercise the manifest-load branch without producing a full package.

@@ -138,6 +138,7 @@ bool GameConfig::LoadConfig(const std::unordered_map<std::string, std::string>& 
   success &= SetValue(settings, "HotReload", &GameConfig::SetHotReloadEnabled, false);
   success &= SetValue(settings, "HotReloadPollSeconds", &GameConfig::SetHotReloadPollSeconds, false);
   success &= SetValue(settings, "DebugOverlayBackgroundColor", &GameConfig::SetDebugOverlayBackgroundColor, false);
+  success &= SetValue(settings, "DebugOverlayToggleKey", &GameConfig::SetDebugOverlayToggleKey, false);
   success &= SetValue(settings, "AngleUnit", &GameConfig::SetAngleUnit, false);
   success &= SetValue(settings, "RenderQueueCapacity", &GameConfig::SetRenderQueueCapacity, false);
   success &= SetValue(settings, "RendererBackend", &GameConfig::SetRendererBackend, false);
@@ -338,6 +339,15 @@ void GameConfig::SetDebugOverlayBackgroundColor(const std::string& colorStr) {
     Logger::Warn("Invalid format for DebugOverlayBackgroundColor '" + colorStr +
                  "' (expected R,G,B[,A]); keeping current.");
   }
+}
+
+void GameConfig::SetDebugOverlayToggleKey(const std::string& keyName) {
+  engine_options_.debugOverlayToggleKey = keyName;
+#if defined(OCTARINE_WITH_IMGUI) && !defined(OCTARINE_SHIPPED)
+  if (!keyName.empty()) {
+    Logger::Info("Debug overlay toggle key: " + keyName);
+  }
+#endif
 }
 
 void GameConfig::SetHotReloadPollSeconds(const float seconds) {

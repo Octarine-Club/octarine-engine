@@ -390,6 +390,16 @@ void TestGameConfigAndCompositeRect() {
         "DefaultPresentationMode integer_scale parsed");
   Check(cfg.GetEngineOptions().vsync, "DefaultVSync true parsed");
   Check(!cfg.GetEngineOptions().windowResizable, "WindowResizable false parsed");
+  Check(cfg.GetEngineOptions().debugOverlayToggleKey.empty(), "DebugOverlayToggleKey defaults to empty (unbound)");
+
+  GameConfig toggleCfg;
+  const std::unordered_map<std::string, std::string> withToggle = {
+      {"Title", "Toggle Test"},
+      {"StartupScript", "game.lua"},
+      {"DebugOverlayToggleKey", "`"},
+  };
+  Check(toggleCfg.LoadConfig(withToggle), "GameConfig::LoadConfig with DebugOverlayToggleKey succeeds");
+  Check(toggleCfg.GetEngineOptions().debugOverlayToggleKey == "`", "DebugOverlayToggleKey parses backtick");
 
   GameConfig fallbackCfg;
   const std::unordered_map<std::string, std::string> missingBase = {

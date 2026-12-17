@@ -224,9 +224,14 @@ void BindDiagnostics(sol::state& lua, LuaBindingContext& ctx) {
 #ifdef OCTARINE_SHIPPED
   LuaSchemaRegistry::SetFunction(lua, "set_debug_gui", [](const bool) -> bool { return false; });
   LuaSchemaRegistry::SetFunction(lua, "toggle_debug_gui", []() -> bool { return false; });
+  LuaSchemaRegistry::SetFunction(lua, "is_debug_gui_visible", []() -> bool { return false; });
 #else
   LuaSchemaRegistry::SetFunction(lua, "set_debug_gui", [&ctx](const bool enabled) { SetDebugGuiState(ctx, enabled); });
   LuaSchemaRegistry::SetFunction(lua, "toggle_debug_gui", [&ctx]() -> bool { return ToggleDebugGuiState(ctx); });
+  LuaSchemaRegistry::SetFunction(lua, "is_debug_gui_visible", [&ctx]() -> bool {
+    const auto* gameConfig = ctx.GetRegistry()->TryGet<GameConfig>();
+    return gameConfig != nullptr && gameConfig->GetEngineOptions().showDebugGUI;
+  });
 #endif
 }
 

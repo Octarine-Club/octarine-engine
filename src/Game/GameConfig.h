@@ -126,6 +126,7 @@ class GameConfig {
   void SetHotReloadEnabled(bool enabled);
   void SetHotReloadPollSeconds(float seconds);
   void SetDebugOverlayBackgroundColor(const std::string& color);
+  void SetDebugOverlayToggleKey(const std::string& keyName);
   void SetAngleUnit(const std::string& unit);
   void SetRenderQueueCapacity(int capacity);
   void SetRendererBackend(const std::string& backend);

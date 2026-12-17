@@ -2190,6 +2190,9 @@ function input.unbind_key(arg1, arg2) end
 function is_audio_muted() end
 
 ---@return boolean
+function is_debug_gui_visible() end
+
+---@return boolean
 function is_deterministic() end
 
 ---@return boolean
