@@ -130,6 +130,8 @@ bool GameConfig::LoadConfig(const std::unordered_map<std::string, std::string>& 
   success &= SetValue(settings, "DefaultWindowMode", &GameConfig::SetDefaultWindowMode, false);
   success &= SetValue(settings, "DefaultPresentationMode", &GameConfig::SetDefaultPresentationMode, false);
   success &= SetValue(settings, "DefaultUIScale", &GameConfig::SetDefaultUiScale, false);
+  success &= SetValue(settings, "UIScaleMode", &GameConfig::SetDefaultUiScaleMode, false);
+  success &= SetValue(settings, "DefaultUIScaleMode", &GameConfig::SetDefaultUiScaleMode, false);
   success &= SetValue(settings, "VSync", &GameConfig::SetDefaultVSync, false);
   success &= SetValue(settings, "DefaultVSync", &GameConfig::SetDefaultVSync, false);
   success &= SetValue(settings, "Resizable", &GameConfig::SetWindowResizable, false);
@@ -282,6 +284,15 @@ void GameConfig::SetDefaultUiScale(const float uiScale) {
   constexpr float kMaxUiScale = 4.0F;
   engine_options_.uiScale = std::clamp(uiScale, kMinUiScale, kMaxUiScale);
   Logger::Info("Default UI scale set to: " + std::to_string(engine_options_.uiScale));
+}
+
+void GameConfig::SetDefaultUiScaleMode(const std::string& mode) {
+  if (const auto parsed = ParseUiScaleMode(mode)) {
+    engine_options_.uiScaleMode = *parsed;
+    Logger::Info("Default UI scale mode set to: " + std::string(UiScaleModeToString(*parsed)));
+  } else {
+    Logger::Warn("Unknown DefaultUIScaleMode '" + mode + "' (expected auto|integer|fractional); keeping current.");
+  }
 }
 
 void GameConfig::SetDefaultVSync(const bool vsync) {

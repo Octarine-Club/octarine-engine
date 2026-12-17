@@ -40,6 +40,7 @@ DefaultWindowWidth=1280
 DefaultWindowHeight=720
 DefaultWindowMode=windowed       # 'windowed', 'borderless', or 'exclusive'
 DefaultPresentationMode=expand   # 'expand', 'letterbox', 'integer_scale', or 'stretch'
+DefaultUIScaleMode=auto          # 'auto' (integer in expand), 'integer', or 'fractional'
 DefaultScalingMode=nearest       # 'nearest', 'linear', or 'pixelart'
 FpsTarget=60                     # frame-rate cap; 0 = uncapped (default 60)
 AngleUnit=degrees                # 'degrees' (default) or 'radians'

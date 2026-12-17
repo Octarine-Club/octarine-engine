@@ -3863,6 +3863,9 @@ function ui.get_focused() end
 ---@return number
 function ui.get_scale() end
 
+---@return string
+function ui.get_scale_mode() end
+
 ---@param arg1 any
 ---@param arg2? table
 ---@return any
@@ -3887,6 +3890,10 @@ function ui.scroll(arg1, arg2) end
 ---@param arg1? number
 ---@return number
 function ui.set_scale(arg1) end
+
+---@param arg1 string
+---@return boolean
+function ui.set_scale_mode(arg1) end
 
 ---@param arg1 entity
 ---@param arg2 integer

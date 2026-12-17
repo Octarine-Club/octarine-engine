@@ -44,6 +44,13 @@ inline constexpr float kMaxUiScale = 4.0f;
   return std::clamp(scale, kMinUiScale, kMaxUiScale);
 }
 
+[[nodiscard]] inline bool ShouldSnapAutoUiScale(const GameConfig& cfg) noexcept {
+  const auto& opts = cfg.GetEngineOptions();
+  if (opts.uiScaleMode == UiScaleMode::Integer) return true;
+  if (opts.uiScaleMode == UiScaleMode::Fractional) return false;
+  return opts.presentationMode == PresentationMode::Expand;
+}
+
 [[nodiscard]] inline float ResolveAutoUiScale(const GameConfig& cfg) noexcept {
   if ((!cfg.HasExplicitBaseResolution() && !cfg.HasLoadedConfig()) || cfg.windowWidth <= 0 || cfg.windowHeight <= 0) {
     return 1.0f;
@@ -53,8 +60,12 @@ inline constexpr float kMaxUiScale = 4.0f;
   if (baseW <= 0 || baseH <= 0) return 1.0f;
   const float sx = static_cast<float>(cfg.windowWidth) / static_cast<float>(baseW);
   const float sy = static_cast<float>(cfg.windowHeight) / static_cast<float>(baseH);
-  const float raw = std::min(sx, sy);
-  return (std::isfinite(raw) && raw > 0.0f) ? std::clamp(raw, kMinUiScale, kMaxUiScale) : 1.0f;
+  float raw = std::min(sx, sy);
+  if (!std::isfinite(raw) || raw <= 0.0f) return 1.0f;
+  if (raw >= 1.0f && ShouldSnapAutoUiScale(cfg)) {
+    raw = std::floor(raw);
+  }
+  return std::clamp(raw, kMinUiScale, kMaxUiScale);
 }
 
 [[nodiscard]] inline float ResolveUiScale(const GameConfig& cfg) noexcept {

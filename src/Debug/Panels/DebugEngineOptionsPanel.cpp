@@ -122,6 +122,12 @@ void DrawDisplaySection(EngineOptions& opts) {
       opts.presentationMode = static_cast<PresentationMode>(presMode);
     }
 
+    static constexpr const char* kUiScaleModes[] = {"Auto", "Integer", "Fractional"};
+    int uiScaleModeIdx = static_cast<int>(opts.uiScaleMode);
+    if (ImGui::Combo("UI Scale Mode", &uiScaleModeIdx, kUiScaleModes, 3)) {
+      opts.uiScaleMode = static_cast<UiScaleMode>(uiScaleModeIdx);
+    }
+
     ImGui::Checkbox("VSync", &opts.vsync);
     ImGui::DragInt("FPS Target (0 = uncapped)", &opts.fpsTarget, 1.0f, 0, 360);
     ImGui::Checkbox("Draw Colliders Wireframe", &opts.drawColliders);

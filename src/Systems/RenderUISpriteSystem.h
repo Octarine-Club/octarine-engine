@@ -63,7 +63,7 @@ class RenderUISpriteSystem {
     const float srcH = srcDim.y;
     if (dstW <= 0.0f || dstH <= 0.0f || srcW <= 0.0f || srcH <= 0.0f) return;
 
-    const float sliceScale = (uiScale < 1.0f) ? std::max(0.25f, uiScale) : std::max(1.0f, std::round(uiScale));
+    const float sliceScale = octarine::ui::ClampUserUiScale(uiScale);
     const float srcX = sprite.srcRect.x + atlasOffset.x;
     const float srcY = sprite.srcRect.y + atlasOffset.y;
     const float rawSl = std::floor(std::clamp(nine.left, 0.0f, srcW * 0.5f));
@@ -71,15 +71,20 @@ class RenderUISpriteSystem {
     const float rawSt = std::floor(std::clamp(nine.top, 0.0f, srcH * 0.5f));
     const float rawSb = std::floor(std::clamp(nine.bottom, 0.0f, srcH - rawSt));
 
-    const float dl = std::floor(std::min(rawSl * sliceScale, dstW * 0.5f));
-    const float dr = std::floor(std::min(rawSr * sliceScale, dstW - dl));
-    const float dt = std::floor(std::min(rawSt * sliceScale, dstH * 0.5f));
-    const float db = std::floor(std::min(rawSb * sliceScale, dstH - dt));
+    const float wantDl = DesiredSliceDest(rawSl, sliceScale);
+    const float wantDr = DesiredSliceDest(rawSr, sliceScale);
+    const float wantDt = DesiredSliceDest(rawSt, sliceScale);
+    const float wantDb = DesiredSliceDest(rawSb, sliceScale);
 
-    const float sl = (sliceScale >= 1.0f) ? std::min(rawSl, std::floor(dl / sliceScale)) : rawSl;
-    const float sr = (sliceScale >= 1.0f) ? std::min(rawSr, std::floor(dr / sliceScale)) : rawSr;
-    const float st = (sliceScale >= 1.0f) ? std::min(rawSt, std::floor(dt / sliceScale)) : rawSt;
-    const float sb = (sliceScale >= 1.0f) ? std::min(rawSb, std::floor(db / sliceScale)) : rawSb;
+    const float dl = std::floor(std::min(wantDl, dstW * 0.5f));
+    const float dr = std::floor(std::min(wantDr, dstW - dl));
+    const float dt = std::floor(std::min(wantDt, dstH * 0.5f));
+    const float db = std::floor(std::min(wantDb, dstH - dt));
+
+    const float sl = ResolveSliceSource(rawSl, dl, wantDl, sliceScale);
+    const float sr = ResolveSliceSource(rawSr, dr, wantDr, sliceScale);
+    const float st = ResolveSliceSource(rawSt, dt, wantDt, sliceScale);
+    const float sb = ResolveSliceSource(rawSb, db, wantDb, sliceScale);
 
     const float sx[3] = {srcX, srcX + sl, srcX + srcW - sr};
     const float sw[3] = {sl, std::max(0.0f, srcW - sl - sr), sr};
@@ -102,6 +107,19 @@ class RenderUISpriteSystem {
   }
 
  private:
+  static float DesiredSliceDest(const float rawSlice, const float sliceScale) noexcept {
+    return rawSlice > 0.0f ? std::max(1.0f, std::round(rawSlice * sliceScale)) : 0.0f;
+  }
+
+  static float ResolveSliceSource(const float rawSlice, const float destSlice, const float desiredDest,
+                                  const float sliceScale) noexcept {
+    if (destSlice <= 0.0f) return 0.0f;
+    if (sliceScale >= 1.0f && destSlice < desiredDest) {
+      return std::min(rawSlice, std::floor(destSlice / sliceScale));
+    }
+    return rawSlice;
+  }
+
   const SpriteRenderCache::Entry* LookupOrCacheSprite(const Entity entity, const SpriteComponent& sprite) const {
     const auto gen = asset_manager_->TextureGeneration();
     const std::uint64_t idHash = SpriteRenderCache::HashAssetId(sprite.assetId);

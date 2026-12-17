@@ -121,6 +121,33 @@ enum class RendererBackend : std::uint8_t {
   return "gpu";
 }
 
+// How automatic reference-resolution UI scaling handles fractional ratios >= 1.0.
+// config.ini: DefaultUIScaleMode=auto|integer|fractional (alias: UIScaleMode)
+enum class UiScaleMode : std::uint8_t {
+  Auto = 0,        // Integer-snapped in PresentationMode::Expand, fractional otherwise
+  Integer = 1,     // Floor ratios >= 1.0 to integer steps (downscales < 1.0 smoothly)
+  Fractional = 2,  // Exact min(windowW/baseW, windowH/baseH) ratio
+};
+
+[[nodiscard]] inline std::optional<UiScaleMode> ParseUiScaleMode(std::string_view str) {
+  if (str == "auto") return UiScaleMode::Auto;
+  if (str == "integer" || str == "pixel_perfect" || str == "snap") return UiScaleMode::Integer;
+  if (str == "fractional" || str == "smooth") return UiScaleMode::Fractional;
+  return std::nullopt;
+}
+
+[[nodiscard]] constexpr std::string_view UiScaleModeToString(UiScaleMode mode) {
+  switch (mode) {
+    case UiScaleMode::Auto:
+      return "auto";
+    case UiScaleMode::Integer:
+      return "integer";
+    case UiScaleMode::Fractional:
+      return "fractional";
+  }
+  return "auto";
+}
+
 struct EngineOptions {
   // Frame-rate cap enforced by FrameLoop::WaitTime. config.ini: FpsTarget= (0 = uncapped - the
   // loop runs as fast as it can and deltaTime carries the real elapsed time).
@@ -177,4 +204,6 @@ struct EngineOptions {
   // User/project UI scale multiplier applied on top of reference-resolution auto UI scale.
   // config.ini: DefaultUIScale=<0.25..4.0>
   float uiScale = 1.0F;
+  // Automatic UI scaling policy. config.ini: DefaultUIScaleMode=auto|integer|fractional
+  UiScaleMode uiScaleMode = UiScaleMode::Auto;
 };

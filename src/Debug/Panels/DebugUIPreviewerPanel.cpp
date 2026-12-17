@@ -74,6 +74,32 @@ void DrawToolbarActionRow(UIPreviewer& previewer, EngineOptions& opts) {
   }
 }
 
+void DrawUiScaleControls(const GameConfig& cfg, EngineOptions& opts) {
+  static constexpr const char* kUiScaleModes[] = {"Auto", "Integer", "Fractional"};
+  int scaleModeIdx = static_cast<int>(opts.uiScaleMode);
+  ImGui::SetNextItemWidth(95.0f);
+  if (ImGui::Combo("Scale Mode", &scaleModeIdx, kUiScaleModes, 3)) {
+    opts.uiScaleMode = static_cast<UiScaleMode>(scaleModeIdx);
+  }
+
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(90.0f);
+  if (ImGui::SliderFloat("UI Scale", &opts.uiScale, 0.50f, 3.00f, "%.2fx")) {
+    opts.uiScale = octarine::ui::ClampUserUiScale(opts.uiScale);
+  }
+  if (ImGui::IsItemHovered()) {
+    const float autoScale = octarine::ui::ResolveAutoUiScale(cfg);
+    const float eff = octarine::ui::ResolveUiScale(cfg);
+    const auto modeStr = UiScaleModeToString(opts.uiScaleMode);
+    ImGui::SetTooltip("Auto: %.2fx (%.*s), Effective: %.2fx, Logical: %dx%d. Right-click to reset.",
+                      static_cast<double>(autoScale), static_cast<int>(modeStr.size()), modeStr.data(),
+                      static_cast<double>(eff), cfg.windowWidth, cfg.windowHeight);
+  }
+  if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+    opts.uiScale = 1.0f;
+  }
+}
+
 void DrawToolbarOverlayAndScaleRow(Registry& registry, UIPreviewer& previewer, DebugMenuRegistry& debugReg,
                                    GameConfig& cfg, EngineOptions& opts) {
   auto* uiDbg = registry.TryGet<UIDebugConfig>();
@@ -105,18 +131,7 @@ void DrawToolbarOverlayAndScaleRow(Registry& registry, UIPreviewer& previewer, D
   }
 
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(90.0f);
-  if (ImGui::SliderFloat("UI Scale", &opts.uiScale, 0.50f, 3.00f, "%.2fx")) {
-    opts.uiScale = octarine::ui::ClampUserUiScale(opts.uiScale);
-  }
-  if (ImGui::IsItemHovered()) {
-    const float eff = octarine::ui::ResolveUiScale(cfg);
-    ImGui::SetTooltip("User UI scale multiplier (Effective scale: %.2fx, Logical: %dx%d). Right-click to reset.",
-                      static_cast<double>(eff), cfg.windowWidth, cfg.windowHeight);
-  }
-  if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
-    opts.uiScale = 1.0f;
-  }
+  DrawUiScaleControls(cfg, opts);
 
   ImGui::SameLine();
   if (ImGui::Button("Save PNG")) {

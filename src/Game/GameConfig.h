@@ -120,6 +120,7 @@ class GameConfig {
   void SetDefaultFullscreen(bool fullscreen);
   void SetDefaultPresentationMode(const std::string& presentationMode);
   void SetDefaultUiScale(float uiScale);
+  void SetDefaultUiScaleMode(const std::string& mode);
   void SetDefaultVSync(bool vsync);
   void SetWindowResizable(bool resizable);
   void SetFpsTarget(int fpsTarget);
