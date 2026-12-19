@@ -53,10 +53,24 @@ void WriteFile(const fs::path& p, const std::string& body) {
   out << body;
 }
 
+std::optional<std::string> GetEnvOpt(const char* name) {
+#ifdef _MSC_VER
+  char* value = nullptr;
+  size_t len = 0;
+  const bool ok = _dupenv_s(&value, &len, name) == 0 && value != nullptr;
+  std::optional<std::string> result = ok ? std::optional<std::string>(value) : std::nullopt;
+  free(value);
+  return result;
+#else
+  const char* value = std::getenv(name);
+  return value != nullptr ? std::optional<std::string>(value) : std::nullopt;
+#endif
+}
+
 std::string FindShaderc() {
   std::error_code ec;
-  if (const char* env = std::getenv("OCTARINE_SHADERC"); env && fs::is_regular_file(env, ec)) {
-    return env;
+  if (const auto env = GetEnvOpt("OCTARINE_SHADERC"); env.has_value() && fs::is_regular_file(*env, ec)) {
+    return *env;
   }
   const std::vector<fs::path> candidates = {
       fs::path("build/tools/octarine-shaderc/bin/octarine-shaderc"),
@@ -73,9 +87,7 @@ std::string FindShaderc() {
 class ScopedEnvVar {
  public:
   ScopedEnvVar(std::string name, const std::optional<std::string>& newVal) : name_(std::move(name)) {
-    if (const char* prev = std::getenv(name_.c_str()); prev != nullptr) {
-      prev_ = std::string(prev);
-    }
+    prev_ = GetEnvOpt(name_.c_str());
     Set(newVal);
   }
   ~ScopedEnvVar() { Set(prev_); }
@@ -109,14 +121,14 @@ bool ProbeToolInDir(const fs::path& dir, const std::string& name) {
 }
 
 bool HasShaderToolOnPath(const std::string& name) {
-  const char* pathEnv = std::getenv("PATH");
-  if (pathEnv == nullptr || pathEnv[0] == '\0') return false;
+  const auto pathEnv = GetEnvOpt("PATH");
+  if (!pathEnv.has_value() || pathEnv->empty()) return false;
 #if defined(_WIN32)
   constexpr char kSep = ';';
 #else
   constexpr char kSep = ':';
 #endif
-  const std::string raw(pathEnv);
+  const std::string& raw = *pathEnv;
   std::size_t pos = 0;
   while (pos <= raw.size()) {
     const std::size_t next = raw.find(kSep, pos);
@@ -130,20 +142,20 @@ bool HasShaderToolOnPath(const std::string& name) {
 
 bool HasShaderTool(const std::string& name, const fs::path& shadercDir) {
   if (ProbeToolInDir(shadercDir, name)) return true;
-  if (const char* envDir = std::getenv("OCTARINE_SHADER_TOOLS_DIR"); envDir != nullptr && envDir[0] != '\0') {
-    if (ProbeToolInDir(envDir, name) || ProbeToolInDir(fs::path(envDir) / "bin", name)) return true;
+  if (const auto envDir = GetEnvOpt("OCTARINE_SHADER_TOOLS_DIR"); envDir.has_value() && !envDir->empty()) {
+    if (ProbeToolInDir(*envDir, name) || ProbeToolInDir(fs::path(*envDir) / "bin", name)) return true;
   }
 #if defined(_WIN32)
-  const char* home = std::getenv("USERPROFILE");
+  const auto home = GetEnvOpt("USERPROFILE");
 #else
-  const char* home = std::getenv("HOME");
+  const auto home = GetEnvOpt("HOME");
 #endif
-  if (home != nullptr && home[0] != '\0') {
-    const fs::path cacheDir = fs::path(home) / ".cache" / "octarine" / "shader-tools";
+  if (home.has_value() && !home->empty()) {
+    const fs::path cacheDir = fs::path(*home) / ".cache" / "octarine" / "shader-tools";
     if (ProbeToolInDir(cacheDir / "bin", name) || ProbeToolInDir(cacheDir, name)) return true;
   }
-  if (const char* vulkanSdk = std::getenv("VULKAN_SDK"); vulkanSdk != nullptr && vulkanSdk[0] != '\0') {
-    if (ProbeToolInDir(fs::path(vulkanSdk) / "bin", name)) return true;
+  if (const auto vulkanSdk = GetEnvOpt("VULKAN_SDK"); vulkanSdk.has_value() && !vulkanSdk->empty()) {
+    if (ProbeToolInDir(fs::path(*vulkanSdk) / "bin", name)) return true;
   }
   return HasShaderToolOnPath(name);
 }
