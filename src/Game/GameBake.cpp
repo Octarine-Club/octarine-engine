@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -22,6 +21,7 @@
 #include "Engine/GameModuleHooks.h"
 #include "Game/Game.h"
 #include "Game/GameConfig.h"
+#include "General/EnvVar.h"
 #include "General/Logger.h"
 #include "Lua/Bindings/InputSystemLuaBinding.h"
 #include "Lua/Bindings/LuaSystemRegistry.h"
@@ -39,20 +39,6 @@ constexpr const char* kNormalizedDirName = "normalized";
 constexpr const char* kLuaExtension = ".lua";
 constexpr const char* kPreviewLuaSuffix = ".preview.lua";
 constexpr const char* kOctStubSuffix = "octarine_api.lua";
-
-std::string GetEnvVar(const char* name) {
-#ifdef _MSC_VER
-  char* value = nullptr;
-  size_t len = 0;
-  const bool ok = _dupenv_s(&value, &len, name) == 0 && value != nullptr;
-  const std::string result = ok ? std::string(value) : std::string();
-  free(value);
-  return result;
-#else
-  const char* value = std::getenv(name);
-  return value != nullptr ? std::string(value) : std::string();
-#endif
-}
 
 std::string TrimWhitespace(std::string_view sv) {
   const auto first = sv.find_first_not_of(" \t\r\n");
@@ -251,7 +237,7 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
     Logger::Error("Bake: catalog scan failed (id collisions). Aborting.");
     return false;
   }
-  if (const std::string raw = GetEnvVar("OCTARINE_SHADER_TARGETS"); !raw.empty()) {
+  if (const std::string raw = octarine::GetEnvVar("OCTARINE_SHADER_TARGETS"); !raw.empty()) {
     std::vector<std::string> allowed;
     std::size_t pos = 0;
     while (pos < raw.size()) {
