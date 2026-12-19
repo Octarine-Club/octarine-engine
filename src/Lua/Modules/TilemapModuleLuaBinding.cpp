@@ -501,6 +501,29 @@ void BindStitchFunctions(sol::table& tm, LuaBindingContext& ctx) {
                                    const auto* sys = EnsureTilemap(ctx.GetRegistry());
                                    return sys != nullptr ? sys->GetChunkTemplateId(chunkX, chunkY) : std::string{};
                                  });
+
+  LuaSchemaRegistry::SetFunction(tm, "tilemap", "set_ysort_material", [&ctx](const int materialId) {
+    if (auto* sys = EnsureTilemap(ctx.GetRegistry())) {
+      sys->SetYSortMaterial(static_cast<std::uint8_t>(std::clamp(materialId, 0, 255)));
+    }
+  });
+
+  LuaSchemaRegistry::SetFunction(tm, "tilemap", "get_ysort_material", [&ctx]() -> int {
+    const auto* sys = EnsureTilemap(ctx.GetRegistry());
+    return sys != nullptr ? static_cast<int>(sys->GetYSortMaterial()) : 0;
+  });
+
+  LuaSchemaRegistry::SetFunction(
+      tm, "tilemap", "set_layer_material", [&ctx](const std::string& layerName, const int materialId) -> bool {
+        auto* sys = EnsureTilemap(ctx.GetRegistry());
+        return sys != nullptr &&
+               sys->SetStaticLayerMaterial(layerName, static_cast<std::uint8_t>(std::clamp(materialId, 0, 255)));
+      });
+
+  LuaSchemaRegistry::SetFunction(tm, "tilemap", "get_layer_material", [&ctx](const std::string& layerName) -> int {
+    const auto* sys = EnsureTilemap(ctx.GetRegistry());
+    return sys != nullptr ? static_cast<int>(sys->GetStaticLayerMaterial(layerName)) : 0;
+  });
 }
 
 void BindPropFunctions(sol::table& tm, LuaBindingContext& ctx) {

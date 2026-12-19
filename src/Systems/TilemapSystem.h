@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <glm/glm.hpp>
+#include <map>
 #include <sol/sol.hpp>
 #include <string>
 #include <unordered_map>
@@ -117,6 +118,9 @@ class TilemapSystem {
   void SetYSortLayer(unsigned int layer) noexcept { ysort_layer_ = layer; }
   void SetYSortMaterial(std::uint8_t materialId) noexcept { ysort_material_id_ = materialId; }
   [[nodiscard]] std::uint8_t GetYSortMaterial() const noexcept { return ysort_material_id_; }
+  bool SetStaticLayerMaterial(std::string_view layerName, std::uint8_t materialId);
+  [[nodiscard]] std::uint8_t GetStaticLayerMaterial(std::string_view layerName) const noexcept;
+  void ClearMaterials() noexcept;
   void SetPropSpawner(sol::protected_function callback);
   void ClearPropSpawner();
   void SetVariantGenerator(octarine::tilemap::VariantGeneratorFn generator);
@@ -191,6 +195,7 @@ class TilemapSystem {
                             const octarine::tilemap::TilemapLoadOptions& options, const std::string& sourceLabel,
                             bool preSlicedForAtlas);
   void RebuildTemplateLookupCaches();
+  void ApplyStaticLayerMaterials();
   [[nodiscard]] const octarine::tilemap::ChunkTemplate* ResolveVariantForChunk(
       const octarine::tilemap::ChunkTemplate* baseTmpl, int32_t chunkX, int32_t chunkY) const noexcept;
   void InvokeVariantGenerator(octarine::tilemap::TilemapData& data, int32_t variantCount, uint32_t seed) const;
@@ -226,6 +231,7 @@ class TilemapSystem {
   std::unordered_map<int64_t, std::string> chunk_overrides_{};
   std::unordered_map<int64_t, const octarine::tilemap::ChunkTemplate*> resolved_overrides_{};
   std::unordered_map<std::string, const octarine::tilemap::ChunkTemplate*> template_by_id_{};
+  std::map<std::string, std::uint8_t, std::less<>> static_layer_materials_{};
   std::unordered_map<int64_t, octarine::tilemap::ConsumedPropMask> consumed_props_{};
   std::vector<std::string> acquired_tileset_ids_{};
   sol::protected_function prop_spawner_{};

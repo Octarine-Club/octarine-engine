@@ -24,7 +24,7 @@
     {
       "name": "Entity",
       "binding_header": "src/Lua/Modules/EntityModuleLuaBinding.h",
-      "globals": ["add_tag", "are_colliding", "blam", "find_entity_by_name", "get_entity_children", "get_name", "get_position", "get_position_xy", "get_primitive_material", "get_sprite_material", "get_sprite_src_rect", "get_text_label_font", "has_tag", "registry", "remove_tag", "set_name", "set_position", "set_primitive_material", "set_rotation", "set_sprite_material", "set_sprite_region", "set_sprite_src_rect", "set_sprite_world_size", "set_text_label_font"]
+      "globals": ["add_tag", "are_colliding", "blam", "find_entity_by_name", "get_entity_children", "get_name", "get_position", "get_position_xy", "get_primitive_material", "get_sprite_material", "get_sprite_src_rect", "get_text_label_font", "get_text_material", "has_tag", "registry", "remove_tag", "set_name", "set_position", "set_primitive_material", "set_rotation", "set_sprite_material", "set_sprite_region", "set_sprite_src_rect", "set_sprite_world_size", "set_text_label_font", "set_text_material"]
     },
     {
       "name": "Scene",

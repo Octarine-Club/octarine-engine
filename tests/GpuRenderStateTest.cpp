@@ -484,9 +484,31 @@ void TestLuaPrimitiveMaterialBindings() {
     tri_mat_fn = get_primitive_material(ent_tri)
     cap_mat_fn = get_primitive_material(ent_cap)
     none_mat_after = get_primitive_material(ent_none)
+
+    ent_txt = load_entity({ components = { text_label = { text = "Hello", font_id = "f", material_id = 27 } } })
+    txt_mat_init = get_text_material(ent_txt)
+    set_text_material(ent_txt, 38)
+    txt_mat_fn = get_text_material(ent_txt)
+    registry.get_text_label(ent_txt).material_id = 49
+    txt_mat_prop = registry.get_text_label(ent_txt).material_id
+    registry.get_text_label(ent_txt).material_id = 300
+    txt_mat_high = registry.get_text_label(ent_txt).material_id
+    registry.get_text_label(ent_txt).material_id = -5
+    txt_mat_low = registry.get_text_label(ent_txt).material_id
+
+    materials.set_bloom({ extract = 1, blur_h = 2, blur_v = 3, composite = 4, scale = 0/0, enabled = true })
   )LUA");
   Check(luaOk, "Lua primitive material bindings script executed cleanly");
   if (!luaOk) return;
+  CheckEq(lua["txt_mat_init"].get_or(-1), 27, "text_label fromLua parses material_id");
+  CheckEq(lua["txt_mat_fn"].get_or(-1), 38, "set_text_material updates text_label");
+  CheckEq(lua["txt_mat_prop"].get_or(-1), 49, "text_label_component.material_id read/write");
+  CheckEq(lua["txt_mat_high"].get_or(-1), 255, "text_label_component.material_id clamps >255 to 255");
+  CheckEq(lua["txt_mat_low"].get_or(-1), 0, "text_label_component.material_id clamps <0 to 0");
+  if (const auto* matReg = reg->TryGet<MaterialRegistry>()) {
+    Check(std::abs(matReg->GetBloomConfig().resolutionScale - 0.5F) < 1e-6F,
+          "materials.set_bloom falls back to 0.5 on non-finite NaN scale");
+  }
 
   CheckEq(lua["sq_mat_init"].get_or(-1), 5, "square fromLua parses material_id");
   CheckEq(lua["circ_mat_init"].get_or(-1), 6, "circle fromLua parses material_id");
@@ -685,6 +707,115 @@ void TestLiveGpuPrimitivesCustomMaterial() {
   }
 
   reg.ValidateInvariants();
+
+  renderer.DestroyScene();
+  matReg.Shutdown();
+  SDL_DestroyRenderer(gpuRen);
+  SDL_DestroyWindow(win);
+  std::filesystem::remove_all(tempDir, ec);
+}
+
+void TestLiveGpuWorldPostSplitBloomAndRawTexture() {
+  if (!SDL_Init(SDL_INIT_VIDEO)) return;
+  SDL_Window* win = SDL_CreateWindow("OctarineGpuPostSplitTest", 128, 64, SDL_WINDOW_HIDDEN);
+  SDL_Renderer* gpuRen = (win != nullptr) ? SDL_CreateRenderer(win, "gpu") : nullptr;
+  SDL_GPUDevice* dev = (gpuRen != nullptr) ? SDL_GetGPURendererDevice(gpuRen) : nullptr;
+  if (dev == nullptr || (SDL_GetGPUShaderFormats(dev) & SDL_GPU_SHADERFORMAT_MSL) == 0U) {
+    if (gpuRen != nullptr) SDL_DestroyRenderer(gpuRen);
+    if (win != nullptr) SDL_DestroyWindow(win);
+    return;
+  }
+  std::cout << "[GPU live world-vs-HUD split + half-res bloom + raw texture sampler]\n";
+
+  const auto tempDir = std::filesystem::temp_directory_path() / "octarine_live_gpu_split_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tempDir, ec);
+  std::filesystem::create_directories(tempDir / "shaders", ec);
+  auto writeMsl = [&](const char* name, const char* body) {
+    std::ofstream out(tempDir / "shaders" / name, std::ios::binary);
+    out << body;
+  };
+  writeMsl("copy.frag.msl",
+           "#include <metal_stdlib>\nusing namespace metal;\n"
+           "struct main0_out { float4 color [[color(0)]]; };\n"
+           "struct main0_in { float4 c [[user(locn0)]]; float2 uv [[user(locn1)]]; };\n"
+           "fragment main0_out main0(main0_in in [[stage_in]], texture2d<float> t [[texture(0)]], "
+           "sampler s [[sampler(0)]]) {\n"
+           "  main0_out o = {}; o.color = t.sample(s, in.uv); return o;\n}\n");
+  writeMsl("world_blue.frag.msl",
+           "#include <metal_stdlib>\nusing namespace metal;\n"
+           "struct main0_out { float4 color [[color(0)]]; };\n"
+           "struct main0_in { float4 c [[user(locn0)]]; float2 uv [[user(locn1)]]; };\n"
+           "fragment main0_out main0(main0_in in [[stage_in]], texture2d<float> t [[texture(0)]], "
+           "sampler s [[sampler(0)]]) {\n"
+           "  float4 p = t.sample(s, in.uv);\n"
+           "  main0_out o = {}; o.color = float4(p.r, p.g, 1.0, 1.0); return o;\n}\n");
+  writeMsl("bloom_comp.frag.msl",
+           "#include <metal_stdlib>\nusing namespace metal;\n"
+           "struct main0_out { float4 color [[color(0)]]; };\n"
+           "struct main0_in { float4 c [[user(locn0)]]; float2 uv [[user(locn1)]]; };\n"
+           "fragment main0_out main0(main0_in in [[stage_in]], texture2d<float> t0 [[texture(0)]], "
+           "sampler s0 [[sampler(0)]], texture2d<float> t1 [[texture(1)]], sampler s1 [[sampler(1)]]) {\n"
+           "  float4 a = t0.sample(s0, in.uv); float4 b = t1.sample(s1, in.uv);\n"
+           "  main0_out o = {}; o.color = float4(max(a.r, b.g * 0.75), max(a.g, b.g), a.b, 1.0); return o;\n}\n");
+
+  MaterialRegistry matReg(gpuRen, nullptr);
+  auto loadMsl = [&](const char* id, const char* file, const std::uint32_t samplers) {
+    ShaderLoadOptions opts;
+    opts.path = (tempDir / "shaders" / file).string();
+    opts.numSamplers = samplers;
+    opts.numUniformBuffers = 0;
+    return matReg.CreateMaterial(matReg.LoadShader(id, opts));
+  };
+  const auto mCopy = loadMsl("copy", "copy.frag.msl", 1);
+  const auto mComp = loadMsl("comp", "bloom_comp.frag.msl", 2);
+  const auto mWorld = loadMsl("world_blue", "world_blue.frag.msl", 1);
+  Check(mCopy != 0 && mComp != 0 && mWorld != 0, "live GPU world split shaders created");
+
+  matReg.SetBloomConfig(MaterialRegistry::BloomConfig{mCopy, mCopy, mCopy, mComp, 97U, 0.5F, true});
+  matReg.SetWorldPostProcess(mWorld, 97U);
+
+  Renderer renderer;
+  renderer.SetMaterialRegistry(&matReg);
+  Check(renderer.CreateScene(gpuRen, 128, 64), "Renderer::CreateScene succeeded");
+
+  RenderQueue rq(32);
+  auto& preLine = rq.EmplaceLine(4U, 0.0f);
+  preLine.start = {8.0f, 4.0f};
+  preLine.end = {32.0f, 4.0f};
+  preLine.thickness = 1.0f;
+  preLine.color = {0, 0, 0, 255};
+  auto& worldCmd = rq.EmplaceSquare(5U, 0.0f);
+  worldCmd.destRect = {8.0f, 16.0f, 24.0f, 24.0f};
+  worldCmd.color = {0, 255, 0, 255};
+  auto& hudCmd = rq.EmplaceSquare(100U, 0.0f);
+  hudCmd.destRect = {80.0f, 16.0f, 24.0f, 24.0f};
+  hudCmd.color = {255, 255, 0, 255};
+  auto& postLine = rq.EmplaceLine(101U, 0.0f);
+  postLine.start = {80.0f, 20.0f};
+  postLine.end = {104.0f, 20.0f};
+  postLine.thickness = 1.0f;
+  postLine.color = {0, 0, 0, 255};
+  rq.Sort();
+
+  renderer.BeginScene(gpuRen);
+  renderer.DrawQueue(rq, gpuRen);
+  SDL_Surface* surf = SDL_RenderReadPixels(gpuRen, nullptr);
+  renderer.EndScene(gpuRen, false);
+  Check(surf != nullptr, "live GPU world-split SDL_RenderReadPixels succeeded");
+  if (surf != nullptr) {
+    Uint8 wr = 0, wg = 0, wb = 0, wa = 0;
+    Uint8 hr = 0, hg = 0, hb = 0, ha = 0;
+    Uint8 lr = 0, lg = 0, lb = 0, la = 0;
+    SDL_ReadSurfacePixel(surf, 20, 28, &wr, &wg, &wb, &wa);
+    SDL_ReadSurfacePixel(surf, 92, 28, &hr, &hg, &hb, &ha);
+    SDL_ReadSurfacePixel(surf, 92, 20, &lr, &lg, &lb, &la);
+    Check(wr >= 170 && wg >= 245 && wb >= 250,
+          "World layer 5 received half-res bloom (raw texture R boost from bloom G) and world post-pass");
+    Check(hr >= 250 && hg >= 250 && hb <= 10, "HUD layer 100 stayed crisp yellow, isolated from world post/bloom");
+    Check(lr <= 5 && lg <= 5 && lb <= 5, "Post-split HUD hairline preserved exact draw color after world post-process");
+    SDL_DestroySurface(surf);
+  }
 
   renderer.DestroyScene();
   matReg.Shutdown();
@@ -1244,6 +1375,7 @@ int main() {
   TestLuaMaterialsAndSpriteMaterialBindings();
   TestLuaPrimitiveMaterialBindings();
   TestLiveGpuPrimitivesCustomMaterial();
+  TestLiveGpuWorldPostSplitBloomAndRawTexture();
   TestAssetCatalogShaderExtensionsAndBareFallback();
   TestUntexturedPrimitivesWithCustomMaterialOnSoftware();
   TestReflectionNamedParamsAndReloadPreservation();

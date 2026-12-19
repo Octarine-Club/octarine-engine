@@ -137,6 +137,7 @@ bool Renderer::EnsureSceneTargetSize(SDL_Renderer* sdlRenderer, const int target
     SDL_DestroyTexture(post_scene_texture_);
     post_scene_texture_ = nullptr;
   }
+  DestroyBloomTargets();
   scene_texture_ = newTex;
   target_width_ = clampedW;
   target_height_ = clampedH;
@@ -157,7 +158,32 @@ void Renderer::SetLogicalSize(const int logicalW, const int logicalH) {
                         : 1.0F;
 }
 
+void Renderer::DestroyBloomTargets() const noexcept {
+  if (bloom_tex_a_ != nullptr) {
+    if (material_registry_ != nullptr) material_registry_->InvalidateRawTexture(bloom_tex_a_);
+    SDL_DestroyTexture(bloom_tex_a_);
+    bloom_tex_a_ = nullptr;
+  }
+  if (bloom_gpu_device_ != nullptr && bloom_gpu_tex_a_ != nullptr) {
+    SDL_ReleaseGPUTexture(bloom_gpu_device_, bloom_gpu_tex_a_);
+    bloom_gpu_tex_a_ = nullptr;
+  }
+  if (bloom_tex_b_ != nullptr) {
+    if (material_registry_ != nullptr) material_registry_->InvalidateRawTexture(bloom_tex_b_);
+    SDL_DestroyTexture(bloom_tex_b_);
+    bloom_tex_b_ = nullptr;
+  }
+  if (bloom_gpu_device_ != nullptr && bloom_gpu_tex_b_ != nullptr) {
+    SDL_ReleaseGPUTexture(bloom_gpu_device_, bloom_gpu_tex_b_);
+    bloom_gpu_tex_b_ = nullptr;
+  }
+  bloom_gpu_device_ = nullptr;
+  bloom_width_ = 0;
+  bloom_height_ = 0;
+}
+
 void Renderer::DestroyScene() {
+  DestroyBloomTargets();
   if (scene_texture_ != nullptr) {
     SDL_DestroyTexture(scene_texture_);
     scene_texture_ = nullptr;
@@ -174,6 +200,120 @@ void Renderer::DestroyScene() {
   target_height_ = 0;
   render_scale_x_ = 1.0F;
   render_scale_y_ = 1.0F;
+}
+
+namespace {
+SDL_Texture* CreateBloomTargetTexture(SDL_Renderer* sdlRenderer, SDL_GPUDevice* gpuDev, const int wantW,
+                                      const int wantH, SDL_GPUTexture*& outGpuTex) {
+  outGpuTex = nullptr;
+  SDL_Texture* tex = nullptr;
+  if (gpuDev != nullptr) {
+    SDL_GPUTextureCreateInfo gi{};
+    gi.type = SDL_GPU_TEXTURETYPE_2D;
+    gi.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    gi.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    gi.width = static_cast<Uint32>(wantW);
+    gi.height = static_cast<Uint32>(wantH);
+    gi.layer_count_or_depth = 1U;
+    gi.num_levels = 1U;
+    gi.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    outGpuTex = SDL_CreateGPUTexture(gpuDev, &gi);
+    if (outGpuTex != nullptr) {
+      SDL_PropertiesID props = SDL_CreateProperties();
+      SDL_SetPointerProperty(props, SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER, outGpuTex);
+      SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_RGBA32);
+      SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_TARGET);
+      SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, wantW);
+      SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, wantH);
+      tex = SDL_CreateTextureWithProperties(sdlRenderer, props);
+      SDL_DestroyProperties(props);
+    }
+  }
+  if (tex == nullptr) {
+    if (outGpuTex != nullptr && gpuDev != nullptr) {
+      SDL_ReleaseGPUTexture(gpuDev, outGpuTex);
+      outGpuTex = nullptr;
+    }
+    tex = SDL_CreateTexture(sdlRenderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, wantW, wantH);
+  }
+  if (tex != nullptr) {
+    SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
+  }
+  return tex;
+}
+}  // namespace
+
+bool Renderer::EnsureBloomTargets(SDL_Renderer* sdlRenderer, const float resolutionScale) const {
+  if (sdlRenderer == nullptr || target_width_ <= 0 || target_height_ <= 0) return false;
+  const float safeScale = std::isfinite(resolutionScale) ? resolutionScale : 0.5F;
+  const float scale = std::clamp(safeScale, 0.125F, 1.0F);
+  const int wantW = std::max(1, static_cast<int>(std::lround(static_cast<float>(target_width_) * scale)));
+  const int wantH = std::max(1, static_cast<int>(std::lround(static_cast<float>(target_height_) * scale)));
+  if (bloom_tex_a_ != nullptr && bloom_tex_b_ != nullptr && bloom_width_ == wantW && bloom_height_ == wantH) {
+    return true;
+  }
+  DestroyBloomTargets();
+  SDL_GPUDevice* gpuDev = SDL_GetGPURendererDevice(sdlRenderer);
+  bloom_gpu_device_ = gpuDev;
+  bloom_tex_a_ = CreateBloomTargetTexture(sdlRenderer, gpuDev, wantW, wantH, bloom_gpu_tex_a_);
+  bloom_tex_b_ = CreateBloomTargetTexture(sdlRenderer, gpuDev, wantW, wantH, bloom_gpu_tex_b_);
+  if (bloom_tex_a_ == nullptr || bloom_tex_b_ == nullptr) {
+    Logger::Error("Renderer::EnsureBloomTargets SDL_CreateTexture failed: " + std::string(SDL_GetError()));
+    DestroyBloomTargets();
+    return false;
+  }
+  bloom_width_ = wantW;
+  bloom_height_ = wantH;
+  return true;
+}
+
+void Renderer::RunBloomPass(SDL_Renderer* sdlRenderer) const {
+  if (sdlRenderer == nullptr || scene_texture_ == nullptr || material_registry_ == nullptr ||
+      !material_registry_->IsGpuSupported() || !material_registry_->IsBloomConfigured()) {
+    return;
+  }
+  const auto& cfg = material_registry_->GetBloomConfig();
+  if (!EnsureBloomTargets(sdlRenderer, cfg.resolutionScale)) {
+    return;
+  }
+
+  auto runPass = [&](SDL_Texture* src, SDL_Texture* dst, const std::uint8_t matId) {
+    SDL_SetRenderTarget(sdlRenderer, dst);
+    SDL_SetRenderDrawColor(sdlRenderer, 0, 0, 0, Constants::kUint8Max);
+    SDL_RenderClear(sdlRenderer);
+    material_registry_->BindMaterial(sdlRenderer, matId);
+    SDL_RenderTexture(sdlRenderer, src, nullptr, nullptr);
+    material_registry_->ResetMaterial(sdlRenderer);
+  };
+
+  SDL_SetRenderScale(sdlRenderer, 1.0F, 1.0F);
+  runPass(scene_texture_, bloom_tex_a_, cfg.extractMat);
+  runPass(bloom_tex_a_, bloom_tex_b_, cfg.blurHMat);
+  runPass(bloom_tex_b_, bloom_tex_a_, cfg.blurVMat);
+  material_registry_->SetMaterialRawTexture(cfg.compositeMat, 0U, bloom_tex_a_, SDL_SCALEMODE_LINEAR);
+  ApplyFullscreenPass(sdlRenderer, cfg.compositeMat);
+  SDL_SetRenderTarget(sdlRenderer, scene_texture_);
+  SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
+}
+
+void Renderer::RunWorldPostPasses(SDL_Renderer* sdlRenderer, const bool runBloom, const bool runWorldPost) const {
+  if (sdlRenderer == nullptr || scene_texture_ == nullptr || material_registry_ == nullptr ||
+      !material_registry_->IsGpuSupported()) {
+    return;
+  }
+  if (runBloom) {
+    RunBloomPass(sdlRenderer);
+  }
+  if (runWorldPost) {
+    const std::uint8_t worldMat = material_registry_->GetWorldPostProcessMaterial();
+    if (worldMat != 0U) {
+      ApplyFullscreenPass(sdlRenderer, worldMat);
+    }
+  }
+  material_registry_->ResetMaterial(sdlRenderer);
+  SDL_SetRenderTarget(sdlRenderer, scene_texture_);
+  SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
 }
 
 bool Renderer::EnsurePostSceneTexture(SDL_Renderer* sdlRenderer) const {
@@ -492,6 +632,8 @@ struct DrawStateCache {
       hasDrawColor = true;
     }
   }
+
+  void InvalidateDrawColor() noexcept { hasDrawColor = false; }
 };
 
 inline SDL_FColor ToSdlFColor(const SDL_Color& c) {
@@ -568,6 +710,7 @@ class GeometryBatcher {
   }
 
   void SetWhiteTexture(SDL_Texture* whiteTex) noexcept { white_tex_ = whiteTex; }
+  void InvalidateDrawColor() noexcept { state_.InvalidateDrawColor(); }
 
   void SetMaterial(SDL_Renderer* renderer, const std::uint8_t materialId) {
     if (materialId != batch_material_) {
@@ -1116,14 +1259,84 @@ void DispatchRenderCommand(SDL_Renderer* renderer, const RenderQueue& renderQueu
   }
 }
 
+struct WorldPostSplitTracker {
+  bool bloomPending = false;
+  bool worldPostPending = false;
+  unsigned int bloomMaxLayer = 0U;
+  unsigned int worldMaxLayer = 0U;
+
+  void Init(const MaterialRegistry* materials) noexcept {
+    const bool gpuMaterials = (materials != nullptr && materials->IsGpuSupported());
+    bloomPending = gpuMaterials && materials->IsBloomConfigured();
+    worldPostPending = gpuMaterials && (materials->GetWorldPostProcessMaterial() != 0U);
+    bloomMaxLayer = bloomPending ? materials->GetBloomConfig().maxWorldLayer : 0U;
+    worldMaxLayer = worldPostPending ? materials->GetWorldPostProcessMaxLayer() : 0U;
+  }
+
+  [[nodiscard]] bool HasPending() const noexcept { return bloomPending || worldPostPending; }
+
+  std::pair<bool, bool> TakeReadyPasses(const unsigned int keyLayer) noexcept {
+    const bool doBloom = bloomPending && (keyLayer > bloomMaxLayer);
+    const bool doWorld = worldPostPending && (keyLayer > worldMaxLayer);
+    if (doBloom) bloomPending = false;
+    if (doWorld) worldPostPending = false;
+    return {doBloom, doWorld};
+  }
+};
+
+struct ScopedSuspendClipRect {
+  SDL_Renderer* renderer = nullptr;
+  const SDL_Rect* savedClip = nullptr;
+
+  ScopedSuspendClipRect(SDL_Renderer* r, const RenderQueue& rq, const std::uint8_t clipId)
+      : renderer(r), savedClip(clipId != 0 ? rq.GetClipRect(clipId) : nullptr) {
+    if (savedClip != nullptr) SDL_SetRenderClipRect(renderer, nullptr);
+  }
+  ~ScopedSuspendClipRect() {
+    if (savedClip != nullptr) SDL_SetRenderClipRect(renderer, savedClip);
+  }
+  ScopedSuspendClipRect(const ScopedSuspendClipRect&) = delete;
+  ScopedSuspendClipRect& operator=(const ScopedSuspendClipRect&) = delete;
+  ScopedSuspendClipRect(ScopedSuspendClipRect&&) = delete;
+  ScopedSuspendClipRect& operator=(ScopedSuspendClipRect&&) = delete;
+};
+
 }  // namespace
+
+void Renderer::RunPostScenePasses(SDL_Renderer* sdlRenderer) const {
+  if (post_scene_passes_.empty()) return;
+  const RenderPassContext passCtx{sdlRenderer,   scene_texture_, material_registry_, logical_width_, logical_height_,
+                                  target_width_, target_height_, render_scale_x_,    render_scale_y_};
+  for (const auto& pass : post_scene_passes_) {
+    pass(passCtx);
+  }
+  if (material_registry_ != nullptr) {
+    material_registry_->ResetMaterial(sdlRenderer);
+  }
+  SDL_SetRenderTarget(sdlRenderer, scene_texture_);
+  SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
+}
 
 void Renderer::DrawQueue(const RenderQueue& renderQueue, SDL_Renderer* renderer) const {
   const float renderScale = std::max(render_scale_x_, render_scale_y_);
   DrawStateCache state{};
   GeometryBatcher batcher(batch_verts_, batch_indices_, state, material_registry_, white_texture_);
+  WorldPostSplitTracker worldSplit;
+  worldSplit.Init(material_registry_);
   std::uint8_t activeClipId = 0;
+
+  auto flushAndSplitWorldPasses = [&](const bool doBloom, const bool doWorldPost) {
+    batcher.Flush(renderer);
+    const ScopedSuspendClipRect suspendClip(renderer, renderQueue, activeClipId);
+    RunWorldPostPasses(renderer, doBloom, doWorldPost);
+    batcher.InvalidateDrawColor();
+  };
+
   for (const RenderKey& key : renderQueue) {
+    const unsigned int keyLayer = static_cast<unsigned int>(key.sortKey >> 48U);
+    if (const auto [doBloom, doWorld] = worldSplit.TakeReadyPasses(keyLayer); doBloom || doWorld) {
+      flushAndSplitWorldPasses(doBloom, doWorld);
+    }
     if (key.clipId != activeClipId) {
       batcher.Flush(renderer);
       activeClipId = key.clipId;
@@ -1135,23 +1348,16 @@ void Renderer::DrawQueue(const RenderQueue& renderQueue, SDL_Renderer* renderer)
     batcher.SetMaterial(renderer, key.materialId);
     DispatchRenderCommand(renderer, renderQueue, key, batcher, renderScale);
   }
-  batcher.Flush(renderer);
+  if (worldSplit.HasPending()) {
+    flushAndSplitWorldPasses(worldSplit.bloomPending, worldSplit.worldPostPending);
+  } else {
+    batcher.Flush(renderer);
+  }
   if (material_registry_ != nullptr) {
     material_registry_->ResetMaterial(renderer);
   }
   if (activeClipId != 0) {
     SDL_SetRenderClipRect(renderer, nullptr);
   }
-  if (!post_scene_passes_.empty()) {
-    const RenderPassContext passCtx{renderer,      scene_texture_, material_registry_, logical_width_, logical_height_,
-                                    target_width_, target_height_, render_scale_x_,    render_scale_y_};
-    for (const auto& pass : post_scene_passes_) {
-      pass(passCtx);
-    }
-    if (material_registry_ != nullptr) {
-      material_registry_->ResetMaterial(renderer);
-    }
-    SDL_SetRenderTarget(renderer, scene_texture_);
-    SDL_SetRenderScale(renderer, render_scale_x_, render_scale_y_);
-  }
+  RunPostScenePasses(renderer);
 }

@@ -1994,6 +1994,10 @@ function get_system_time() end
 ---@return string
 function get_text_label_font(arg1) end
 
+---@param arg1 entity
+---@return integer
+function get_text_material(arg1) end
+
 ---@return string
 function get_texture_scale_mode() end
 
@@ -2317,6 +2321,9 @@ function materials.get_layer_material(arg1) end
 ---@return integer
 function materials.get_post_process() end
 
+---@return integer
+function materials.get_world_post_process() end
+
 ---@return boolean
 function materials.is_supported() end
 
@@ -2329,6 +2336,12 @@ function materials.load_shader(arg1, arg2, arg3) end
 ---@param arg1 any
 ---@return boolean
 function materials.reload_shader(arg1) end
+
+---@param arg1 any
+function materials.set_bloom(arg1) end
+
+---@param arg1 boolean
+function materials.set_bloom_enabled(arg1) end
 
 ---@param arg1 integer
 ---@param arg2 integer
@@ -2395,6 +2408,10 @@ function materials.set_uniform_vec2(arg1, arg2, arg3, arg4) end
 ---@param arg6 number
 ---@return boolean
 function materials.set_uniform_vec4(arg1, arg2, arg3, arg4, arg5, arg6) end
+
+---@param arg1 integer
+---@param arg2? integer
+function materials.set_world_post_process(arg1, arg2) end
 
 
 ---@class name_component
@@ -3475,6 +3492,10 @@ function set_sprite_world_size(arg1, arg2, arg3) end
 ---@param arg2 string
 function set_text_label_font(arg1, arg2) end
 
+---@param arg1 entity
+---@param arg2 integer
+function set_text_material(arg1, arg2) end
+
 ---@param arg1 string
 ---@return boolean
 function set_texture_scale_mode(arg1) end
@@ -3630,6 +3651,7 @@ function storage.write_table(arg1, arg2) end
 ---@field h_align integer
 ---@field is_fixed boolean
 ---@field layer integer
+---@field material_id integer
 ---@field outline_color color
 ---@field outline_thickness number
 ---@field outline_width number
@@ -3702,6 +3724,10 @@ function tilemap.get_chunk_template_id(arg1, arg2) end
 ---@return integer, integer
 function tilemap.get_default_masks() end
 
+---@param arg1 string
+---@return integer
+function tilemap.get_layer_material(arg1) end
+
 ---@return integer
 function tilemap.get_seed() end
 
@@ -3715,6 +3741,9 @@ function tilemap.get_templates() end
 ---@param arg2 number
 ---@return integer
 function tilemap.get_tile_at(arg1, arg2) end
+
+---@return integer
+function tilemap.get_ysort_material() end
 
 ---@return boolean
 function tilemap.is_loaded() end
@@ -3791,6 +3820,11 @@ function tilemap.set_debug_overlay(arg1, arg2) end
 ---@param arg2 integer
 function tilemap.set_default_masks(arg1, arg2) end
 
+---@param arg1 string
+---@param arg2 integer
+---@return boolean
+function tilemap.set_layer_material(arg1, arg2) end
+
 ---@param arg1 any
 function tilemap.set_prop_spawner(arg1) end
 
@@ -3801,6 +3835,9 @@ function tilemap.set_stitch_mode(arg1, arg2) end
 ---@param arg1 integer
 ---@param arg2 integer
 function tilemap.set_window_radii(arg1, arg2) end
+
+---@param arg1 integer
+function tilemap.set_ysort_material(arg1) end
 
 function tilemap.unload() end
 

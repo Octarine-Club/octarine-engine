@@ -134,6 +134,13 @@ int main() {
   Check(IsFunction(lua, "get_sprite_material"), "get_sprite_material global installed");
   Check(IsFunction(lua, "set_primitive_material"), "set_primitive_material global installed");
   Check(IsFunction(lua, "get_primitive_material"), "get_primitive_material global installed");
+  Check(IsFunction(lua, "set_text_material"), "set_text_material global installed");
+  Check(IsFunction(lua, "get_text_material"), "get_text_material global installed");
+  Check(TableHasFunction(lua, "materials", "set_world_post_process"), "materials.set_world_post_process");
+  Check(TableHasFunction(lua, "materials", "set_bloom"), "materials.set_bloom");
+  Check(TableHasFunction(lua, "materials", "set_bloom_enabled"), "materials.set_bloom_enabled");
+  Check(TableHasFunction(lua, "tilemap", "set_ysort_material"), "tilemap.set_ysort_material");
+  Check(TableHasFunction(lua, "tilemap", "set_layer_material"), "tilemap.set_layer_material");
   Check(IsFunction(lua, "set_debug_gui"), "set_debug_gui global installed");
   Check(IsFunction(lua, "toggle_debug_gui"), "toggle_debug_gui global installed");
   Check(IsFunction(lua, "is_debug_gui_visible"), "is_debug_gui_visible global installed");

@@ -176,6 +176,20 @@ int GetPrimitiveMaterial(Registry* registry, const Entity entity) {
   return 0;
 }
 
+void SetTextMaterial(Registry* registry, const Entity entity, const int materialId) {
+  if (registry != nullptr && registry->IsAlive(entity) && registry->HasComponent<TextLabelComponent>(entity)) {
+    registry->GetComponent<TextLabelComponent>(entity).materialId =
+        static_cast<std::uint8_t>(std::clamp(materialId, 0, 255));
+  }
+}
+
+int GetTextMaterial(Registry* registry, const Entity entity) {
+  if (registry != nullptr && registry->IsAlive(entity) && registry->HasComponent<TextLabelComponent>(entity)) {
+    return static_cast<int>(registry->GetComponent<TextLabelComponent>(entity).materialId);
+  }
+  return 0;
+}
+
 std::tuple<float, float, float, float> GetSpriteSrcRect(Registry* registry, const Entity entity) {
   if (registry != nullptr && registry->IsAlive(entity) && registry->HasComponent<SpriteComponent>(entity)) {
     const auto& sp = registry->GetComponent<SpriteComponent>(entity);
@@ -365,6 +379,11 @@ void LuaModuleBinding<EntityModule>::install(sol::state& lua, LuaBindingContext&
   LuaSchemaRegistry::SetFunction(lua, "get_primitive_material", [&ctx](const Entity entity) {
     return GetPrimitiveMaterial(ctx.GetRegistry(), entity);
   });
+  LuaSchemaRegistry::SetFunction(lua, "set_text_material", [&ctx](const Entity entity, const int materialId) {
+    SetTextMaterial(ctx.GetRegistry(), entity, materialId);
+  });
+  LuaSchemaRegistry::SetFunction(lua, "get_text_material",
+                                 [&ctx](const Entity entity) { return GetTextMaterial(ctx.GetRegistry(), entity); });
   LuaSchemaRegistry::SetFunction(lua, "get_entity_children", [&ctx](sol::this_state state, const Entity entity) {
     return GetEntityChildren(state, ctx.GetRegistry(), entity);
   });

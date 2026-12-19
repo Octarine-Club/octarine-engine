@@ -551,6 +551,13 @@ bool MaterialRegistry::DestroyMaterial(const MaterialId id) noexcept {
   if (post_process_material_id_ == id) {
     post_process_material_id_ = kDefaultMaterialId;
   }
+  if (world_post_material_id_ == id) {
+    world_post_material_id_ = kDefaultMaterialId;
+  }
+  if (bloom_config_.extractMat == id || bloom_config_.blurHMat == id || bloom_config_.blurVMat == id ||
+      bloom_config_.compositeMat == id) {
+    bloom_config_ = BloomConfig{};
+  }
   ReleaseMaterialGpuState(materials_[id]);
   materials_[id] = MaterialSlot{};
   return true;
@@ -576,6 +583,53 @@ void MaterialRegistry::ClearMaterials() noexcept {
   }
   active_material_id_ = kDefaultMaterialId;
   post_process_material_id_ = kDefaultMaterialId;
+  world_post_material_id_ = kDefaultMaterialId;
+  world_post_max_layer_ = 97U;
+  bloom_config_ = BloomConfig{};
+}
+
+namespace {
+void RefreshSlotExtraSamplerCount(auto& slot) noexcept {
+  std::uint32_t maxCount = 0;
+  bool hasAsset = false;
+  for (std::uint32_t i = 0; i < MaterialRegistry::kMaxExtraSamplers; ++i) {
+    if (slot.extraSamplers[i].active) {
+      maxCount = i + 1U;
+      if (slot.extraSamplers[i].rawTexture == nullptr) {
+        hasAsset = true;
+      }
+    }
+  }
+  slot.extraSamplerCount = maxCount;
+  slot.hasAssetSampler = hasAsset;
+}
+}  // namespace
+
+void MaterialRegistry::ClearRawTextureSlotIfSet(const MaterialId id, const std::uint32_t extraSlotIndex) noexcept {
+  if (!IsValidMaterial(id) || extraSlotIndex >= kMaxExtraSamplers) return;
+  MaterialSlot& slot = materials_[id];
+  if (slot.extraSamplers[extraSlotIndex].rawTexture == nullptr) return;
+  if (active_material_id_ == id && renderer_ != nullptr) {
+    ResetMaterial(renderer_);
+  }
+  slot.extraSamplers[extraSlotIndex] = ExtraSamplerBindingSpec{};
+  RefreshSlotExtraSamplerCount(slot);
+  ReleaseMaterialGpuState(slot);
+}
+
+void MaterialRegistry::SetBloomConfig(const BloomConfig& cfg) noexcept {
+  const MaterialId prevComp = bloom_config_.compositeMat;
+  bloom_config_ = cfg;
+  if (prevComp != kDefaultMaterialId && (prevComp != cfg.compositeMat || !cfg.enabled)) {
+    ClearRawTextureSlotIfSet(prevComp, 0U);
+  }
+}
+
+void MaterialRegistry::SetBloomEnabled(const bool enabled) noexcept {
+  bloom_config_.enabled = enabled;
+  if (!enabled && bloom_config_.compositeMat != kDefaultMaterialId) {
+    ClearRawTextureSlotIfSet(bloom_config_.compositeMat, 0U);
+  }
 }
 
 bool MaterialRegistry::SetMaterialTexture(const MaterialId id, const std::uint32_t extraSlotIndex,
@@ -586,18 +640,72 @@ bool MaterialRegistry::SetMaterialTexture(const MaterialId id, const std::uint32
   MaterialSlot& slot = materials_[id];
   ExtraSamplerBindingSpec& spec = slot.extraSamplers[extraSlotIndex];
   spec.textureAssetId = textureAssetId;
+  spec.rawTexture = nullptr;
   spec.scaleMode = scaleMode;
   spec.active = !textureAssetId.empty();
 
-  std::uint32_t maxCount = 0;
-  for (std::uint32_t i = 0; i < kMaxExtraSamplers; ++i) {
-    if (slot.extraSamplers[i].active) {
-      maxCount = i + 1U;
-    }
-  }
-  slot.extraSamplerCount = maxCount;
+  RefreshSlotExtraSamplerCount(slot);
   slot.stateDirty = true;
   return true;
+}
+
+bool MaterialRegistry::SetMaterialRawTexture(const MaterialId id, const std::uint32_t extraSlotIndex,
+                                             SDL_Texture* const rawTexture, const SDL_ScaleMode scaleMode) noexcept {
+  if (!IsValidMaterial(id) || extraSlotIndex >= kMaxExtraSamplers) {
+    return false;
+  }
+  MaterialSlot& slot = materials_[id];
+  ExtraSamplerBindingSpec& spec = slot.extraSamplers[extraSlotIndex];
+  const bool nextActive = (rawTexture != nullptr);
+  if (spec.textureAssetId.empty() && spec.rawTexture == rawTexture && spec.scaleMode == scaleMode &&
+      spec.active == nextActive) {
+    return true;
+  }
+  spec.textureAssetId.clear();
+  spec.rawTexture = rawTexture;
+  spec.scaleMode = scaleMode;
+  spec.active = nextActive;
+
+  RefreshSlotExtraSamplerCount(slot);
+  slot.stateDirty = true;
+  return true;
+}
+
+bool MaterialRegistry::ClearMaterialTexture(const MaterialId id, const std::uint32_t extraSlotIndex) noexcept {
+  if (!IsValidMaterial(id) || extraSlotIndex >= kMaxExtraSamplers) {
+    return false;
+  }
+  MaterialSlot& slot = materials_[id];
+  ExtraSamplerBindingSpec& spec = slot.extraSamplers[extraSlotIndex];
+  if (!spec.active && spec.rawTexture == nullptr && spec.textureAssetId.empty()) {
+    return true;
+  }
+  spec = ExtraSamplerBindingSpec{};
+  RefreshSlotExtraSamplerCount(slot);
+  slot.stateDirty = true;
+  return true;
+}
+
+void MaterialRegistry::InvalidateRawTexture(SDL_Texture* const rawTexture) noexcept {
+  if (rawTexture == nullptr) return;
+  for (std::size_t idx = 1; idx < kMaxMaterials; ++idx) {
+    MaterialSlot& slot = materials_[idx];
+    if (!slot.inUse) continue;
+    bool cleared = false;
+    for (auto& spec : slot.extraSamplers) {
+      if (spec.rawTexture == rawTexture) {
+        spec = ExtraSamplerBindingSpec{};
+        cleared = true;
+      }
+    }
+    if (cleared) {
+      if (active_material_id_ == idx && renderer_ != nullptr) {
+        ResetMaterial(renderer_);
+      }
+      RefreshSlotExtraSamplerCount(slot);
+      ReleaseMaterialGpuState(slot);
+    }
+  }
 }
 
 bool MaterialRegistry::SetUniformFloat(const MaterialId id, const std::uint32_t byteOffset, const float v0) noexcept {
@@ -783,13 +891,6 @@ SDL_GPUSampler* MaterialRegistry::GetOrCreateSampler(const SDL_ScaleMode scaleMo
 
 bool MaterialRegistry::CollectExtraSamplerBindings(
     const MaterialSlot& slot, std::array<SDL_GPUTextureSamplerBinding, kMaxExtraSamplers>& bindings) {
-  if (assets_ == nullptr) {
-    if (slot.extraSamplerCount > 0U) {
-      Logger::Warn("MaterialRegistry: cannot bind extra sampler texture(s) without an AssetManager.");
-      return false;
-    }
-    return true;
-  }
   for (std::uint32_t i = 0; i < slot.extraSamplerCount; ++i) {
     const auto& spec = slot.extraSamplers[i];
     if (!spec.active) {
@@ -798,16 +899,24 @@ bool MaterialRegistry::CollectExtraSamplerBindings(
                    ").");
       return false;
     }
-    SDL_Texture* sdlTex = assets_->GetTexture(spec.textureAssetId);
+    SDL_Texture* sdlTex = spec.rawTexture;
     if (sdlTex == nullptr) {
-      Logger::Warn("MaterialRegistry: missing extra sampler texture '" + spec.textureAssetId + "'");
-      return false;
+      if (assets_ == nullptr) {
+        Logger::Warn("MaterialRegistry: cannot bind asset sampler texture(s) without an AssetManager.");
+        return false;
+      }
+      sdlTex = assets_->GetTexture(spec.textureAssetId);
+      if (sdlTex == nullptr) {
+        Logger::Warn("MaterialRegistry: missing extra sampler texture '" + spec.textureAssetId + "'");
+        return false;
+      }
     }
     auto* gpuTex = static_cast<SDL_GPUTexture*>(
         SDL_GetPointerProperty(SDL_GetTextureProperties(sdlTex), SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, nullptr));
     SDL_GPUSampler* sampler = GetOrCreateSampler(spec.scaleMode);
     if (gpuTex == nullptr || sampler == nullptr) {
-      Logger::Warn("MaterialRegistry: failed to resolve GPU texture/sampler for '" + spec.textureAssetId + "'");
+      Logger::Warn("MaterialRegistry: failed to resolve GPU texture/sampler for '" +
+                   (spec.textureAssetId.empty() ? std::string("<raw>") : spec.textureAssetId) + "'");
       return false;
     }
     bindings[i].texture = gpuTex;
@@ -866,7 +975,7 @@ void MaterialRegistry::BindMaterial(SDL_Renderer* renderer, const MaterialId id)
 
   MaterialSlot& slot = materials_[id];
   const std::uint64_t currentTexGen = (assets_ != nullptr) ? assets_->TextureGeneration() : 0U;
-  const bool texGenChanged = (slot.extraSamplerCount > 0U) && (slot.boundTextureGen != currentTexGen);
+  const bool texGenChanged = slot.hasAssetSampler && (slot.boundTextureGen != currentTexGen);
 
   if (slot.stateDirty || texGenChanged) {
     if (!RebuildMaterialGpuState(renderer, slot)) {

@@ -90,7 +90,21 @@ local mat_post = materials.create(sh_outline, {
         u_texel_params  = { 1.0 / 640.0, 1.0 / 360.0, 1.0, 0.15 },
     },
 })
-materials.set_post_process(mat_post) -- pass 0 to disable
+materials.set_post_process(mat_post) -- final composite (covers world + HUD)
+
+-- 6. Split world-only post-process & half-resolution selective bloom before HUD layers (> max_layer)
+materials.set_world_post_process(mat_world_atmo, 97)
+materials.set_bloom({
+    extract = mat_extract, blur_h = mat_blur_h, blur_v = mat_blur_v, composite = mat_comp,
+    max_layer = 97, scale = 0.5, enabled = true,
+})
+materials.set_bloom_enabled(true)
+
+-- 7. Text, UI (.oxml/.oss), and Tilemap material bindings
+set_text_material(title_ent, mat_shimmer)
+tilemap.set_ysort_material(mat_prop_sway)
+tilemap.set_layer_material("Ground_Base", mat_ground)
+-- In .oxml/.oss: <Button material-id="{card_mat}" text-material-id="{label_mat}" />
 ```
 
 > [!TIP]

@@ -4774,6 +4774,69 @@ void TestBatchDUIRuntimeLifecycleExprAndSelectiveRefresh() {
   CheckEq(lua["change_hits"].get<int>(), 1, "Toggle change listener stops after first listener unmounts view");
 }
 
+void TestDeclarativeOxmlMaterialIdBindings() {
+  std::cout << "[ui-materials] OXML/OSS declarative material-id, material, text-material-id, and reactive reset\n";
+  Registry registry;
+  registry.Set<GameConfig>(GameConfig{});
+  registry.Set<RenderQueue>(RenderQueue(64));
+  registry.RegisterBulkSystem(UILayoutSystem());
+
+  sol::state lua;
+  lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::string, sol::lib::table);
+  UIRuntime uiRuntime(&lua, &registry, nullptr);
+  sol::table uiTbl = lua.create_table();
+  uiRuntime.InstallLuaFunctions(uiTbl);
+  lua["ui"] = uiTbl;
+
+  const auto scriptRes = lua.safe_script(R"(
+    mat_state = ui.observable({ card_mat = 12, lbl_mat = 19, img_mat = 23 })
+    mat_view = ui.mount([[
+      <OXML>
+        <Canvas width="400" height="300">
+          <Panel ref="oss_p" style="background-color: #222233; material-id: 9;" width="60" height="40" />
+          <Button ref="btn" text="Go" material-id="{card_mat}" text-material-id="{lbl_mat}" width="80" height="30" />
+          <Label ref="lbl" text="Title" material-id="{lbl_mat}" />
+          <Image ref="img" sprite="icon_a" material-id="{img_mat}" width="24" height="24" />
+        </Canvas>
+      </OXML>
+    ]], { context = mat_state })
+  )",
+                                         sol::script_pass_on_error);
+  Check(scriptRes.valid() && lua["mat_view"].is<sol::table>(), "declarative material-id mount script succeeded");
+  if (!scriptRes.valid() || !lua["mat_view"].is<sol::table>()) return;
+
+  auto getEnt = [&](const char* refName) { return lua["mat_view"]["refs"][refName]["entity"].get<Entity>(); };
+  const Entity ossP = getEnt("oss_p");
+  const Entity btn = getEnt("btn");
+  const Entity lbl = getEnt("lbl");
+  const Entity img = getEnt("img");
+
+  CheckEq(registry.GetComponent<SquarePrimitiveComponent>(ossP).materialId, static_cast<uint8_t>(9),
+          ".oss material-id applies to Panel SquarePrimitiveComponent");
+  CheckEq(registry.GetComponent<SquarePrimitiveComponent>(btn).materialId, static_cast<uint8_t>(12),
+          "dynamic material-id applies to Button SquarePrimitiveComponent");
+  CheckEq(registry.GetComponent<TextLabelComponent>(btn).materialId, static_cast<uint8_t>(19),
+          "dynamic text-material-id applies to Button TextLabelComponent");
+  CheckEq(registry.GetComponent<TextLabelComponent>(lbl).materialId, static_cast<uint8_t>(19),
+          "dynamic material-id applies to Label TextLabelComponent");
+  CheckEq(registry.GetComponent<SpriteComponent>(img).materialId, static_cast<uint8_t>(23),
+          "dynamic material-id applies to Image SpriteComponent");
+
+  Check(lua.safe_script("mat_state.card_mat = 0; mat_state.lbl_mat = 300; mat_state.img_mat = nil",
+                        sol::script_pass_on_error)
+            .valid(),
+        "observable material-id update executed");
+  CheckEq(registry.GetComponent<SquarePrimitiveComponent>(btn).materialId, static_cast<uint8_t>(0),
+          "Button material-id resets cleanly to 0");
+  CheckEq(registry.GetComponent<TextLabelComponent>(btn).materialId, static_cast<uint8_t>(255),
+          "Button text-material-id clamps >255 to 255");
+  CheckEq(registry.GetComponent<SpriteComponent>(img).materialId, static_cast<uint8_t>(0),
+          "Image material-id resets cleanly to 0 on nil");
+  Check(lua.safe_script("mat_view:unmount()", sol::script_pass_on_error).valid(),
+        "declarative material-id view unmounts cleanly");
+  registry.ValidateInvariants();
+}
+
 }  // namespace
 
 int main() {
@@ -4827,5 +4890,6 @@ int main() {
 #endif
   TestImageSrcAndProgressBarFillColorAliases();
   TestBatchDUIRuntimeLifecycleExprAndSelectiveRefresh();
+  TestDeclarativeOxmlMaterialIdBindings();
   return octarine::test::ReportSummary("UILayoutTest");
 }
