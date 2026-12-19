@@ -28,6 +28,9 @@ SDL_GPUShaderFormat DetectShaderFormatByPath(const std::string& path) noexcept {
   if (path.ends_with(".metallib")) return SDL_GPU_SHADERFORMAT_METALLIB;
   if (path.ends_with(".spv")) return SDL_GPU_SHADERFORMAT_SPIRV;
   if (path.ends_with(".dxil")) return SDL_GPU_SHADERFORMAT_DXIL;
+#ifdef SDL_GPU_SHADERFORMAT_WGSL
+  if (path.ends_with(".wgsl")) return SDL_GPU_SHADERFORMAT_WGSL;
+#endif
   return SDL_GPU_SHADERFORMAT_INVALID;
 }
 
@@ -76,6 +79,46 @@ std::optional<std::string> ReadShaderBytesIfPresent(const std::string& candidate
   return out;
 }
 
+std::string StripShaderSuffix(const std::string& rawPath) {
+  std::string stem = rawPath;
+  for (const char* suffix : {".shader.json", ".frag.msl", ".frag.metallib", ".frag.spv", ".frag.dxil", ".frag.wgsl",
+                             ".frag.glsl", ".msl", ".metallib", ".spv", ".dxil", ".wgsl", ".glsl", ".slang", ".hlsl"}) {
+    const std::string_view sv(suffix);
+    if (stem.size() > sv.size() && stem.ends_with(sv)) {
+      stem.resize(stem.size() - sv.size());
+      break;
+    }
+  }
+  return stem;
+}
+
+std::string_view FormatKeyFromSdl(const SDL_GPUShaderFormat fmt) noexcept {
+  if (fmt == SDL_GPU_SHADERFORMAT_MSL) return "msl";
+  if (fmt == SDL_GPU_SHADERFORMAT_METALLIB) return "metallib";
+  if (fmt == SDL_GPU_SHADERFORMAT_SPIRV) return "spv";
+  if (fmt == SDL_GPU_SHADERFORMAT_DXIL) return "dxil";
+#ifdef SDL_GPU_SHADERFORMAT_WGSL
+  if (fmt == SDL_GPU_SHADERFORMAT_WGSL) return "wgsl";
+#endif
+  return "";
+}
+
+std::optional<ShaderReflection> TryLoadReflectionSidecar(const std::string& rawPath, const AssetManager* assets,
+                                                         std::string& outMetaPath) {
+  const std::string metaCandidate = StripShaderSuffix(rawPath) + ".shader.json";
+  std::string resolved{};
+  const auto bytes = ReadShaderBytesIfPresent(metaCandidate, assets, resolved);
+  if (!bytes.has_value() || bytes->empty()) return std::nullopt;
+  ShaderReflection refl{};
+  std::string err{};
+  if (!ParseShaderReflectionJson(*bytes, refl, &err)) {
+    Logger::Warn("MaterialRegistry: failed to parse reflection sidecar '" + resolved + "': " + err);
+    return std::nullopt;
+  }
+  outMetaPath = std::move(resolved);
+  return refl;
+}
+
 std::vector<std::pair<std::string, SDL_GPUShaderFormat>> BuildCandidateList(
     const std::string& rawPath, const SDL_GPUShaderFormat supportedFormats) {
   std::vector<std::pair<std::string, SDL_GPUShaderFormat>> list;
@@ -85,15 +128,7 @@ std::vector<std::pair<std::string, SDL_GPUShaderFormat>> BuildCandidateList(
     list.emplace_back(rawPath, explicitFmt);
   }
 
-  std::string stem = rawPath;
-  for (const char* suffix : {".frag.msl", ".frag.metallib", ".frag.spv", ".frag.dxil", ".frag.glsl", ".msl",
-                             ".metallib", ".spv", ".dxil", ".glsl"}) {
-    const std::string_view sv(suffix);
-    if (stem.size() > sv.size() && stem.ends_with(sv)) {
-      stem.resize(stem.size() - sv.size());
-      break;
-    }
-  }
+  const std::string stem = StripShaderSuffix(rawPath);
 
   auto addIfSupported = [&](const SDL_GPUShaderFormat fmt, const char* ext1, const char* ext2) {
     if (supportedFormats == SDL_GPU_SHADERFORMAT_INVALID || (supportedFormats & fmt) != 0U) {
@@ -106,12 +141,21 @@ std::vector<std::pair<std::string, SDL_GPUShaderFormat>> BuildCandidateList(
   addIfSupported(SDL_GPU_SHADERFORMAT_METALLIB, ".frag.metallib", ".metallib");
   addIfSupported(SDL_GPU_SHADERFORMAT_SPIRV, ".frag.spv", ".spv");
   addIfSupported(SDL_GPU_SHADERFORMAT_DXIL, ".frag.dxil", ".dxil");
+#ifdef SDL_GPU_SHADERFORMAT_WGSL
+  addIfSupported(SDL_GPU_SHADERFORMAT_WGSL, ".frag.wgsl", ".wgsl");
+#endif
   return list;
 }
 
-const char* ResolveEntrypoint(const ShaderLoadOptions& opts, const SDL_GPUShaderFormat format) noexcept {
+const char* ResolveEntrypoint(const ShaderLoadOptions& opts, const ShaderReflection* reflection,
+                              const SDL_GPUShaderFormat format) noexcept {
   if (!opts.entrypoint.empty()) {
     return opts.entrypoint.c_str();
+  }
+  if (reflection != nullptr) {
+    if (const auto* b = reflection->FindBackend(FormatKeyFromSdl(format)); b != nullptr && !b->entrypoint.empty()) {
+      return b->entrypoint.c_str();
+    }
   }
   if (format == SDL_GPU_SHADERFORMAT_MSL || format == SDL_GPU_SHADERFORMAT_METALLIB) {
     return "main0";
@@ -119,15 +163,27 @@ const char* ResolveEntrypoint(const ShaderLoadOptions& opts, const SDL_GPUShader
   return "main";
 }
 
-void ProbeFallbackShaderFiles(const std::string& path, const AssetManager* assets) {
-  if (assets == nullptr || assets->GetBasePath().empty()) return;
+bool AnyShaderCandidateExists(const std::string& path, const AssetManager* assets) {
   const auto candidates = BuildCandidateList(path, SDL_GPU_SHADERFORMAT_INVALID);
   for (const auto& [candPath, _] : candidates) {
     if (ProbeShaderFileExists(candPath, assets) || ProbeShaderFileExists(candPath, nullptr)) {
-      return;
+      return true;
     }
   }
-  Logger::Warn("MaterialRegistry::LoadShader (fallback): no shader artifact found for '" + path +
+  return false;
+}
+
+void ProbeFallbackShaderFiles(const std::string& shaderId, std::string& effectivePath, const bool allowBareFallback,
+                              const AssetManager* assets) {
+  if (assets == nullptr || assets->GetBasePath().empty()) return;
+  if (AnyShaderCandidateExists(effectivePath, assets)) return;
+  if (allowBareFallback && AnyShaderCandidateExists(shaderId, assets)) {
+    Logger::Warn("MaterialRegistry::LoadShader: resolved bare shader id '" + shaderId +
+                 "' from project root; move under 'shaders/' or pass an explicit path.");
+    effectivePath = shaderId;
+    return;
+  }
+  Logger::Warn("MaterialRegistry::LoadShader (fallback): no shader artifact found for '" + effectivePath +
                "'; registering stub handle.");
 }
 
@@ -162,6 +218,7 @@ MaterialRegistry& MaterialRegistry::operator=(MaterialRegistry&& other) noexcept
     linear_sampler_ = std::exchange(other.linear_sampler_, nullptr);
     shaders_ = std::move(other.shaders_);
     shader_by_id_ = std::move(other.shader_by_id_);
+    warned_params_ = std::move(other.warned_params_);
     materials_ = std::move(other.materials_);
     active_material_id_ = std::exchange(other.active_material_id_, kDefaultMaterialId);
     post_process_material_id_ = std::exchange(other.post_process_material_id_, kDefaultMaterialId);
@@ -198,6 +255,7 @@ void MaterialRegistry::DestroyAll() noexcept {
   }
   shaders_.clear();
   shader_by_id_.clear();
+  warned_params_.clear();
   active_material_id_ = kDefaultMaterialId;
   post_process_material_id_ = kDefaultMaterialId;
 }
@@ -210,11 +268,20 @@ MaterialRegistry::ShaderHandle MaterialRegistry::LoadShader(const std::string& s
 
 MaterialRegistry::ShaderHandle MaterialRegistry::RegisterShaderEntry(const std::string& shaderId,
                                                                      ShaderLoadOptions effectiveOpts,
+                                                                     std::optional<ShaderReflection> reflection,
+                                                                     std::string metaPath, std::string binaryPath,
                                                                      SDL_GPUShader* gpuShader) {
   ShaderEntry entry{};
   entry.id = shaderId;
+  entry.effectiveSamplers = std::max(1U, effectiveOpts.numSamplers.value_or(reflection ? reflection->numSamplers : 1U));
+  entry.effectiveUniformBuffers =
+      effectiveOpts.numUniformBuffers.value_or(reflection ? reflection->numUniformBuffers : 1U);
   entry.options = std::move(effectiveOpts);
+  entry.reflection = std::move(reflection);
+  entry.resolvedMetaPath = std::move(metaPath);
+  entry.resolvedBinaryPath = std::move(binaryPath);
   entry.gpuShader = gpuShader;
+  entry.generation = 1;
   entry.valid = true;
   shaders_.push_back(std::move(entry));
   const auto handle = static_cast<ShaderHandle>(shaders_.size());
@@ -222,8 +289,9 @@ MaterialRegistry::ShaderHandle MaterialRegistry::RegisterShaderEntry(const std::
   return handle;
 }
 
-SDL_GPUShader* MaterialRegistry::CreateGpuShaderFromCandidates(const std::string& shaderId,
-                                                               const ShaderLoadOptions& effectiveOpts) const {
+SDL_GPUShader* MaterialRegistry::CreateGpuShaderFromCandidates(
+    const std::string& shaderId, const ShaderLoadOptions& effectiveOpts, const ShaderReflection* reflection,
+    const std::uint32_t numSamplers, const std::uint32_t numUniformBuffers, std::string& outResolvedPath) const {
   const SDL_GPUShaderFormat supported = SDL_GetGPUShaderFormats(gpu_device_);
   const auto resolved = ResolveFirstMatchingShader(effectiveOpts.path, supported, assets_);
   if (!resolved.has_value()) {
@@ -235,18 +303,20 @@ SDL_GPUShader* MaterialRegistry::CreateGpuShaderFromCandidates(const std::string
   SDL_GPUShaderCreateInfo createInfo{};
   createInfo.code_size = resolved->bytes.size();
   createInfo.code = reinterpret_cast<const Uint8*>(resolved->bytes.data());
-  createInfo.entrypoint = ResolveEntrypoint(effectiveOpts, resolved->format);
+  createInfo.entrypoint = ResolveEntrypoint(effectiveOpts, reflection, resolved->format);
   createInfo.format = resolved->format;
   createInfo.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-  createInfo.num_samplers = effectiveOpts.numSamplers;
-  createInfo.num_storage_textures = 0;
-  createInfo.num_storage_buffers = 0;
-  createInfo.num_uniform_buffers = effectiveOpts.numUniformBuffers;
+  createInfo.num_samplers = numSamplers;
+  createInfo.num_storage_textures = (reflection != nullptr) ? reflection->numStorageTextures : 0U;
+  createInfo.num_storage_buffers = (reflection != nullptr) ? reflection->numStorageBuffers : 0U;
+  createInfo.num_uniform_buffers = numUniformBuffers;
 
   SDL_GPUShader* gpuShader = SDL_CreateGPUShader(gpu_device_, &createInfo);
   if (gpuShader == nullptr) {
     Logger::Error("MaterialRegistry::LoadShader: SDL_CreateGPUShader failed for '" + shaderId + "' (" +
                   resolved->resolvedPath + "): " + std::string(SDL_GetError()));
+  } else {
+    outResolvedPath = resolved->resolvedPath;
   }
   return gpuShader;
 }
@@ -262,28 +332,158 @@ MaterialRegistry::ShaderHandle MaterialRegistry::LoadShader(const std::string& s
   }
 
   ShaderLoadOptions effectiveOpts = opts;
-  if (effectiveOpts.path.empty()) {
+  const bool defaultedPath = effectiveOpts.path.empty();
+  const bool allowBareFallback =
+      defaultedPath && (shaderId.find('/') == std::string::npos) && (shaderId.find('\\') == std::string::npos);
+  if (defaultedPath) {
     effectiveOpts.path = "shaders/" + shaderId;
   }
-  effectiveOpts.numSamplers = std::max(1U, effectiveOpts.numSamplers);
 
   if (gpu_device_ == nullptr) {
     // Headless or non-GPU fallback mode: validate existence when assets_ is wired,
     // or accept as a stub handle for pure unit tests.
-    ProbeFallbackShaderFiles(effectiveOpts.path, assets_);
-    return RegisterShaderEntry(shaderId, std::move(effectiveOpts), nullptr);
+    ProbeFallbackShaderFiles(shaderId, effectiveOpts.path, allowBareFallback, assets_);
+    std::string metaPath{};
+    auto reflection = TryLoadReflectionSidecar(effectiveOpts.path, assets_, metaPath);
+    return RegisterShaderEntry(shaderId, std::move(effectiveOpts), std::move(reflection), std::move(metaPath), {},
+                               nullptr);
   }
 
-  SDL_GPUShader* gpuShader = CreateGpuShaderFromCandidates(shaderId, effectiveOpts);
+  if (allowBareFallback && !AnyShaderCandidateExists(effectiveOpts.path, assets_) &&
+      AnyShaderCandidateExists(shaderId, assets_)) {
+    Logger::Warn("MaterialRegistry::LoadShader: resolved bare shader id '" + shaderId +
+                 "' from project root; move under 'shaders/' or pass an explicit path.");
+    effectiveOpts.path = shaderId;
+  }
+
+  std::string metaPath{};
+  auto reflection = TryLoadReflectionSidecar(effectiveOpts.path, assets_, metaPath);
+  const std::uint32_t numSamplers =
+      std::max(1U, effectiveOpts.numSamplers.value_or(reflection ? reflection->numSamplers : 1U));
+  const std::uint32_t numUniformBuffers =
+      effectiveOpts.numUniformBuffers.value_or(reflection ? reflection->numUniformBuffers : 1U);
+
+  std::string binaryPath{};
+  SDL_GPUShader* gpuShader = CreateGpuShaderFromCandidates(shaderId, effectiveOpts, reflection ? &*reflection : nullptr,
+                                                           numSamplers, numUniformBuffers, binaryPath);
   if (gpuShader == nullptr) {
     return 0;
   }
-  return RegisterShaderEntry(shaderId, std::move(effectiveOpts), gpuShader);
+  return RegisterShaderEntry(shaderId, std::move(effectiveOpts), std::move(reflection), std::move(metaPath),
+                             std::move(binaryPath), gpuShader);
 }
 
 MaterialRegistry::ShaderHandle MaterialRegistry::FindShader(const std::string& shaderId) const noexcept {
   const auto it = shader_by_id_.find(shaderId);
   return (it != shader_by_id_.end()) ? it->second : 0;
+}
+
+const ShaderReflection* MaterialRegistry::GetShaderReflection(const ShaderHandle shader) const noexcept {
+  if (shader == 0 || shader > shaders_.size() || !shaders_[shader - 1].valid) return nullptr;
+  const auto& refl = shaders_[shader - 1].reflection;
+  return refl.has_value() ? &*refl : nullptr;
+}
+
+const ShaderReflection* MaterialRegistry::GetMaterialReflection(const MaterialId id) const noexcept {
+  return IsValidMaterial(id) ? GetShaderReflection(materials_[id].shaderHandle) : nullptr;
+}
+
+std::optional<MaterialRegistry::ShaderWatchInfo> MaterialRegistry::GetShaderWatchInfo(const ShaderHandle shader) const {
+  if (shader == 0 || shader > shaders_.size() || !shaders_[shader - 1].valid) return std::nullopt;
+  const auto& entry = shaders_[shader - 1];
+  ShaderWatchInfo info{};
+  info.id = entry.id;
+  info.stemPath = StripShaderSuffix(entry.options.path);
+  info.sourcePath = entry.reflection.has_value() ? entry.reflection->sourcePath : std::string{};
+  info.metaPath = entry.resolvedMetaPath;
+  info.binaryPath = entry.resolvedBinaryPath;
+  return info;
+}
+
+void MaterialRegistry::PreserveUniformsAcrossReload(const ShaderHandle handle,
+                                                    const std::optional<ShaderReflection>& oldRefl,
+                                                    const std::optional<ShaderReflection>& newRefl) noexcept {
+  for (std::size_t idx = 1; idx < kMaxMaterials; ++idx) {
+    MaterialSlot& slot = materials_[idx];
+    if (!slot.inUse || slot.shaderHandle != handle) continue;
+    if (oldRefl.has_value() && newRefl.has_value()) {
+      alignas(16) std::array<std::uint8_t, kMaxUniformBytes> nextBuf{};
+      for (const auto& newField : newRefl->fields) {
+        const auto* oldField = oldRefl->FindField(newField.name);
+        if (oldField == nullptr || oldField->type != newField.type || oldField->size != newField.size) continue;
+        if (oldField->offset + oldField->size <= kMaxUniformBytes &&
+            newField.offset + newField.size <= kMaxUniformBytes) {
+          std::memcpy(nextBuf.data() + newField.offset, slot.uniformData.data() + oldField->offset, newField.size);
+        }
+      }
+      slot.uniformData = nextBuf;
+      slot.uniformSize = std::min(newRefl->uniformBlockSize, static_cast<std::uint32_t>(kMaxUniformBytes));
+    } else if (newRefl.has_value() && newRefl->uniformBlockSize > 0U) {
+      slot.uniformSize = std::min(newRefl->uniformBlockSize, static_cast<std::uint32_t>(kMaxUniformBytes));
+    }
+    slot.stateDirty = true;
+    slot.uniformDirty = (slot.uniformSize > 0U);
+  }
+}
+
+void MaterialRegistry::SwapReloadedGpuShader(const ShaderHandle shader, ShaderEntry& entry,
+                                             SDL_GPUShader* newGpuShader) noexcept {
+  // Unbind any active material using the old shader and destroy its SDL_GPURenderState
+  // before releasing the SDL_GPUShader handle.
+  for (std::size_t idx = 1; idx < kMaxMaterials; ++idx) {
+    if (!materials_[idx].inUse || materials_[idx].shaderHandle != shader) continue;
+    if (active_material_id_ == idx && renderer_ != nullptr) {
+      ResetMaterial(renderer_);
+    }
+    ReleaseMaterialGpuState(materials_[idx]);
+  }
+  if (entry.gpuShader != nullptr) {
+    SDL_ReleaseGPUShader(gpu_device_, entry.gpuShader);
+  }
+  entry.gpuShader = newGpuShader;
+}
+
+bool MaterialRegistry::ReloadShader(const std::string& shaderId) { return ReloadShader(FindShader(shaderId)); }
+
+bool MaterialRegistry::ReloadShader(const ShaderHandle shader) {
+  if (shader == 0 || shader > shaders_.size() || !shaders_[shader - 1].valid) return false;
+  ShaderEntry& entry = shaders_[shader - 1];
+
+  std::string newMetaPath{};
+  auto newReflection = TryLoadReflectionSidecar(entry.options.path, assets_, newMetaPath);
+  const std::uint32_t numSamplers =
+      std::max(1U, entry.options.numSamplers.value_or(newReflection ? newReflection->numSamplers : 1U));
+  const std::uint32_t numUniformBuffers =
+      entry.options.numUniformBuffers.value_or(newReflection ? newReflection->numUniformBuffers : 1U);
+
+  std::string newBinaryPath = entry.resolvedBinaryPath;
+  if (gpu_device_ != nullptr) {
+    SDL_GPUShader* newGpuShader =
+        CreateGpuShaderFromCandidates(entry.id, entry.options, newReflection ? &*newReflection : nullptr, numSamplers,
+                                      numUniformBuffers, newBinaryPath);
+    if (newGpuShader == nullptr) {
+      Logger::Warn("MaterialRegistry::ReloadShader: keeping previous shader for '" + entry.id +
+                   "' after reload error.");
+      return false;
+    }
+    SwapReloadedGpuShader(shader, entry, newGpuShader);
+  }
+
+  const std::string warnPrefix = entry.id + ":";
+  std::erase_if(warned_params_, [&](const std::string& key) { return key.starts_with(warnPrefix); });
+
+  const auto oldReflection = std::move(entry.reflection);
+  entry.reflection = std::move(newReflection);
+  entry.resolvedMetaPath = std::move(newMetaPath);
+  entry.resolvedBinaryPath = std::move(newBinaryPath);
+  entry.effectiveSamplers = numSamplers;
+  entry.effectiveUniformBuffers = numUniformBuffers;
+  ++entry.generation;
+
+  PreserveUniformsAcrossReload(shader, oldReflection, entry.reflection);
+  Logger::Info("MaterialRegistry::ReloadShader: reloaded '" + entry.id + "' (gen " + std::to_string(entry.generation) +
+               ").");
+  return true;
 }
 
 MaterialRegistry::MaterialId MaterialRegistry::CreateMaterial(const std::string& shaderId) {
@@ -303,7 +503,13 @@ MaterialRegistry::MaterialId MaterialRegistry::CreateMaterial(const ShaderHandle
       slot.shaderHandle = shader;
       slot.inUse = true;
       slot.stateDirty = true;
-      slot.uniformDirty = false;
+      const auto& sh = shaders_[shader - 1];
+      if (sh.reflection.has_value() && sh.reflection->uniformBlockSize > 0U) {
+        slot.uniformSize = std::min(sh.reflection->uniformBlockSize, static_cast<std::uint32_t>(kMaxUniformBytes));
+        slot.uniformDirty = true;
+      } else {
+        slot.uniformDirty = false;
+      }
       return static_cast<MaterialId>(idx);
     }
   }
@@ -439,6 +645,113 @@ const std::uint8_t* MaterialRegistry::GetUniformBytes(const MaterialId id, std::
   return slot.uniformData.data();
 }
 
+void MaterialRegistry::WarnParamOnce(const std::string& shaderId, const std::string_view name,
+                                     const std::string& detail) const noexcept {
+  try {
+    std::string key;
+    key.reserve(shaderId.size() + 1 + name.size());
+    key.append(shaderId);
+    key.push_back(':');
+    key.append(name);
+    if (warned_params_.insert(std::move(key)).second) {
+      Logger::Warn("MaterialRegistry::SetParam ('" + shaderId + "." + std::string(name) + "'): " + detail);
+    }
+  } catch (...) {
+    // Keep WriteReflectedParam / SetParam* strictly noexcept even under allocation failure.
+  }
+}
+
+bool MaterialRegistry::WriteReflectedParam(const MaterialId id, const std::string_view name,
+                                           const ShaderUniformType expectedType, const void* data,
+                                           const std::uint32_t size) noexcept {
+  if (!IsValidMaterial(id) || data == nullptr || size == 0U) return false;
+  const ShaderEntry& sh = shaders_[materials_[id].shaderHandle - 1];
+  if (!sh.reflection.has_value()) {
+    WarnParamOnce(sh.id, name, "shader has no loaded .shader.json reflection metadata.");
+    return false;
+  }
+  const ShaderUniformField* field = sh.reflection->FindField(name);
+  if (field == nullptr) {
+    WarnParamOnce(sh.id, name, "unknown uniform parameter.");
+    return false;
+  }
+  if (field->type != expectedType || field->size != size) {
+    WarnParamOnce(sh.id, name,
+                  std::string("type mismatch: shader declares '") + ShaderUniformTypeName(field->type) +
+                      "', caller passed '" + ShaderUniformTypeName(expectedType) + "'.");
+    return false;
+  }
+  return SetUniformBytes(id, field->offset, data, size);
+}
+
+bool MaterialRegistry::SetParamFloat(const MaterialId id, const std::string_view name, const float v0) noexcept {
+  return WriteReflectedParam(id, name, ShaderUniformType::Float, &v0, sizeof(v0));
+}
+
+bool MaterialRegistry::SetParamVec2(const MaterialId id, const std::string_view name, const float x,
+                                    const float y) noexcept {
+  const float vals[2] = {x, y};
+  return WriteReflectedParam(id, name, ShaderUniformType::Vec2, vals, sizeof(vals));
+}
+
+bool MaterialRegistry::SetParamVec4(const MaterialId id, const std::string_view name, const float x, const float y,
+                                    const float z, const float w) noexcept {
+  const float vals[4] = {x, y, z, w};
+  return WriteReflectedParam(id, name, ShaderUniformType::Vec4, vals, sizeof(vals));
+}
+
+bool MaterialRegistry::SetParamInt(const MaterialId id, const std::string_view name, const std::int32_t v0) noexcept {
+  return WriteReflectedParam(id, name, ShaderUniformType::Int, &v0, sizeof(v0));
+}
+
+bool MaterialRegistry::SetParamIVec2(const MaterialId id, const std::string_view name, const std::int32_t x,
+                                     const std::int32_t y) noexcept {
+  const std::int32_t vals[2] = {x, y};
+  return WriteReflectedParam(id, name, ShaderUniformType::IVec2, vals, sizeof(vals));
+}
+
+bool MaterialRegistry::SetParamIVec4(const MaterialId id, const std::string_view name, const std::int32_t x,
+                                     const std::int32_t y, const std::int32_t z, const std::int32_t w) noexcept {
+  const std::int32_t vals[4] = {x, y, z, w};
+  return WriteReflectedParam(id, name, ShaderUniformType::IVec4, vals, sizeof(vals));
+}
+
+bool MaterialRegistry::SetParamUint(const MaterialId id, const std::string_view name, const std::uint32_t v0) noexcept {
+  return WriteReflectedParam(id, name, ShaderUniformType::Uint, &v0, sizeof(v0));
+}
+
+bool MaterialRegistry::SetParamUVec2(const MaterialId id, const std::string_view name, const std::uint32_t x,
+                                     const std::uint32_t y) noexcept {
+  const std::uint32_t vals[2] = {x, y};
+  return WriteReflectedParam(id, name, ShaderUniformType::UVec2, vals, sizeof(vals));
+}
+
+bool MaterialRegistry::SetParamUVec4(const MaterialId id, const std::string_view name, const std::uint32_t x,
+                                     const std::uint32_t y, const std::uint32_t z, const std::uint32_t w) noexcept {
+  const std::uint32_t vals[4] = {x, y, z, w};
+  return WriteReflectedParam(id, name, ShaderUniformType::UVec4, vals, sizeof(vals));
+}
+
+bool MaterialRegistry::SetParamMat4(const MaterialId id, const std::string_view name, const float* m16) noexcept {
+  return WriteReflectedParam(id, name, ShaderUniformType::Mat4, m16, sizeof(float) * 16U);
+}
+
+bool MaterialRegistry::SetParamTexture(const MaterialId id, const std::string_view name,
+                                       const std::string& textureAssetId, const SDL_ScaleMode scaleMode) {
+  if (!IsValidMaterial(id)) return false;
+  const ShaderEntry& sh = shaders_[materials_[id].shaderHandle - 1];
+  if (!sh.reflection.has_value()) {
+    WarnParamOnce(sh.id, name, "shader has no loaded .shader.json reflection metadata.");
+    return false;
+  }
+  const ShaderSamplerDesc* desc = sh.reflection->FindExtraSampler(name);
+  if (desc == nullptr) {
+    WarnParamOnce(sh.id, name, "unknown extra sampler parameter.");
+    return false;
+  }
+  return SetMaterialTexture(id, desc->extraSlot, textureAssetId, scaleMode);
+}
+
 void MaterialRegistry::ReleaseMaterialGpuState(MaterialSlot& slot) noexcept {
   if (slot.gpuRenderState != nullptr) {
     SDL_DestroyGPURenderState(slot.gpuRenderState);
@@ -466,9 +779,21 @@ SDL_GPUSampler* MaterialRegistry::GetOrCreateSampler(const SDL_ScaleMode scaleMo
 
 bool MaterialRegistry::CollectExtraSamplerBindings(
     const MaterialSlot& slot, std::array<SDL_GPUTextureSamplerBinding, kMaxExtraSamplers>& bindings) {
+  if (assets_ == nullptr) {
+    if (slot.extraSamplerCount > 0U) {
+      Logger::Warn("MaterialRegistry: cannot bind extra sampler texture(s) without an AssetManager.");
+      return false;
+    }
+    return true;
+  }
   for (std::uint32_t i = 0; i < slot.extraSamplerCount; ++i) {
     const auto& spec = slot.extraSamplers[i];
-    if (!spec.active || assets_ == nullptr) return false;
+    if (!spec.active) {
+      Logger::Warn("MaterialRegistry: extra sampler slot " + std::to_string(i) +
+                   " is unbound (bindings must be contiguous from 0.." + std::to_string(slot.extraSamplerCount - 1U) +
+                   ").");
+      return false;
+    }
     SDL_Texture* sdlTex = assets_->GetTexture(spec.textureAssetId);
     if (sdlTex == nullptr) {
       Logger::Warn("MaterialRegistry: missing extra sampler texture '" + spec.textureAssetId + "'");
@@ -477,7 +802,10 @@ bool MaterialRegistry::CollectExtraSamplerBindings(
     auto* gpuTex = static_cast<SDL_GPUTexture*>(
         SDL_GetPointerProperty(SDL_GetTextureProperties(sdlTex), SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, nullptr));
     SDL_GPUSampler* sampler = GetOrCreateSampler(spec.scaleMode);
-    if (gpuTex == nullptr || sampler == nullptr) return false;
+    if (gpuTex == nullptr || sampler == nullptr) {
+      Logger::Warn("MaterialRegistry: failed to resolve GPU texture/sampler for '" + spec.textureAssetId + "'");
+      return false;
+    }
     bindings[i].texture = gpuTex;
     bindings[i].sampler = sampler;
   }
@@ -490,6 +818,15 @@ bool MaterialRegistry::RebuildMaterialGpuState(SDL_Renderer* renderer, MaterialS
   if (slot.shaderHandle == 0 || slot.shaderHandle > shaders_.size()) return false;
   const ShaderEntry& sh = shaders_[slot.shaderHandle - 1];
   if (sh.gpuShader == nullptr) return false;
+
+  const std::uint32_t expectedExtraSamplers = (sh.effectiveSamplers > 0U) ? (sh.effectiveSamplers - 1U) : 0U;
+  if (slot.extraSamplerCount != expectedExtraSamplers) {
+    Logger::Error("MaterialRegistry::RebuildMaterialGpuState: shader '" + sh.id + "' declares " +
+                  std::to_string(sh.effectiveSamplers) + " total sampler(s) (requires " +
+                  std::to_string(expectedExtraSamplers) + " extra binding(s)), but material has " +
+                  std::to_string(slot.extraSamplerCount) + " bound.");
+    return false;
+  }
 
   std::array<SDL_GPUTextureSamplerBinding, kMaxExtraSamplers> bindings{};
   if (!CollectExtraSamplerBindings(slot, bindings)) return false;

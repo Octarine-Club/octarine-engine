@@ -2316,9 +2316,29 @@ function materials.is_supported() end
 ---@return integer
 function materials.load_shader(arg1, arg2, arg3) end
 
+---@param arg1 any
+---@return boolean
+function materials.reload_shader(arg1) end
+
 ---@param arg1 integer
 ---@param arg2 integer
 function materials.set_layer_material(arg1, arg2) end
+
+---@param arg1 integer
+---@param arg2 string
+---@param arg3 any
+---@param arg4? number
+---@param arg5? number
+---@param arg6? number
+---@return boolean
+function materials.set_param(arg1, arg2, arg3, arg4, arg5, arg6) end
+
+---@param arg1 integer
+---@param arg2 string
+---@param arg3 string
+---@param arg4? string
+---@return boolean
+function materials.set_param_texture(arg1, arg2, arg3, arg4) end
 
 ---@param arg1 integer
 function materials.set_post_process(arg1) end

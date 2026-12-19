@@ -41,22 +41,48 @@ SDL_WindowFlags ComputeWindowFlags(const bool headless, const bool resizable) no
   return flags;
 }
 
-SDL_Renderer* TryCreateGpuRenderer(SDL_Window* window, SDL_GPUDevice*& outDevice, bool& outIsGpu) {
+SDL_GPUDevice* CreateCompatibleGpuDevice() {
+  const SDL_PropertiesID props = SDL_CreateProperties();
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, true);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, true);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_METALLIB_BOOLEAN, true);
+#ifdef SDL_PROP_GPU_DEVICE_CREATE_SHADERS_WGSL_BOOLEAN
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_WGSL_BOOLEAN, true);
+#endif
+  // Disable optional Vulkan features unused by the 2D renderer for broad Android driver compatibility.
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, false);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_INDIRECT_DRAW_FIRST_INSTANCE_BOOLEAN, false);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, false);
+  SDL_GPUDevice* device = SDL_CreateGPUDeviceWithProperties(props);
+  SDL_DestroyProperties(props);
+  return device;
+}
+
+SDL_Renderer* TryCreateGpuRenderer(SDL_Window* window, SDL_GPUDevice*& outDevice, bool& outOwnsDevice, bool& outIsGpu) {
+  SDL_GPUDevice* device = CreateCompatibleGpuDevice();
+  if (device == nullptr) {
+    return nullptr;
+  }
+
   const SDL_PropertiesID props = SDL_CreateProperties();
   SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, SDL_GPU_RENDERER);
   SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window);
-  SDL_SetBooleanProperty(props, SDL_PROP_RENDERER_CREATE_GPU_SHADERS_SPIRV_BOOLEAN, true);
-  SDL_SetBooleanProperty(props, SDL_PROP_RENDERER_CREATE_GPU_SHADERS_DXIL_BOOLEAN, true);
-  SDL_SetBooleanProperty(props, SDL_PROP_RENDERER_CREATE_GPU_SHADERS_MSL_BOOLEAN, true);
+  SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_GPU_DEVICE_POINTER, device);
   SDL_Renderer* renderer = SDL_CreateRendererWithProperties(props);
   SDL_DestroyProperties(props);
 
-  outDevice = (renderer != nullptr) ? SDL_GetGPURendererDevice(renderer) : nullptr;
-  if (outDevice != nullptr) {
-    outIsGpu = true;
-    const char* driverName = SDL_GetGPUDeviceDriver(outDevice);
-    Logger::Info(std::string("SDL GPU renderer initialized (driver: ") + (driverName ? driverName : "unknown") + ")");
+  if (renderer == nullptr) {
+    SDL_DestroyGPUDevice(device);
+    return nullptr;
   }
+
+  outDevice = device;
+  outOwnsDevice = true;
+  outIsGpu = true;
+  const char* driverName = SDL_GetGPUDeviceDriver(outDevice);
+  Logger::Info(std::string("SDL GPU renderer initialized (driver: ") + (driverName ? driverName : "unknown") + ")");
   return renderer;
 }
 
@@ -111,10 +137,11 @@ bool EngineRuntime::CreateWindow(const std::string& title, int width, int height
 
   sdl_renderer_ = nullptr;
   gpu_device_ = nullptr;
+  owns_gpu_device_ = false;
   is_gpu_renderer_ = false;
 
   if (!headless && backend == RendererBackend::AutoGpu) {
-    sdl_renderer_ = TryCreateGpuRenderer(window_, gpu_device_, is_gpu_renderer_);
+    sdl_renderer_ = TryCreateGpuRenderer(window_, gpu_device_, owns_gpu_device_, is_gpu_renderer_);
   }
   if (sdl_renderer_ == nullptr) {
     sdl_renderer_ = CreateFallbackRenderer(window_, headless, backend);
@@ -185,9 +212,16 @@ void EngineRuntime::Shutdown() {
 #endif
     SDL_DestroyRenderer(sdl_renderer_);
     sdl_renderer_ = nullptr;
-    gpu_device_ = nullptr;
-    is_gpu_renderer_ = false;
   }
+
+  // Caller-created GPU device passed via SDL_PROP_RENDERER_CREATE_GPU_DEVICE_POINTER outlives
+  // SDL_DestroyRenderer and must be destroyed explicitly after it.
+  if (owns_gpu_device_ && gpu_device_ != nullptr) {
+    SDL_DestroyGPUDevice(gpu_device_);
+  }
+  gpu_device_ = nullptr;
+  owns_gpu_device_ = false;
+  is_gpu_renderer_ = false;
 
   if (window_) {
     SDL_DestroyWindow(window_);

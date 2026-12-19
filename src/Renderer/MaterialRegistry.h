@@ -5,17 +5,22 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
+
+#include "Renderer/ShaderReflection.h"
 
 class AssetManager;
 
 struct ShaderLoadOptions {
-  std::string path{};             // Stem or explicit path, e.g. "shaders/palette_flash"
-  std::uint32_t numSamplers = 1;  // Total fragment samplers (1 primary + K extra)
-  std::uint32_t numUniformBuffers = 1;
-  std::string entrypoint{};  // Empty = auto ("main0" for MSL, "main" for SPIR-V/DXIL)
+  std::string path{};                                // Stem or explicit path, e.g. "shaders/palette_flash"
+  std::optional<std::uint32_t> numSamplers{};        // Total fragment samplers (nullopt = auto from .shader.json or 1)
+  std::optional<std::uint32_t> numUniformBuffers{};  // Fragment UBO count (nullopt = auto from .shader.json or 1)
+  std::string entrypoint{};  // Empty = auto (from .shader.json, else "main0" for MSL, "main" for SPIR-V/DXIL)
 };
 
 class MaterialRegistry {
@@ -24,9 +29,9 @@ class MaterialRegistry {
   using MaterialId = std::uint8_t;
 
   static constexpr MaterialId kDefaultMaterialId = 0;
-  static constexpr std::size_t kMaxMaterials = 256;    // Slot 0 reserved for default pipeline; 1..255 usable
-  static constexpr std::size_t kMaxExtraSamplers = 4;  // Slots 0..3 -> shader sampler bindings 1..4
-  static constexpr std::size_t kMaxUniformBytes = 64;  // 4x vec4 (64 bytes, 16-byte aligned)
+  static constexpr std::size_t kMaxMaterials = 256;     // Slot 0 reserved for default pipeline; 1..255 usable
+  static constexpr std::size_t kMaxExtraSamplers = 4;   // Slots 0..3 -> shader sampler bindings 1..4
+  static constexpr std::size_t kMaxUniformBytes = 256;  // 16x vec4 (256 bytes, 16-byte aligned; 64 KB across 256 slots)
 
   MaterialRegistry() = default;
   explicit MaterialRegistry(SDL_Renderer* renderer, AssetManager* assets) noexcept;
@@ -51,6 +56,24 @@ class MaterialRegistry {
   ShaderHandle LoadShader(const std::string& shaderId, const ShaderLoadOptions& opts);
   ShaderHandle LoadShader(const std::string& shaderId, const std::string& path);
   [[nodiscard]] ShaderHandle FindShader(const std::string& shaderId) const noexcept;
+  [[nodiscard]] const ShaderReflection* GetShaderReflection(ShaderHandle shader) const noexcept;
+  [[nodiscard]] const ShaderReflection* GetMaterialReflection(MaterialId id) const noexcept;
+  [[nodiscard]] std::size_t GetShaderCount() const noexcept { return shaders_.size(); }
+
+  struct ShaderWatchInfo {
+    std::string id{};
+    std::string stemPath{};
+    std::string sourcePath{};
+    std::string metaPath{};
+    std::string binaryPath{};
+  };
+  [[nodiscard]] std::optional<ShaderWatchInfo> GetShaderWatchInfo(ShaderHandle shader) const;
+
+  // Reloads a previously loaded shader from disk/AssetManager. Only swaps the GPU handle and
+  // reflection on success, preserving matching uniform fields by (name, type) across active
+  // materials and marking their SDL_GPURenderState dirty.
+  bool ReloadShader(ShaderHandle shader);
+  bool ReloadShader(const std::string& shaderId);
 
   // Allocates a material slot in [1..255]. Returns 0 on capacity exhaustion or invalid shader.
   MaterialId CreateMaterial(ShaderHandle shader);
@@ -74,12 +97,29 @@ class MaterialRegistry {
   bool SetMaterialTexture(MaterialId id, std::uint32_t extraSlotIndex, const std::string& textureAssetId,
                           SDL_ScaleMode scaleMode = SDL_SCALEMODE_NEAREST);
 
-  // Zero-allocation uniform writers into the 64-byte inline uniform buffer (slot 0).
+  // Zero-allocation uniform writers into the 256-byte inline uniform buffer (slot 0).
   bool SetUniformFloat(MaterialId id, std::uint32_t byteOffset, float v0) noexcept;
   bool SetUniformVec2(MaterialId id, std::uint32_t byteOffset, float x, float y) noexcept;
   bool SetUniformVec4(MaterialId id, std::uint32_t byteOffset, float x, float y, float z, float w) noexcept;
   bool SetUniformBytes(MaterialId id, std::uint32_t byteOffset, const void* data, std::uint32_t size) noexcept;
   [[nodiscard]] const std::uint8_t* GetUniformBytes(MaterialId id, std::uint32_t* outSize = nullptr) const noexcept;
+
+  // Reflection-driven, type-checked parameter setters by field/sampler name.
+  // Returns false and logs a once-per-(shaderId, name) throttled warning on mismatch.
+  bool SetParamFloat(MaterialId id, std::string_view name, float v0) noexcept;
+  bool SetParamVec2(MaterialId id, std::string_view name, float x, float y) noexcept;
+  bool SetParamVec4(MaterialId id, std::string_view name, float x, float y, float z, float w) noexcept;
+  bool SetParamInt(MaterialId id, std::string_view name, std::int32_t v0) noexcept;
+  bool SetParamIVec2(MaterialId id, std::string_view name, std::int32_t x, std::int32_t y) noexcept;
+  bool SetParamIVec4(MaterialId id, std::string_view name, std::int32_t x, std::int32_t y, std::int32_t z,
+                     std::int32_t w) noexcept;
+  bool SetParamUint(MaterialId id, std::string_view name, std::uint32_t v0) noexcept;
+  bool SetParamUVec2(MaterialId id, std::string_view name, std::uint32_t x, std::uint32_t y) noexcept;
+  bool SetParamUVec4(MaterialId id, std::string_view name, std::uint32_t x, std::uint32_t y, std::uint32_t z,
+                     std::uint32_t w) noexcept;
+  bool SetParamMat4(MaterialId id, std::string_view name, const float* m16) noexcept;
+  bool SetParamTexture(MaterialId id, std::string_view name, const std::string& textureAssetId,
+                       SDL_ScaleMode scaleMode = SDL_SCALEMODE_NEAREST);
 
   // Called by GeometryBatcher::Flush / SetMaterial and Renderer::CompositeSceneToWindow.
   // Lazily builds/rebuilds SDL_GPURenderState if textures hot-reloaded, pushes dirty uniforms,
@@ -91,7 +131,13 @@ class MaterialRegistry {
   struct ShaderEntry {
     std::string id{};
     ShaderLoadOptions options{};
+    std::optional<ShaderReflection> reflection{};
+    std::string resolvedMetaPath{};
+    std::string resolvedBinaryPath{};
     SDL_GPUShader* gpuShader = nullptr;
+    std::uint64_t generation = 0;
+    std::uint32_t effectiveSamplers = 1;
+    std::uint32_t effectiveUniformBuffers = 1;
     bool valid = false;
   };
 
@@ -115,9 +161,19 @@ class MaterialRegistry {
   };
 
   ShaderHandle RegisterShaderEntry(const std::string& shaderId, ShaderLoadOptions effectiveOpts,
-                                   SDL_GPUShader* gpuShader);
+                                   std::optional<ShaderReflection> reflection, std::string metaPath,
+                                   std::string binaryPath, SDL_GPUShader* gpuShader);
   [[nodiscard]] SDL_GPUShader* CreateGpuShaderFromCandidates(const std::string& shaderId,
-                                                             const ShaderLoadOptions& effectiveOpts) const;
+                                                             const ShaderLoadOptions& effectiveOpts,
+                                                             const ShaderReflection* reflection,
+                                                             std::uint32_t numSamplers, std::uint32_t numUniformBuffers,
+                                                             std::string& outResolvedPath) const;
+  bool WriteReflectedParam(MaterialId id, std::string_view name, ShaderUniformType expectedType, const void* data,
+                           std::uint32_t size) noexcept;
+  void WarnParamOnce(const std::string& shaderId, std::string_view name, const std::string& detail) const noexcept;
+  void PreserveUniformsAcrossReload(ShaderHandle handle, const std::optional<ShaderReflection>& oldRefl,
+                                    const std::optional<ShaderReflection>& newRefl) noexcept;
+  void SwapReloadedGpuShader(ShaderHandle shader, ShaderEntry& entry, SDL_GPUShader* newGpuShader) noexcept;
   bool CollectExtraSamplerBindings(const MaterialSlot& slot,
                                    std::array<SDL_GPUTextureSamplerBinding, kMaxExtraSamplers>& bindings);
   void ReleaseMaterialGpuState(MaterialSlot& slot) noexcept;
@@ -131,6 +187,7 @@ class MaterialRegistry {
   SDL_GPUSampler* linear_sampler_ = nullptr;
   std::vector<ShaderEntry> shaders_{};
   std::unordered_map<std::string, ShaderHandle> shader_by_id_{};
+  mutable std::unordered_set<std::string> warned_params_{};
   std::array<MaterialSlot, kMaxMaterials> materials_{};
   MaterialId active_material_id_ = kDefaultMaterialId;
   MaterialId post_process_material_id_ = kDefaultMaterialId;

@@ -143,9 +143,11 @@ class Renderer {
 
  private:
   bool EnsurePostSceneTexture(SDL_Renderer* sdlRenderer) const;
+  SDL_Texture* EnsureWhiteTexture(SDL_Renderer* sdlRenderer) const;
 
   SDL_Texture* scene_texture_ = nullptr;
   mutable SDL_Texture* post_scene_texture_ = nullptr;
+  mutable SDL_Texture* white_texture_ = nullptr;
   MaterialRegistry* material_registry_ = nullptr;
   mutable std::vector<SDL_Vertex> batch_verts_;
   mutable std::vector<int> batch_indices_;

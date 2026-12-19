@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 #include "AssetManager/AssetManager.h"
@@ -83,10 +85,9 @@ void ApplyShaderOptionTable(const sol::table& t, ShaderLoadOptions& opts) {
   }
 }
 
-ShaderLoadOptions ParseShaderLoadOptions(const std::string& shaderId, const sol::optional<sol::object>& pathOrOpts,
+ShaderLoadOptions ParseShaderLoadOptions(const std::string& /*shaderId*/, const sol::optional<sol::object>& pathOrOpts,
                                          const sol::optional<sol::table>& extraOpts) {
   ShaderLoadOptions opts;
-  opts.path = shaderId;
   if (pathOrOpts.has_value()) {
     if (pathOrOpts->is<std::string>()) {
       opts.path = pathOrOpts->as<std::string>();
@@ -98,6 +99,98 @@ ShaderLoadOptions ParseShaderLoadOptions(const std::string& shaderId, const sol:
     ApplyShaderOptionTable(*extraOpts, opts);
   }
   return opts;
+}
+
+bool TryDoubleToInt32(const double v, std::int32_t& out) noexcept {
+  if (!std::isfinite(v) || v < static_cast<double>(std::numeric_limits<std::int32_t>::min()) ||
+      v > static_cast<double>(std::numeric_limits<std::int32_t>::max())) {
+    return false;
+  }
+  out = static_cast<std::int32_t>(v);
+  return true;
+}
+
+bool TryDoubleToUint32(const double v, std::uint32_t& out) noexcept {
+  if (!std::isfinite(v) || v < 0.0 || v > static_cast<double>(std::numeric_limits<std::uint32_t>::max())) {
+    return false;
+  }
+  out = static_cast<std::uint32_t>(v);
+  return true;
+}
+
+template <std::size_t N>
+bool ReadIntTable(const sol::table& t, std::array<std::int32_t, N>& out) {
+  for (std::size_t i = 0; i < N; ++i) {
+    const double v = t.get_or(static_cast<int>(i + 1), 0.0);
+    if (!TryDoubleToInt32(v, out[i])) return false;
+  }
+  return true;
+}
+
+template <std::size_t N>
+bool ReadUintTable(const sol::table& t, std::array<std::uint32_t, N>& out) {
+  for (std::size_t i = 0; i < N; ++i) {
+    const double v = t.get_or(static_cast<int>(i + 1), 0.0);
+    if (!TryDoubleToUint32(v, out[i])) return false;
+  }
+  return true;
+}
+
+bool DispatchSetParamTable(MaterialRegistry& matReg, const MaterialRegistry::MaterialId id, const std::string& name,
+                           const ShaderUniformType type, const sol::table& t) {
+  if (type == ShaderUniformType::Vec2) {
+    return matReg.SetParamVec2(id, name, t.get_or(1, 0.0f), t.get_or(2, 0.0f));
+  }
+  if (type == ShaderUniformType::Vec4) {
+    return matReg.SetParamVec4(id, name, t.get_or(1, 0.0f), t.get_or(2, 0.0f), t.get_or(3, 0.0f), t.get_or(4, 0.0f));
+  }
+  if (type == ShaderUniformType::IVec2) {
+    std::array<std::int32_t, 2> v{};
+    return ReadIntTable(t, v) && matReg.SetParamIVec2(id, name, v[0], v[1]);
+  }
+  if (type == ShaderUniformType::IVec4) {
+    std::array<std::int32_t, 4> v{};
+    return ReadIntTable(t, v) && matReg.SetParamIVec4(id, name, v[0], v[1], v[2], v[3]);
+  }
+  if (type == ShaderUniformType::UVec2) {
+    std::array<std::uint32_t, 2> v{};
+    return ReadUintTable(t, v) && matReg.SetParamUVec2(id, name, v[0], v[1]);
+  }
+  if (type == ShaderUniformType::UVec4) {
+    std::array<std::uint32_t, 4> v{};
+    return ReadUintTable(t, v) && matReg.SetParamUVec4(id, name, v[0], v[1], v[2], v[3]);
+  }
+  if (type == ShaderUniformType::Mat4) {
+    std::array<float, 16> m{};
+    for (std::size_t i = 0; i < 16; ++i) m[i] = t.get_or(static_cast<int>(i + 1), 0.0f);
+    return matReg.SetParamMat4(id, name, m.data());
+  }
+  return false;
+}
+
+bool DispatchSetParamObject(MaterialRegistry& matReg, const MaterialRegistry::MaterialId id, const std::string& name,
+                            const sol::object& val) {
+  const auto* refl = matReg.GetMaterialReflection(id);
+  const auto* field = (refl != nullptr) ? refl->FindField(name) : nullptr;
+  if (field == nullptr) {
+    return matReg.SetParamFloat(id, name, 0.0f);  // Triggers throttled unknown-param / missing-reflection warning.
+  }
+  if (val.is<sol::table>()) {
+    return DispatchSetParamTable(matReg, id, name, field->type, val.as<sol::table>());
+  }
+  if (!val.is<double>()) {
+    return false;
+  }
+  const double num = val.as<double>();
+  if (field->type == ShaderUniformType::Int) {
+    std::int32_t iv = 0;
+    return TryDoubleToInt32(num, iv) && matReg.SetParamInt(id, name, iv);
+  }
+  if (field->type == ShaderUniformType::Uint) {
+    std::uint32_t uv = 0;
+    return TryDoubleToUint32(num, uv) && matReg.SetParamUint(id, name, uv);
+  }
+  return matReg.SetParamFloat(id, name, static_cast<float>(num));
 }
 
 void ApplyCreateOptions(MaterialRegistry& matReg, const MaterialRegistry::MaterialId id,
@@ -113,6 +206,20 @@ void ApplyCreateOptions(MaterialRegistry& matReg, const MaterialRegistry::Materi
       const auto scaleStr = t.get<sol::optional<std::string>>(scaleKey);
       matReg.SetMaterialTexture(id, slot, *texId, ParseScaleMode(scaleStr));
     }
+  }
+  if (const auto textures = t.get<sol::optional<sol::table>>("textures"); textures.has_value()) {
+    textures->for_each([&](const sol::object& k, const sol::object& v) {
+      if (k.is<std::string>() && v.is<std::string>()) {
+        matReg.SetParamTexture(id, k.as<std::string>(), v.as<std::string>());
+      }
+    });
+  }
+  if (const auto params = t.get<sol::optional<sol::table>>("params"); params.has_value()) {
+    params->for_each([&](const sol::object& k, const sol::object& v) {
+      if (k.is<std::string>()) {
+        DispatchSetParamObject(matReg, id, k.as<std::string>(), v);
+      }
+    });
   }
 }
 
@@ -186,6 +293,25 @@ void LuaClearMaterials(LuaBindingContext& ctx) {
   }
 }
 
+bool LuaReloadShader([[maybe_unused]] LuaBindingContext& ctx, [[maybe_unused]] const sol::object& shaderIdOrHandle) {
+#ifdef OCTARINE_SHIPPED
+  return false;
+#else
+  auto* matReg = EnsureMaterialRegistry(ctx);
+  if (matReg == nullptr) return false;
+  if (shaderIdOrHandle.is<std::string>()) {
+    return matReg->ReloadShader(shaderIdOrHandle.as<std::string>());
+  }
+  if (shaderIdOrHandle.is<int>()) {
+    const int h = shaderIdOrHandle.as<int>();
+    if (h > 0 && h <= 65535) {
+      return matReg->ReloadShader(static_cast<MaterialRegistry::ShaderHandle>(h));
+    }
+  }
+  return false;
+#endif
+}
+
 void BindLifecycleFunctions(sol::table& matTbl, LuaBindingContext& ctx) {
   LuaSchemaRegistry::SetFunction(matTbl, "materials", "is_supported", [&ctx]() { return LuaIsSupported(ctx); });
   LuaSchemaRegistry::SetFunction(matTbl, "materials", "load_shader",
@@ -193,6 +319,9 @@ void BindLifecycleFunctions(sol::table& matTbl, LuaBindingContext& ctx) {
                                         const sol::optional<sol::table>& extraOpts) {
                                    return LuaLoadShader(ctx, shaderId, pathOrOpts, extraOpts);
                                  });
+  LuaSchemaRegistry::SetFunction(matTbl, "materials", "reload_shader", [&ctx](const sol::object& shaderIdOrHandle) {
+    return LuaReloadShader(ctx, shaderIdOrHandle);
+  });
   LuaSchemaRegistry::SetFunction(matTbl, "materials", "create",
                                  [&ctx](const sol::object& shaderIdOrHandle, const sol::optional<sol::table>& opts) {
                                    return LuaCreateMaterial(ctx, shaderIdOrHandle, opts);
@@ -254,12 +383,89 @@ bool LuaSetUniformBlock(LuaBindingContext& ctx, const int materialId, const sol:
                                  static_cast<std::uint32_t>(count * sizeof(float)));
 }
 
+bool DispatchSetParamVec4(MaterialRegistry& matReg, const MaterialRegistry::MaterialId id, const std::string& name,
+                          const double x, const double y, const double z, const double w) {
+  const auto* refl = matReg.GetMaterialReflection(id);
+  const auto* field = (refl != nullptr) ? refl->FindField(name) : nullptr;
+  if (field != nullptr && field->type == ShaderUniformType::IVec4) {
+    std::int32_t ix = 0;
+    std::int32_t iy = 0;
+    std::int32_t iz = 0;
+    std::int32_t iw = 0;
+    return TryDoubleToInt32(x, ix) && TryDoubleToInt32(y, iy) && TryDoubleToInt32(z, iz) && TryDoubleToInt32(w, iw) &&
+           matReg.SetParamIVec4(id, name, ix, iy, iz, iw);
+  }
+  if (field != nullptr && field->type == ShaderUniformType::UVec4) {
+    std::uint32_t ux = 0;
+    std::uint32_t uy = 0;
+    std::uint32_t uz = 0;
+    std::uint32_t uw = 0;
+    return TryDoubleToUint32(x, ux) && TryDoubleToUint32(y, uy) && TryDoubleToUint32(z, uz) &&
+           TryDoubleToUint32(w, uw) && matReg.SetParamUVec4(id, name, ux, uy, uz, uw);
+  }
+  return matReg.SetParamVec4(id, name, static_cast<float>(x), static_cast<float>(y), static_cast<float>(z),
+                             static_cast<float>(w));
+}
+
+bool DispatchSetParamVec2(MaterialRegistry& matReg, const MaterialRegistry::MaterialId id, const std::string& name,
+                          const double x, const double y) {
+  const auto* refl = matReg.GetMaterialReflection(id);
+  const auto* field = (refl != nullptr) ? refl->FindField(name) : nullptr;
+  if (field != nullptr && field->type == ShaderUniformType::IVec2) {
+    std::int32_t ix = 0;
+    std::int32_t iy = 0;
+    return TryDoubleToInt32(x, ix) && TryDoubleToInt32(y, iy) && matReg.SetParamIVec2(id, name, ix, iy);
+  }
+  if (field != nullptr && field->type == ShaderUniformType::UVec2) {
+    std::uint32_t ux = 0;
+    std::uint32_t uy = 0;
+    return TryDoubleToUint32(x, ux) && TryDoubleToUint32(y, uy) && matReg.SetParamUVec2(id, name, ux, uy);
+  }
+  return matReg.SetParamVec2(id, name, static_cast<float>(x), static_cast<float>(y));
+}
+
+bool LuaSetParam(LuaBindingContext& ctx, const int materialId, const std::string& name, const sol::object& valOrX,
+                 const sol::optional<double>& y, const sol::optional<double>& z, const sol::optional<double>& w) {
+  auto* matReg = EnsureMaterialRegistry(ctx);
+  if (matReg == nullptr || materialId <= 0 || materialId > 255 || name.empty()) return false;
+  const auto id = static_cast<MaterialRegistry::MaterialId>(materialId);
+  if (z.has_value() || w.has_value()) {
+    if (!valOrX.is<double>()) return false;
+    return DispatchSetParamVec4(*matReg, id, name, valOrX.as<double>(), y.value_or(0.0), z.value_or(0.0),
+                                w.value_or(0.0));
+  }
+  if (y.has_value()) {
+    if (!valOrX.is<double>()) return false;
+    return DispatchSetParamVec2(*matReg, id, name, valOrX.as<double>(), *y);
+  }
+  return DispatchSetParamObject(*matReg, id, name, valOrX);
+}
+
+bool LuaSetParamTexture(LuaBindingContext& ctx, const int materialId, const std::string& name,
+                        const std::string& textureAssetId, const sol::optional<std::string>& scaleMode) {
+  auto* matReg = EnsureMaterialRegistry(ctx);
+  if (matReg == nullptr || materialId <= 0 || materialId > 255 || name.empty()) return false;
+  return matReg->SetParamTexture(static_cast<MaterialRegistry::MaterialId>(materialId), name, textureAssetId,
+                                 ParseScaleMode(scaleMode));
+}
+
 void BindUniformAndTextureFunctions(sol::table& matTbl, LuaBindingContext& ctx) {
   LuaSchemaRegistry::SetFunction(matTbl, "materials", "set_texture",
                                  [&ctx](const int materialId, const int slotIndex, const std::string& textureAssetId,
                                         const sol::optional<std::string>& scaleMode) {
                                    return LuaSetTexture(ctx, materialId, slotIndex, textureAssetId, scaleMode);
                                  });
+  LuaSchemaRegistry::SetFunction(
+      matTbl, "materials", "set_param",
+      [&ctx](const int materialId, const std::string& name, const sol::object& valOrX, const sol::optional<double>& y,
+             const sol::optional<double>& z,
+             const sol::optional<double>& w) { return LuaSetParam(ctx, materialId, name, valOrX, y, z, w); });
+  LuaSchemaRegistry::SetFunction(
+      matTbl, "materials", "set_param_texture",
+      [&ctx](const int materialId, const std::string& name, const std::string& textureAssetId,
+             const sol::optional<std::string>& scaleMode) {
+        return LuaSetParamTexture(ctx, materialId, name, textureAssetId, scaleMode);
+      });
   LuaSchemaRegistry::SetFunction(
       matTbl, "materials", "set_uniform_float", [&ctx](const int materialId, const int slotOrOffset, const float v0) {
         return LuaSetUniform(ctx, materialId, slotOrOffset, v0, std::nullopt, std::nullopt, std::nullopt);

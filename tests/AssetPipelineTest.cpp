@@ -373,6 +373,29 @@ int main() {
       TextureStore ts;
       const std::string pA = (tmpDir / "sprites" / "tiles_a.png").string();
       Check(ts.Add(sdlRenderer, "tiles_a", SDL_IOFromFile(pA.c_str(), "rb"), pA) != nullptr, "TextureStore::Add ok");
+
+      // Indexed-palette images must be expanded to non-indexed RGBA32 at upload time so custom
+      // GPU fragment shaders sample RGBA rather than raw R8 palette indices.
+      const std::string pIdx = (tmpDir / "sprites" / "indexed_tiles.bmp").string();
+      SDL_Surface* idxSurf = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_INDEX8);
+      if (idxSurf != nullptr) {
+        SDL_Palette* pal = SDL_CreateSurfacePalette(idxSurf);
+        if (pal != nullptr) {
+          const SDL_Color colors[2] = {{0, 0, 0, 0}, {255, 0, 0, 255}};
+          SDL_SetPaletteColors(pal, colors, 0, 2);
+        }
+        std::memset(idxSurf->pixels, 1, static_cast<std::size_t>(idxSurf->pitch) * 8U);
+        Check(SDL_SaveBMP(idxSurf, pIdx.c_str()), "saved INDEX8 BMP for TextureStore conversion test");
+        SDL_DestroySurface(idxSurf);
+      }
+      SDL_Texture* idxTex = ts.Add(sdlRenderer, "indexed_tiles", SDL_IOFromFile(pIdx.c_str(), "rb"), pIdx);
+      Check(idxTex != nullptr, "TextureStore::Add converts INDEX8 BMP cleanly");
+      if (idxTex != nullptr) {
+        const auto texFmt = static_cast<SDL_PixelFormat>(SDL_GetNumberProperty(
+            SDL_GetTextureProperties(idxTex), SDL_PROP_TEXTURE_FORMAT_NUMBER, SDL_PIXELFORMAT_UNKNOWN));
+        Check(!SDL_ISPIXELFORMAT_INDEXED(texFmt), "uploaded TextureStore texture is non-indexed RGBA");
+      }
+
       const std::uint64_t genBeforeClear = ts.Generation();
       ts.Clear();
       Check(ts.Generation() == genBeforeClear + 1, "TextureStore::Clear increments generation_ (ENG-RND-03)");

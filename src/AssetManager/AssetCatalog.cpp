@@ -21,6 +21,11 @@ namespace fs = std::filesystem;
 
 // Classify a file by extension. `.meta` sidecars and anything unrecognized return nullopt.
 std::optional<AssetType> ClassifyByExtension(const fs::path& path) {
+  std::string filename = path.filename().string();
+  std::transform(filename.begin(), filename.end(), filename.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (filename.ends_with(".shader.json")) return AssetType::Shader;
+
   std::string ext = path.extension().string();
   std::transform(ext.begin(), ext.end(), ext.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -31,7 +36,10 @@ std::optional<AssetType> ClassifyByExtension(const fs::path& path) {
   if (ext == ".oxml") return AssetType::UIView;
   if (ext == ".oss") return AssetType::UIStyle;
   if (ext == ".ldtk" || ext == ".ldtkl") return AssetType::Tilemap;
-  if (ext == ".spv" || ext == ".msl" || ext == ".dxil" || ext == ".metallib") return AssetType::Shader;
+  if (ext == ".spv" || ext == ".msl" || ext == ".dxil" || ext == ".metallib" || ext == ".wgsl") {
+    if (filename.find(".override.") != std::string::npos) return std::nullopt;
+    return AssetType::Shader;
+  }
   return std::nullopt;
 }
 
@@ -506,6 +514,49 @@ void AssetCatalog::UpdateDefaultScaleMode(const ScaleMode newDefault) {
       entry.scaleMode = newDefault;
     }
   }
+}
+
+std::size_t AssetCatalog::FilterShaderTargets(const std::vector<std::string>& allowedFormats) {
+  if (allowedFormats.empty()) return 0;
+  std::vector<std::string> lowerAllowed;
+  lowerAllowed.reserve(allowedFormats.size());
+  for (const auto& f : allowedFormats) {
+    std::string low = f;
+    std::transform(low.begin(), low.end(), low.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!low.empty() && low[0] == '.') low.erase(0, 1);
+    if (!low.empty()) lowerAllowed.push_back(std::move(low));
+  }
+  if (lowerAllowed.empty()) return 0;
+
+  std::size_t removed = 0;
+  for (auto it = entries_.begin(); it != entries_.end();) {
+    const auto& entry = it->second;
+    if (entry.type != AssetType::Shader) {
+      ++it;
+      continue;
+    }
+    const fs::path p(entry.fullPath);
+    std::string fn = p.filename().string();
+    std::transform(fn.begin(), fn.end(), fn.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (fn.ends_with(".shader.json")) {
+      ++it;
+      continue;
+    }
+    std::string ext = p.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!ext.empty() && ext[0] == '.') ext.erase(0, 1);
+    const bool keep = std::find(lowerAllowed.begin(), lowerAllowed.end(), ext) != lowerAllowed.end();
+    if (!keep) {
+      it = entries_.erase(it);
+      ++removed;
+    } else {
+      ++it;
+    }
+  }
+  return removed;
 }
 
 void AssetCatalog::DumpToLog() const {

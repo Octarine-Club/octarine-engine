@@ -216,54 +216,18 @@ endif ()
 include(cmake/octarine_library.cmake)
 
 # =============================================================================
-# Cross-Platform Shader Compilation Helper (Optional Tooling with Committed Fallback)
+# Cross-Platform Shader Compilation Helper (Host-Only CLI with Prebuilt Fallback)
 # =============================================================================
-find_program(OCTARINE_GLSLC_EXE NAMES glslc)
-find_program(OCTARINE_SPIRV_CROSS_EXE NAMES spirv-cross)
-
-function(octarine_compile_shader SHADER_STEM)
-    set(_glsl_src "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER_STEM}.frag.glsl")
-    set(_spv_out "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER_STEM}.frag.spv")
-    set(_msl_out "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER_STEM}.frag.msl")
-
-    if (OCTARINE_GLSLC_EXE AND EXISTS "${_glsl_src}")
-        add_custom_command(
-                OUTPUT "${_spv_out}"
-                COMMAND "${OCTARINE_GLSLC_EXE}" -fshader-stage=frag -O "${_glsl_src}" -o "${_spv_out}"
-                DEPENDS "${_glsl_src}"
-                COMMENT "Compiling fragment shader ${SHADER_STEM}.frag.glsl -> .frag.spv"
-                VERBATIM
-        )
-        if (OCTARINE_SPIRV_CROSS_EXE)
-            add_custom_command(
-                    OUTPUT "${_msl_out}"
-                    COMMAND "${OCTARINE_SPIRV_CROSS_EXE}" "${_spv_out}" --msl --msl-version 20100 --output "${_msl_out}"
-                    DEPENDS "${_spv_out}"
-                    COMMENT "Transpiling fragment shader ${SHADER_STEM}.frag.spv -> .frag.msl"
-                    VERBATIM
-            )
-        endif ()
-    endif ()
-endfunction()
-
-if (OCTARINE_GLSLC_EXE)
-    octarine_compile_shader(palette_flash)
-    octarine_compile_shader(pixel_outline)
-    set(_octarine_shader_outputs
-            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/palette_flash.frag.spv"
-            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/pixel_outline.frag.spv"
-    )
-    if (OCTARINE_SPIRV_CROSS_EXE)
-        list(APPEND _octarine_shader_outputs
-                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/palette_flash.frag.msl"
-                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/pixel_outline.frag.msl"
-        )
-    endif ()
-    add_custom_target(octarine_shaders DEPENDS ${_octarine_shader_outputs})
-    message(STATUS "Octarine: shader compilation target octarine_shaders ENABLED (${OCTARINE_GLSLC_EXE})")
-else ()
-    message(STATUS "Octarine: glslc not found on host; using pre-committed reference shaders under shaders/")
-endif ()
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/OctarineShaders.cmake")
+octarine_compile_shaders(
+    TARGET octarine_shaders
+    SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/palette_flash.slang"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/pixel_outline.slang"
+    OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated_shaders"
+    SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}"
+    INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/lib"
+)
 
 # =============================================================================
 # Engine Libraries

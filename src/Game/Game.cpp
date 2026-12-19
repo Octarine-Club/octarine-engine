@@ -39,6 +39,7 @@
 #include "ECS/Registry.h"
 #include "Engine/EngineBootstrap.h"
 #include "Engine/Platform/PlatformPaths.h"
+#include "Engine/ShaderHotReload.h"
 #include "Engine/SimulationSystems.h"
 #include "Events/KeyInputEvent.h"
 #include "Events/MouseInputEvent.h"
@@ -929,6 +930,7 @@ void RegisterEventAndHotReloadSingletons(Registry& registry, const std::unique_p
   game_module::RegisterEventSystems(registry, eventBus);
   registry.Set<ScriptHotReload>(ScriptHotReload());
   registry.Set<AssetHotReload>(AssetHotReload());
+  registry.Set<ShaderHotReload>(ShaderHotReload());
 }
 
 #ifndef OCTARINE_SHIPPED

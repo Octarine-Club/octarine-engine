@@ -120,10 +120,14 @@ octarine_library(octarine_renderer
         Renderer/MaterialRegistry.cpp
         Renderer/Renderer.cpp
         Renderer/RenderQueueStats.cpp
+        Renderer/ShaderReflection.cpp
 )
 target_link_libraries(octarine_renderer PUBLIC
         octarine_core
         octarine_assets
+)
+target_link_libraries(octarine_renderer PRIVATE
+        nlohmann_json::nlohmann_json
 )
 
 # -----------------------------------------------------------------------------
@@ -221,6 +225,7 @@ set(OCTARINE_ENGINE_SOURCES
         Engine/SimulationSystems.cpp
         Engine/EngineRuntime.cpp
         Engine/FrameLoop.cpp
+        Engine/ShaderHotReload.cpp
         Engine/Platform/PlatformPaths.cpp
         Engine/SceneLoader.cpp
         Game/Game.cpp

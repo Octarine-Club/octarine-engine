@@ -3,50 +3,47 @@
 
 using namespace metal;
 
-struct PixelOutlineBlock {
+struct SLANG_ParameterGroup_PixelOutlineBlock_std140
+{
     float4 u_outline_color;
     float4 u_texel_params;
 };
 
-struct main0_out {
-    float4 o_color [[color(0)]];
+struct main0_out
+{
+    float4 entryPointParam_main [[color(0)]];
 };
 
-struct main0_in {
-    float4 v_color [[user(locn0)]];
-    float2 v_uv [[user(locn1)]];
+struct main0_in
+{
+    float4 input_color [[user(locn0)]];
+    float2 input_uv [[user(locn1)]];
 };
 
-fragment main0_out main0(main0_in in [[stage_in]],
-                         constant PixelOutlineBlock& _24 [[buffer(0)]],
-                         texture2d<float> u_sprite_tex [[texture(0)]],
-                         sampler u_sprite_texSmplr [[sampler(0)]]) {
+fragment main0_out main0(main0_in in [[stage_in]], constant SLANG_ParameterGroup_PixelOutlineBlock_std140& PixelOutlineBlock [[buffer(0)]], texture2d<float> u_sprite_tex [[texture(0)]], sampler u_sprite_texSmplr [[sampler(0)]])
+{
     main0_out out = {};
-    float4 center = u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv);
-    float2 step_uv = _24.u_texel_params.xy;
-
-    float n_alpha = fast::max(
-        fast::max(u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2( step_uv.x, 0.0)).w,
-                  u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2(-step_uv.x, 0.0)).w),
-        fast::max(u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2(0.0,  step_uv.y)).w,
-                  u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2(0.0, -step_uv.y)).w)
-    );
-
-    if (_24.u_texel_params.z > 0.5) {
-        float diag_alpha = fast::max(
-            fast::max(u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2( step_uv.x,  step_uv.y)).w,
-                      u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2(-step_uv.x,  step_uv.y)).w),
-            fast::max(u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2( step_uv.x, -step_uv.y)).w,
-                      u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv + float2(-step_uv.x, -step_uv.y)).w)
-        );
-        n_alpha = fast::max(n_alpha, diag_alpha);
+    float4 _144 = u_sprite_tex.sample(u_sprite_texSmplr, in.input_uv);
+    float _27 = _144.w;
+    float4 _203 = u_sprite_tex.sample(u_sprite_texSmplr, (in.input_uv + float2(PixelOutlineBlock.u_texel_params.x, 0.0)));
+    float _154 = -PixelOutlineBlock.u_texel_params.x;
+    float4 _208 = u_sprite_tex.sample(u_sprite_texSmplr, (in.input_uv + float2(_154, 0.0)));
+    float4 _213 = u_sprite_tex.sample(u_sprite_texSmplr, (in.input_uv + float2(0.0, PixelOutlineBlock.u_texel_params.y)));
+    float _165 = -PixelOutlineBlock.u_texel_params.y;
+    float4 _218 = u_sprite_tex.sample(u_sprite_texSmplr, (in.input_uv + float2(0.0, _165)));
+    float _171 = fast::max(fast::max(_203.w, _208.w), fast::max(_213.w, _218.w));
+    float _146;
+    if (PixelOutlineBlock.u_texel_params.z > 0.5)
+    {
+        _146 = fast::max(_171, fast::max(fast::max(u_sprite_tex.sample(u_sprite_texSmplr, (in.input_uv + float2(PixelOutlineBlock.u_texel_params.xy))).w, u_sprite_tex.sample(u_sprite_texSmplr, (in.input_uv + float2(_154, PixelOutlineBlock.u_texel_params.y))).w), fast::max(u_sprite_tex.sample(u_sprite_texSmplr, (in.input_uv + float2(PixelOutlineBlock.u_texel_params.x, _165))).w, u_sprite_tex.sample(u_sprite_texSmplr, (in.input_uv + float2(_154, _165))).w)));
     }
-
-    float4 base = center * in.v_color;
-    float outline_mask = (1.0 - step(0.05, center.w)) * step(0.05, n_alpha);
-    float blend_t = clamp(outline_mask + (center.w * _24.u_texel_params.w), 0.0, 1.0);
-    float3 rgb = mix(base.xyz, _24.u_outline_color.xyz, float3(blend_t));
-    float a = fast::max(base.w, outline_mask * _24.u_outline_color.w * in.v_color.w);
-    out.o_color = float4(rgb, a);
+    else
+    {
+        _146 = _171;
+    }
+    float _199 = (1.0 - step(0.0500000007450580596923828125, _27)) * step(0.0500000007450580596923828125, _146);
+    float4 base = _144 * in.input_color;
+    out.entryPointParam_main = float4(mix(base.xyz, PixelOutlineBlock.u_outline_color.xyz, float3(fast::clamp(_199 + (_27 * PixelOutlineBlock.u_texel_params.w), 0.0, 1.0))), fast::max(base.w, (_199 * PixelOutlineBlock.u_outline_color.w) * in.input_color.w));
     return out;
 }
+

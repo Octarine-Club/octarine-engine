@@ -236,6 +236,23 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
     Logger::Error("Bake: catalog scan failed (id collisions). Aborting.");
     return false;
   }
+  if (const char* envTargets = std::getenv("OCTARINE_SHADER_TARGETS"); envTargets != nullptr && envTargets[0] != '\0') {
+    std::vector<std::string> allowed;
+    std::string raw(envTargets);
+    std::size_t pos = 0;
+    while (pos < raw.size()) {
+      const std::size_t next = raw.find_first_of(",;", pos);
+      std::string tok = raw.substr(pos, (next == std::string::npos) ? std::string::npos : (next - pos));
+      if (!tok.empty()) allowed.push_back(std::move(tok));
+      if (next == std::string::npos) break;
+      pos = next + 1;
+    }
+    const std::size_t pruned = assetManager.GetCatalog().FilterShaderTargets(allowed);
+    if (pruned > 0) {
+      Logger::Info("Bake: filtered out " + std::to_string(pruned) +
+                   " shader binary artifact(s) outside OCTARINE_SHADER_TARGETS=" + raw);
+    }
+  }
   assetManager.GetCatalog().InstallLuaIdTable(lua);
   bake_validation_failures_ += UIRuntime::ValidateCatalogUI(assetManager);
 

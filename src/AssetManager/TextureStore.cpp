@@ -6,7 +6,27 @@
 
 SDL_Texture* TextureStore::Add(SDL_Renderer* renderer, const std::string& id, SDL_IOStream* io,
                                const std::string& logPath) {
-  SDL_Texture* texture = IMG_LoadTexture_IO(renderer, io, true);  // closes the stream
+  SDL_Surface* surface = IMG_Load_IO(io, true);  // closes the stream
+  if (!surface) {
+    Logger::Error("Failed to load image surface: " + std::string(SDL_GetError()));
+    return nullptr;
+  }
+
+  // SDL3's GPU renderer backs INDEX8 textures with an R8 index texture plus an internal
+  // palette shader, which custom SDL_GPURenderState fragment shaders bypass. Expanding
+  // indexed images to RGBA32 once at upload time ensures custom shaders always sample RGBA.
+  SDL_Surface* uploadSurface = surface;
+  if (SDL_ISPIXELFORMAT_INDEXED(surface->format)) {
+    uploadSurface = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
+    SDL_DestroySurface(surface);
+    if (!uploadSurface) {
+      Logger::Error("Failed to convert indexed surface to RGBA32: " + std::string(SDL_GetError()));
+      return nullptr;
+    }
+  }
+
+  SDL_Texture* texture = SDL_CreateTextureFromSurface(renderer, uploadSurface);
+  SDL_DestroySurface(uploadSurface);
   if (!texture) {
     Logger::Error("Failed to create texture: " + std::string(SDL_GetError()));
     return nullptr;

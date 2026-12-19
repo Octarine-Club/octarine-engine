@@ -115,6 +115,11 @@ class AssetCatalog {
   void SetAtlasMembership(const std::string& memberId, std::string atlasId, SDL_FRect atlasSlice);
   void UpdateDefaultScaleMode(ScaleMode newDefault);
 
+  // Removes AssetType::Shader binary entries whose format (e.g. "spv", "msl", "dxil", "metallib",
+  // "wgsl") is not in `allowedFormats`. Reflection sidecars (`.shader.json`) and non-shader assets
+  // are always retained. Empty `allowedFormats` is a no-op.
+  std::size_t FilterShaderTargets(const std::vector<std::string>& allowedFormats);
+
   // Emit one Info line per catalog entry (id -> path). Verification aid during bring-up.
   void DumpToLog() const;
 

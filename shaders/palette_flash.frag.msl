@@ -3,35 +3,38 @@
 
 using namespace metal;
 
-struct PaletteFlashBlock {
+struct SLANG_ParameterGroup_PaletteFlashBlock_std140
+{
     float4 u_flash_color_amt;
     float4 u_lut_params;
 };
 
-struct main0_out {
-    float4 o_color [[color(0)]];
+struct main0_out
+{
+    float4 entryPointParam_main [[color(0)]];
 };
 
-struct main0_in {
-    float4 v_color [[user(locn0)]];
-    float2 v_uv [[user(locn1)]];
+struct main0_in
+{
+    float4 input_color [[user(locn0)]];
+    float2 input_uv [[user(locn1)]];
 };
 
-fragment main0_out main0(main0_in in [[stage_in]],
-                         constant PaletteFlashBlock& _28 [[buffer(0)]],
-                         texture2d<float> u_sprite_tex [[texture(0)]],
-                         texture2d<float> u_palette_lut [[texture(1)]],
-                         sampler u_sprite_texSmplr [[sampler(0)]],
-                         sampler u_palette_lutSmplr [[sampler(1)]]) {
+fragment main0_out main0(main0_in in [[stage_in]], constant SLANG_ParameterGroup_PaletteFlashBlock_std140& PaletteFlashBlock [[buffer(0)]], texture2d<float> u_sprite_tex [[texture(0)]], texture2d<float> u_palette_lut [[texture(1)]], sampler u_sprite_texSmplr [[sampler(0)]], sampler u_palette_lutSmplr [[sampler(1)]])
+{
     main0_out out = {};
-    float4 texel = u_sprite_tex.sample(u_sprite_texSmplr, in.v_uv);
-    if (texel.w <= _28.u_lut_params.z) {
-        out.o_color = float4(0.0);
-        return out;
-    }
-    float3 lut_rgb = u_palette_lut.sample(u_palette_lutSmplr, float2(texel.x, _28.u_lut_params.x)).xyz;
-    float3 base_rgb = mix(texel.xyz, lut_rgb, float3(_28.u_lut_params.y)) * in.v_color.xyz;
-    float3 final_rgb = mix(base_rgb, _28.u_flash_color_amt.xyz, float3(_28.u_flash_color_amt.w));
-    out.o_color = float4(final_rgb, texel.w * in.v_color.w);
+    do
+    {
+        float4 _108 = u_sprite_tex.sample(u_sprite_texSmplr, in.input_uv);
+        float _29 = _108.w;
+        if (_29 <= PaletteFlashBlock.u_lut_params.z)
+        {
+            out.entryPointParam_main = float4(0.0);
+            break;
+        }
+        out.entryPointParam_main = float4(mix(mix(_108.xyz, u_palette_lut.sample(u_palette_lutSmplr, float2(_108.x, PaletteFlashBlock.u_lut_params.x)).xyz, float3(PaletteFlashBlock.u_lut_params.y)) * in.input_color.xyz, PaletteFlashBlock.u_flash_color_amt.xyz, float3(fast::clamp(PaletteFlashBlock.u_flash_color_amt.w, 0.0, 1.0))), _29 * in.input_color.w);
+        break;
+    } while(false);
     return out;
 }
+

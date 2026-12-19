@@ -17,6 +17,7 @@
 #include "Components/ViewportInfo.h"
 #include "ECS/Registry.h"
 #include "Engine/EngineRuntime.h"
+#include "Engine/ShaderHotReload.h"
 #include "EventBus/EventBus.h"
 #include "Events/GamepadButtonEvent.h"
 #include "Events/KeyInputEvent.h"
@@ -29,6 +30,7 @@
 #include "General/Logger.h"
 #include "General/PerfUtils.h"
 #include "Lua/HotReload/ScriptHotReload.h"
+#include "Renderer/MaterialRegistry.h"
 #include "Renderer/RenderQueue.h"
 #include "Renderer/RenderQueueStats.h"
 #include "Renderer/Renderer.h"
@@ -515,6 +517,11 @@ void FrameLoop::PollHotReload([[maybe_unused]] const EngineOptions& options, [[m
       auto& ctx = registry_->Get<EngineContext>();
       assetReload->Tick(registry_->Get<AssetManager>(), ctx.sdlRenderer, ctx.mixer, deltaTime,
                         options.hotReloadPollSeconds);
+    }
+    if (auto* shaderReload = registry_->TryGet<ShaderHotReload>()) {
+      if (auto* materials = registry_->TryGet<MaterialRegistry>()) {
+        shaderReload->Tick(*materials, registry_->TryGet<AssetManager>(), deltaTime, options.hotReloadPollSeconds);
+      }
     }
     if (auto* uiRuntime = registry_->TryGet<UIRuntime>()) {
       uiRuntime->PollHotReload(deltaTime, options.hotReloadPollSeconds);

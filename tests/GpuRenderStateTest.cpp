@@ -9,10 +9,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <sol/sol.hpp>
 #include <string>
 #include <vector>
 
+#include "AssetManager/AssetCatalog.h"
 #include "AssetManager/AssetManager.h"
 #include "Components/SpriteComponent.h"
 #include "ECS/Registry.h"
@@ -168,9 +171,10 @@ void TestMaterialUniformUpdatesAndBounds() {
 
   // Out-of-bounds and invalid slot checks
   Check(!reg.SetUniformFloat(0, 0, 1.0f), "SetUniformFloat rejects material 0");
-  Check(!reg.SetUniformFloat(mat, 64, 1.0f), "SetUniformFloat rejects offset >= kMaxUniformBytes (64)");
-  Check(!reg.SetUniformVec4(mat, 52, 1.0f, 2.0f, 3.0f, 4.0f), "SetUniformVec4 rejects write exceeding 64B");
-  Check(!reg.SetUniformBytes(mat, 48, block.data(), 32), "SetUniformBytes rejects write exceeding 64B");
+  Check(!reg.SetUniformFloat(mat, 256, 1.0f), "SetUniformFloat rejects offset >= kMaxUniformBytes (256)");
+  Check(!reg.SetUniformVec4(mat, 244, 1.0f, 2.0f, 3.0f, 4.0f), "SetUniformVec4 rejects write exceeding 256B");
+  Check(reg.SetUniformVec4(mat, 240, 1.0f, 2.0f, 3.0f, 4.0f), "SetUniformVec4 accepts final aligned row at 240");
+  Check(!reg.SetUniformBytes(mat, 240, block.data(), 32), "SetUniformBytes rejects write exceeding 256B");
   Check(!reg.SetMaterialTexture(mat, 4, "some_tex"), "SetMaterialTexture rejects slot >= kMaxExtraSamplers (4)");
 }
 
@@ -384,6 +388,223 @@ void TestLuaMaterialsAndSpriteMaterialBindings() {
   Check(true, "Registry invariants hold after Lua material & sprite mutations");
 }
 
+void TestAssetCatalogShaderExtensionsAndBareFallback() {
+  std::cout << "[AssetCatalog: .shader.json/.wgsl classification & bare-id fallback]\n";
+  const auto tempDir = std::filesystem::temp_directory_path() / "octarine_shader_catalog_m1_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tempDir, ec);
+  std::filesystem::create_directories(tempDir / "shaders", ec);
+
+  auto touch = [](const std::filesystem::path& p, const char* body) {
+    std::ofstream out(p, std::ios::binary);
+    out << body;
+  };
+  touch(tempDir / "shaders" / "fx.frag.msl", "// msl");
+  touch(tempDir / "shaders" / "fx.frag.wgsl", "// wgsl");
+  touch(tempDir / "shaders" / "fx.shader.json", "{\"schema_version\":1}");
+  touch(tempDir / "shaders" / "notes.json", "{\"ignore\":true}");
+  touch(tempDir / "legacy_root.frag.msl", "// legacy");
+  touch(tempDir / "config.ini", "[Game]\nTitle=ShaderTest\n");
+
+  sol::state lua;
+  AssetCatalog catalog;
+  Check(catalog.ScanFilesystem(tempDir.string(), lua, std::nullopt), "ScanFilesystem succeeds on shader test dir");
+  const auto* jsonEntry = catalog.Find("fx.shader.json");
+  const auto* wgslEntry = catalog.Find("fx.frag.wgsl");
+  Check(jsonEntry != nullptr && jsonEntry->type == AssetType::Shader,
+        "fx.shader.json classified as AssetType::Shader keyed by full filename");
+  Check(wgslEntry != nullptr && wgslEntry->type == AssetType::Shader,
+        "fx.frag.wgsl classified as AssetType::Shader keyed by full filename");
+  Check(catalog.Find("notes.json") == nullptr, "plain .json file is ignored by AssetCatalog");
+
+  GameConfig cfg;
+  cfg.LoadConfigFromFile(tempDir.string());
+  AssetManager assets;
+  assets.LoadGameConfig(cfg);
+  MaterialRegistry reg(nullptr, &assets);
+  Check(reg.LoadShader("fx", "") > 0, "default empty path resolves shaders/fx");
+  Check(reg.LoadShader("legacy_root", "") > 0, "bare shader id falls back to project root with deprecation warning");
+
+  std::filesystem::remove_all(tempDir, ec);
+}
+
+void TestUntexturedPrimitivesWithCustomMaterialOnSoftware() {
+  std::cout << "[Renderer: untextured primitives with custom material (software fallback)]\n";
+  SDL_Surface* surf = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA8888);
+  Check(surf != nullptr, "SDL_CreateSurface succeeds");
+  if (surf == nullptr) return;
+  SDL_Renderer* sdlRen = SDL_CreateSoftwareRenderer(surf);
+  Check(sdlRen != nullptr, "SDL_CreateSoftwareRenderer succeeds");
+  if (sdlRen == nullptr) {
+    SDL_DestroySurface(surf);
+    return;
+  }
+
+  MaterialRegistry matReg(sdlRen, nullptr);
+  const auto sh = matReg.LoadShader("solid_fx", "shaders/solid_fx");
+  const auto mat = matReg.CreateMaterial(sh);
+
+  Renderer renderer;
+  renderer.SetMaterialRegistry(&matReg);
+  RenderQueue rq;
+  const SDL_Color white{255, 255, 255, 255};
+  constexpr auto kBlend = octarine::BlendMode::Blend;
+  auto& sq = rq.EmplaceSquare(1, 0.0f, nullptr, kBlend, 0, mat);
+  sq.destRect = {4.0f, 4.0f, 12.0f, 12.0f};
+  sq.color = white;
+  auto& l1 = rq.EmplaceLine(1, 0.0f, nullptr, kBlend, 0, mat);
+  l1.start = {0.0f, 0.0f};
+  l1.end = {20.0f, 20.0f};
+  l1.thickness = 1.0f;
+  l1.color = white;
+  auto& l2 = rq.EmplaceLine(1, 0.0f, nullptr, kBlend, 0, mat);
+  l2.start = {0.0f, 10.0f};
+  l2.end = {20.0f, 30.0f};
+  l2.thickness = 3.0f;
+  l2.color = white;
+  auto& t1 = rq.EmplaceTriangle(1, 0.0f, nullptr, kBlend, 0, mat);
+  t1.p1 = {2.0f, 2.0f};
+  t1.p2 = {10.0f, 2.0f};
+  t1.p3 = {6.0f, 10.0f};
+  t1.color = white;
+  t1.filled = true;
+  auto& t2 = rq.EmplaceTriangle(1, 0.0f, nullptr, kBlend, 0, mat);
+  t2.p1 = {2.0f, 2.0f};
+  t2.p2 = {10.0f, 2.0f};
+  t2.p3 = {6.0f, 10.0f};
+  t2.thickness = 1.0f;
+  t2.color = white;
+  t2.filled = false;
+  auto& c1 = rq.EmplaceCircle(1, 0.0f, nullptr, kBlend, 0, mat);
+  c1.center = {32.0f, 32.0f};
+  c1.radiusX = 8.0f;
+  c1.radiusY = 8.0f;
+  c1.color = white;
+  c1.filled = true;
+  auto& c2 = rq.EmplaceCircle(1, 0.0f, nullptr, kBlend, 0, mat);
+  c2.center = {32.0f, 32.0f};
+  c2.radiusX = 8.0f;
+  c2.radiusY = 8.0f;
+  c2.thickness = 1.0f;
+  c2.color = white;
+  c2.filled = false;
+  auto& p1 = rq.EmplaceCapsule(1, 0.0f, nullptr, kBlend, 0, mat);
+  p1.start = {40.0f, 40.0f};
+  p1.end = {52.0f, 48.0f};
+  p1.radius = 4.0f;
+  p1.color = white;
+  p1.filled = true;
+  auto& p2 = rq.EmplaceCapsule(1, 0.0f, nullptr, kBlend, 0, mat);
+  p2.start = {40.0f, 40.0f};
+  p2.end = {52.0f, 48.0f};
+  p2.radius = 4.0f;
+  p2.thickness = 1.0f;
+  p2.color = white;
+  p2.filled = false;
+  rq.Sort();
+  renderer.DrawQueue(rq, sdlRen);
+  Check(true, "Renderer::DrawQueue rendered all untextured primitives with custom material cleanly");
+
+  renderer.DestroyScene();
+  matReg.DestroyAll();
+  SDL_DestroyRenderer(sdlRen);
+  SDL_DestroySurface(surf);
+}
+
+void TestReflectionNamedParamsAndReloadPreservation() {
+  std::cout << "[MaterialRegistry: .shader.json reflection, SetParam*, and ReloadShader preservation]\n";
+  const auto tempDir = std::filesystem::temp_directory_path() / "octarine_shader_refl_m3_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tempDir, ec);
+  std::filesystem::create_directories(tempDir / "shaders", ec);
+
+  auto write = [](const std::filesystem::path& p, const char* body) {
+    std::ofstream out(p, std::ios::binary);
+    out << body;
+  };
+  write(tempDir / "config.ini", "[Game]\nTitle=ReflTest\n");
+  write(tempDir / "shaders" / "hit.frag.msl", "// msl v1");
+  write(tempDir / "shaders" / "hit.shader.json", R"JSON({
+    "schema_version": 1,
+    "name": "hit",
+    "stage": "fragment",
+    "source": "shaders/hit.slang",
+    "source_lang": "slang",
+    "resources": { "num_samplers": 2, "num_uniform_buffers": 1 },
+    "samplers": [
+      { "name": "u_sprite_tex", "set": 2, "binding": 0, "role": "primary" },
+      { "name": "u_lut", "set": 2, "binding": 1, "role": "extra", "extra_slot": 0 }
+    ],
+    "uniform_buffers": [{
+      "name": "HitParams", "set": 3, "binding": 0, "size": 32,
+      "fields": [
+        { "name": "flash_color", "type": "vec4", "offset": 0, "size": 16 },
+        { "name": "amount", "type": "float", "offset": 16, "size": 4 }
+      ]
+    }]
+  })JSON");
+
+  GameConfig cfg;
+  cfg.LoadConfigFromFile(tempDir.string());
+  AssetManager assets;
+  assets.LoadGameConfig(cfg);
+  MaterialRegistry reg(nullptr, &assets);
+  const auto sh = reg.LoadShader("hit", "shaders/hit");
+  Check(sh > 0, "LoadShader succeeds with .shader.json");
+  const auto* refl = reg.GetShaderReflection(sh);
+  Check(refl != nullptr && refl->numSamplers == 2 && refl->uniformBlockSize == 32,
+        "ShaderReflection parsed numSamplers=2 and uniformBlockSize=32");
+
+  const auto mat = reg.CreateMaterial(sh);
+  std::uint32_t sz = 0;
+  (void)reg.GetUniformBytes(mat, &sz);
+  CheckEq(sz, 32U, "CreateMaterial pre-sizes uniform buffer from reflection");
+
+  Check(reg.SetParamVec4(mat, "flash_color", 1.0f, 0.25f, 0.5f, 1.0f), "SetParamVec4 succeeds");
+  Check(reg.SetParamFloat(mat, "amount", 0.75f), "SetParamFloat succeeds");
+  Check(!reg.SetParamFloat(mat, "flash_color", 1.0f), "SetParamFloat rejects vec4 type mismatch");
+  Check(!reg.SetParamFloat(mat, "nonexistent", 1.0f), "SetParamFloat rejects unknown param");
+  Check(reg.SetParamTexture(mat, "u_lut", "lut_tex"), "SetParamTexture resolves extra sampler by name");
+  Check(!reg.SetParamTexture(mat, "u_sprite_tex", "lut_tex"), "SetParamTexture rejects primary sampler");
+
+  // Reload with swapped field offsets: amount moved to 0, flash_color moved to 16.
+  write(tempDir / "shaders" / "hit.shader.json", R"JSON({
+    "schema_version": 1,
+    "name": "hit",
+    "stage": "fragment",
+    "source": "shaders/hit.slang",
+    "source_lang": "slang",
+    "resources": { "num_samplers": 2, "num_uniform_buffers": 1 },
+    "uniform_buffers": [{
+      "name": "HitParams", "set": 3, "binding": 0, "size": 32,
+      "fields": [
+        { "name": "amount", "type": "float", "offset": 0, "size": 4 },
+        { "name": "flash_color", "type": "vec4", "offset": 16, "size": 16 }
+      ]
+    }]
+  })JSON");
+  Check(reg.ReloadShader(sh), "ReloadShader succeeds with updated .shader.json");
+  const std::uint8_t* raw = reg.GetUniformBytes(mat, &sz);
+  float vals[8]{};
+  std::memcpy(vals, raw, sizeof(vals));
+  Check(std::abs(vals[0] - 0.75f) < 1e-5f, "ReloadShader preserved 'amount' at new offset 0");
+  Check(std::abs(vals[4] - 1.0f) < 1e-5f && std::abs(vals[5] - 0.25f) < 1e-5f,
+        "ReloadShader preserved 'flash_color' at new offset 16");
+
+  // Malformed .shader.json with wrongly typed fields must return false cleanly (no uncaught type_error).
+  ShaderReflection badRefl{};
+  std::string parseErr{};
+  Check(!ParseShaderReflectionJson(R"({"schema_version":"1","name":123})", badRefl, &parseErr),
+        "ParseShaderReflectionJson rejects string schema_version without throwing");
+  Check(
+      !ParseShaderReflectionJson(
+          R"({"schema_version":1,"name":"x","resources":{"num_samplers":"two"},"samplers":[{"binding":null}],"uniform_buffers":[{"binding":0,"size":"bad","fields":[{"name":"a","type":"float","offset":"0","size":4}]}]})",
+          badRefl, &parseErr),
+      "ParseShaderReflectionJson rejects wrongly typed resource/field values without throwing");
+
+  std::filesystem::remove_all(tempDir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -393,5 +614,8 @@ int main() {
   TestSoftwareFallbackAndBindResetSafety();
   TestRenderKeyMaterialSortingAndBatchingInvariants();
   TestLuaMaterialsAndSpriteMaterialBindings();
+  TestAssetCatalogShaderExtensionsAndBareFallback();
+  TestUntexturedPrimitivesWithCustomMaterialOnSoftware();
+  TestReflectionNamedParamsAndReloadPreservation();
   return octarine::test::ReportSummary("OctarineGpuRenderStateTest");
 }

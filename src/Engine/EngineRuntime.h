@@ -67,5 +67,6 @@ class EngineRuntime {
   SDL_Window* window_ = nullptr;
   SDL_Renderer* sdl_renderer_ = nullptr;
   SDL_GPUDevice* gpu_device_ = nullptr;
+  bool owns_gpu_device_ = false;
   bool is_gpu_renderer_ = false;
 };
