@@ -29,7 +29,7 @@ MaterialRegistry* EnsureMaterialRegistry(LuaBindingContext& ctx) {
   if (auto* existing = reg->TryGet<MaterialRegistry>()) {
     return existing;
   }
-  AssetManager* assets = reg->TryGet<AssetManager>();
+  auto* assets = reg->TryGet<AssetManager>();
   SDL_Renderer* renderer = ctx.GetRenderer();
   if (renderer == nullptr) {
     if (const auto* ectx = reg->TryGet<EngineContext>()) {

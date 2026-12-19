@@ -516,44 +516,46 @@ void AssetCatalog::UpdateDefaultScaleMode(const ScaleMode newDefault) {
   }
 }
 
+namespace {
+std::string LowerAsciiString(std::string s) {
+  std::transform(s.begin(), s.end(), s.begin(),
+                 [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return s;
+}
+
+std::string NormalizeShaderExt(std::string s) {
+  s = LowerAsciiString(std::move(s));
+  if (!s.empty() && s[0] == '.') s.erase(0, 1);
+  return s;
+}
+
+bool ShouldKeepShaderArtifact(const CatalogEntry& entry, const std::vector<std::string>& lowerAllowed) {
+  if (entry.type != AssetType::Shader) return true;
+  const fs::path p(entry.fullPath);
+  if (LowerAsciiString(p.filename().string()).ends_with(".shader.json")) return true;
+  const std::string ext = NormalizeShaderExt(p.extension().string());
+  return std::find(lowerAllowed.begin(), lowerAllowed.end(), ext) != lowerAllowed.end();
+}
+}  // namespace
+
 std::size_t AssetCatalog::FilterShaderTargets(const std::vector<std::string>& allowedFormats) {
   if (allowedFormats.empty()) return 0;
   std::vector<std::string> lowerAllowed;
   lowerAllowed.reserve(allowedFormats.size());
   for (const auto& f : allowedFormats) {
-    std::string low = f;
-    std::transform(low.begin(), low.end(), low.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (!low.empty() && low[0] == '.') low.erase(0, 1);
-    if (!low.empty()) lowerAllowed.push_back(std::move(low));
+    if (std::string ext = NormalizeShaderExt(f); !ext.empty()) {
+      lowerAllowed.push_back(std::move(ext));
+    }
   }
   if (lowerAllowed.empty()) return 0;
 
   std::size_t removed = 0;
   for (auto it = entries_.begin(); it != entries_.end();) {
-    const auto& entry = it->second;
-    if (entry.type != AssetType::Shader) {
+    if (ShouldKeepShaderArtifact(it->second, lowerAllowed)) {
       ++it;
-      continue;
-    }
-    const fs::path p(entry.fullPath);
-    std::string fn = p.filename().string();
-    std::transform(fn.begin(), fn.end(), fn.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (fn.ends_with(".shader.json")) {
-      ++it;
-      continue;
-    }
-    std::string ext = p.extension().string();
-    std::transform(ext.begin(), ext.end(), ext.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (!ext.empty() && ext[0] == '.') ext.erase(0, 1);
-    const bool keep = std::find(lowerAllowed.begin(), lowerAllowed.end(), ext) != lowerAllowed.end();
-    if (!keep) {
+    } else {
       it = entries_.erase(it);
       ++removed;
-    } else {
-      ++it;
     }
   }
   return removed;

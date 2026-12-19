@@ -60,6 +60,68 @@ std::string ReadProcessOutput(SDL_Process* proc) {
   return output;
 }
 
+std::string ProbeRegularFile(const std::filesystem::path& candidate, const bool canonicalize = true) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(candidate, ec)) return {};
+  return canonicalize ? CanonicalOrRaw(candidate) : candidate.string();
+}
+
+std::string FindShadercInEnvOrCache(const char* exeName) {
+  if (const char* toolsDir = std::getenv("OCTARINE_SHADER_TOOLS_DIR"); toolsDir != nullptr && toolsDir[0] != '\0') {
+    if (auto found = ProbeRegularFile(std::filesystem::path(toolsDir) / "bin" / exeName); !found.empty()) return found;
+    if (auto found = ProbeRegularFile(std::filesystem::path(toolsDir) / exeName); !found.empty()) return found;
+  }
+  if (auto found = ProbeRegularFile(std::filesystem::path("build") / "tools" / "octarine-shaderc" / "bin" / exeName);
+      !found.empty()) {
+    return found;
+  }
+#if defined(_WIN32)
+  const char* homeEnv = std::getenv("USERPROFILE");
+#else
+  const char* homeEnv = std::getenv("HOME");
+#endif
+  if (homeEnv != nullptr && homeEnv[0] != '\0') {
+    return ProbeRegularFile(std::filesystem::path(homeEnv) / ".cache" / "octarine" / "shader-tools" / "bin" / exeName);
+  }
+  return {};
+}
+
+void AppendIncludeDirIfExists(std::vector<std::string>& args, std::unordered_set<std::string>& addedDirs,
+                              const std::filesystem::path& candidate) {
+  std::error_code ec;
+  if (candidate.empty() || !std::filesystem::is_directory(candidate, ec)) return;
+  const std::string canon = CanonicalOrRaw(candidate);
+  if (addedDirs.insert(canon).second) {
+    args.emplace_back("-I");
+    args.push_back(canon);
+  }
+}
+
+std::vector<std::string> BuildCompileArgs(const std::string& exe, const std::string& stemName,
+                                          const std::string& outDirHint, const std::string& sourcePath,
+                                          const MaterialRegistry& materials, const AssetManager* assets) {
+  const std::string backend = DetectActiveBackendTarget(materials);
+  const std::string outDir =
+      !outDirHint.empty() ? outDirHint : std::filesystem::path(sourcePath).parent_path().string();
+  std::vector<std::string> args = {exe,    "--name",    stemName, "--out-dir",
+                                   outDir, "--targets", backend,  "--merge-backends"};
+  std::unordered_set<std::string> addedIncDirs;
+  if (assets != nullptr && !assets->GetBasePath().empty()) {
+    args.emplace_back("--source-root");
+    args.push_back(assets->GetBasePath());
+    AppendIncludeDirIfExists(args, addedIncDirs, std::filesystem::path(assets->GetBasePath()) / "shaders" / "lib");
+  }
+  const auto shadercRoot = std::filesystem::path(exe).parent_path().parent_path();
+  AppendIncludeDirIfExists(args, addedIncDirs, shadercRoot / "share" / "octarine" / "shaders" / "lib");
+  AppendIncludeDirIfExists(args, addedIncDirs, shadercRoot / "shaders" / "lib");
+  if (const char* base = SDL_GetBasePath(); base != nullptr) {
+    AppendIncludeDirIfExists(args, addedIncDirs, std::filesystem::path(base) / "shaders" / "lib");
+  }
+  AppendIncludeDirIfExists(args, addedIncDirs, std::filesystem::path("shaders") / "lib");
+  args.push_back(sourcePath);
+  return args;
+}
+
 }  // namespace
 
 void ShaderHotReload::TerminatePendingProcesses() noexcept {
@@ -99,10 +161,9 @@ std::string ShaderHotReload::ResolveShadercExecutable() {
   if (shaderc_probed_) return cached_shaderc_exe_;
   shaderc_probed_ = true;
 
-  std::error_code ec;
   if (const char* envExe = std::getenv("OCTARINE_SHADERC"); envExe != nullptr && envExe[0] != '\0') {
-    if (std::filesystem::is_regular_file(envExe, ec)) {
-      cached_shaderc_exe_ = CanonicalOrRaw(envExe);
+    if (auto found = ProbeRegularFile(envExe); !found.empty()) {
+      cached_shaderc_exe_ = std::move(found);
       return cached_shaderc_exe_;
     }
   }
@@ -112,37 +173,12 @@ std::string ShaderHotReload::ResolveShadercExecutable() {
   const char* kExeName = "octarine-shaderc";
 #endif
   if (const char* base = SDL_GetBasePath(); base != nullptr) {
-    const auto beside = std::filesystem::path(base) / kExeName;
-    if (std::filesystem::is_regular_file(beside, ec)) {
-      cached_shaderc_exe_ = beside.string();
+    if (auto found = ProbeRegularFile(std::filesystem::path(base) / kExeName, false); !found.empty()) {
+      cached_shaderc_exe_ = std::move(found);
       return cached_shaderc_exe_;
     }
   }
-  if (const char* toolsDir = std::getenv("OCTARINE_SHADER_TOOLS_DIR"); toolsDir != nullptr && toolsDir[0] != '\0') {
-    for (const auto& cand :
-         {std::filesystem::path(toolsDir) / "bin" / kExeName, std::filesystem::path(toolsDir) / kExeName}) {
-      if (std::filesystem::is_regular_file(cand, ec)) {
-        cached_shaderc_exe_ = CanonicalOrRaw(cand);
-        return cached_shaderc_exe_;
-      }
-    }
-  }
-  const auto localBuild = std::filesystem::path("build") / "tools" / "octarine-shaderc" / "bin" / kExeName;
-  if (std::filesystem::is_regular_file(localBuild, ec)) {
-    cached_shaderc_exe_ = CanonicalOrRaw(localBuild);
-    return cached_shaderc_exe_;
-  }
-#if defined(_WIN32)
-  const char* homeEnv = std::getenv("USERPROFILE");
-#else
-  const char* homeEnv = std::getenv("HOME");
-#endif
-  if (homeEnv != nullptr && homeEnv[0] != '\0') {
-    const auto cacheExe = std::filesystem::path(homeEnv) / ".cache" / "octarine" / "shader-tools" / "bin" / kExeName;
-    if (std::filesystem::is_regular_file(cacheExe, ec)) {
-      cached_shaderc_exe_ = CanonicalOrRaw(cacheExe);
-    }
-  }
+  cached_shaderc_exe_ = FindShadercInEnvOrCache(kExeName);
   return cached_shaderc_exe_;
 }
 
@@ -205,36 +241,8 @@ void ShaderHotReload::LaunchCompile(const WatchedTarget& target, const MaterialR
     }
   }
 
-  const std::string backend = DetectActiveBackendTarget(materials);
-  const std::string outDir =
-      !target.outDir.empty() ? target.outDir : std::filesystem::path(target.sourcePath).parent_path().string();
-  std::vector<std::string> ownedArgs = {exe,    "--name",    target.stemName, "--out-dir",
-                                        outDir, "--targets", backend,         "--merge-backends"};
-  if (assets != nullptr && !assets->GetBasePath().empty()) {
-    ownedArgs.emplace_back("--source-root");
-    ownedArgs.push_back(assets->GetBasePath());
-  }
-  std::error_code ec;
-  std::unordered_set<std::string> addedIncDirs;
-  auto tryAddIncludeDir = [&](const std::filesystem::path& candidate) {
-    if (candidate.empty() || !std::filesystem::is_directory(candidate, ec)) return;
-    const std::string canon = CanonicalOrRaw(candidate);
-    if (addedIncDirs.insert(canon).second) {
-      ownedArgs.push_back("-I");
-      ownedArgs.push_back(canon);
-    }
-  };
-  if (assets != nullptr && !assets->GetBasePath().empty()) {
-    tryAddIncludeDir(std::filesystem::path(assets->GetBasePath()) / "shaders" / "lib");
-  }
-  const auto shadercRoot = std::filesystem::path(exe).parent_path().parent_path();
-  tryAddIncludeDir(shadercRoot / "share" / "octarine" / "shaders" / "lib");
-  tryAddIncludeDir(shadercRoot / "shaders" / "lib");
-  if (const char* base = SDL_GetBasePath(); base != nullptr) {
-    tryAddIncludeDir(std::filesystem::path(base) / "shaders" / "lib");
-  }
-  tryAddIncludeDir(std::filesystem::path("shaders") / "lib");
-  ownedArgs.push_back(target.sourcePath);
+  const std::vector<std::string> ownedArgs =
+      BuildCompileArgs(exe, target.stemName, target.outDir, target.sourcePath, materials, assets);
 
   std::vector<const char*> cArgs;
   cArgs.reserve(ownedArgs.size() + 1);

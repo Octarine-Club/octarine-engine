@@ -61,24 +61,28 @@ void ParseSamplersArray(const nlohmann::json& arr, ShaderReflection& out) {
   }
 }
 
+void ParseUniformFields(const nlohmann::json& fieldsArr, ShaderReflection& out) {
+  for (const auto& f : fieldsArr) {
+    if (!f.is_object()) continue;
+    ShaderUniformType ut{};
+    if (!ParseUniformTypeToken(f.value("type", ""), ut)) continue;
+    ShaderUniformField field{};
+    field.name = f.value("name", "");
+    field.offset = f.value("offset", 0U);
+    field.size = f.value("size", 0U);
+    field.type = ut;
+    if (!field.name.empty() && field.size > 0U) {
+      out.fields.push_back(std::move(field));
+    }
+  }
+}
+
 void ParseUniformBuffersArray(const nlohmann::json& arr, ShaderReflection& out) {
   for (const auto& ubo : arr) {
     if (!ubo.is_object() || ubo.value("binding", 0U) != 0U) continue;
     out.uniformBlockSize = ubo.value("size", 0U);
-    if (!ubo.contains("fields") || !ubo["fields"].is_array()) continue;
-    for (const auto& f : ubo["fields"]) {
-      if (!f.is_object()) continue;
-      ShaderUniformType ut{};
-      const std::string token = f.value("type", "");
-      if (!ParseUniformTypeToken(token, ut)) continue;
-      ShaderUniformField field{};
-      field.name = f.value("name", "");
-      field.offset = f.value("offset", 0U);
-      field.size = f.value("size", 0U);
-      field.type = ut;
-      if (!field.name.empty() && field.size > 0U) {
-        out.fields.push_back(std::move(field));
-      }
+    if (ubo.contains("fields") && ubo["fields"].is_array()) {
+      ParseUniformFields(ubo["fields"], out);
     }
     break;
   }

@@ -393,7 +393,8 @@ int main() {
       if (idxTex != nullptr) {
         const auto texFmt = static_cast<SDL_PixelFormat>(SDL_GetNumberProperty(
             SDL_GetTextureProperties(idxTex), SDL_PROP_TEXTURE_FORMAT_NUMBER, SDL_PIXELFORMAT_UNKNOWN));
-        Check(!SDL_ISPIXELFORMAT_INDEXED(texFmt), "uploaded TextureStore texture is non-indexed RGBA");
+        const bool isIndexed = SDL_ISPIXELFORMAT_INDEXED(texFmt);
+        Check(!isIndexed, "uploaded TextureStore texture is non-indexed RGBA");
       }
 
       const std::uint64_t genBeforeClear = ts.Generation();

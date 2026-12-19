@@ -72,7 +72,7 @@ std::string FindShaderc() {
 
 class ScopedEnvVar {
  public:
-  ScopedEnvVar(std::string name, std::optional<std::string> newVal) : name_(std::move(name)) {
+  ScopedEnvVar(std::string name, const std::optional<std::string>& newVal) : name_(std::move(name)) {
     if (const char* prev = std::getenv(name_.c_str()); prev != nullptr) {
       prev_ = std::string(prev);
     }

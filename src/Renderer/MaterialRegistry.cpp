@@ -165,12 +165,9 @@ const char* ResolveEntrypoint(const ShaderLoadOptions& opts, const ShaderReflect
 
 bool AnyShaderCandidateExists(const std::string& path, const AssetManager* assets) {
   const auto candidates = BuildCandidateList(path, SDL_GPU_SHADERFORMAT_INVALID);
-  for (const auto& [candPath, _] : candidates) {
-    if (ProbeShaderFileExists(candPath, assets) || ProbeShaderFileExists(candPath, nullptr)) {
-      return true;
-    }
-  }
-  return false;
+  return std::ranges::any_of(candidates, [&](const auto& cand) {
+    return ProbeShaderFileExists(cand.first, assets) || ProbeShaderFileExists(cand.first, nullptr);
+  });
 }
 
 void ProbeFallbackShaderFiles(const std::string& shaderId, std::string& effectivePath, const bool allowBareFallback,
@@ -198,6 +195,23 @@ std::optional<ResolvedShaderBytes> ResolveFirstMatchingShader(const std::string&
     }
   }
   return std::nullopt;
+}
+
+void RemapUniformBufferFields(std::array<std::uint8_t, MaterialRegistry::kMaxUniformBytes>& uniformData,
+                              std::uint32_t& uniformSize, const ShaderReflection& oldRefl,
+                              const ShaderReflection& newRefl) noexcept {
+  alignas(16) std::array<std::uint8_t, MaterialRegistry::kMaxUniformBytes> nextBuf{};
+  for (const auto& newField : newRefl.fields) {
+    const auto* oldField = oldRefl.FindField(newField.name);
+    if (oldField == nullptr || oldField->type != newField.type || oldField->size != newField.size) continue;
+    const bool fitsOld = oldField->offset + oldField->size <= MaterialRegistry::kMaxUniformBytes;
+    const bool fitsNew = newField.offset + newField.size <= MaterialRegistry::kMaxUniformBytes;
+    if (fitsOld && fitsNew) {
+      std::memcpy(nextBuf.data() + newField.offset, uniformData.data() + oldField->offset, newField.size);
+    }
+  }
+  uniformData = nextBuf;
+  uniformSize = std::min(newRefl.uniformBlockSize, static_cast<std::uint32_t>(MaterialRegistry::kMaxUniformBytes));
 }
 
 }  // namespace
@@ -407,17 +421,7 @@ void MaterialRegistry::PreserveUniformsAcrossReload(const ShaderHandle handle,
     MaterialSlot& slot = materials_[idx];
     if (!slot.inUse || slot.shaderHandle != handle) continue;
     if (oldRefl.has_value() && newRefl.has_value()) {
-      alignas(16) std::array<std::uint8_t, kMaxUniformBytes> nextBuf{};
-      for (const auto& newField : newRefl->fields) {
-        const auto* oldField = oldRefl->FindField(newField.name);
-        if (oldField == nullptr || oldField->type != newField.type || oldField->size != newField.size) continue;
-        if (oldField->offset + oldField->size <= kMaxUniformBytes &&
-            newField.offset + newField.size <= kMaxUniformBytes) {
-          std::memcpy(nextBuf.data() + newField.offset, slot.uniformData.data() + oldField->offset, newField.size);
-        }
-      }
-      slot.uniformData = nextBuf;
-      slot.uniformSize = std::min(newRefl->uniformBlockSize, static_cast<std::uint32_t>(kMaxUniformBytes));
+      RemapUniformBufferFields(slot.uniformData, slot.uniformSize, *oldRefl, *newRefl);
     } else if (newRefl.has_value() && newRefl->uniformBlockSize > 0U) {
       slot.uniformSize = std::min(newRefl->uniformBlockSize, static_cast<std::uint32_t>(kMaxUniformBytes));
     }
