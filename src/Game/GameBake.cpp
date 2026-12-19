@@ -21,6 +21,7 @@
 #include "Engine/GameModuleHooks.h"
 #include "Game/Game.h"
 #include "Game/GameConfig.h"
+#include "General/EnvVar.h"
 #include "General/Logger.h"
 #include "Lua/Bindings/InputSystemLuaBinding.h"
 #include "Lua/Bindings/LuaSystemRegistry.h"
@@ -236,9 +237,8 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
     Logger::Error("Bake: catalog scan failed (id collisions). Aborting.");
     return false;
   }
-  if (const char* envTargets = std::getenv("OCTARINE_SHADER_TARGETS"); envTargets != nullptr && envTargets[0] != '\0') {
+  if (const std::string raw = octarine::GetEnvVar("OCTARINE_SHADER_TARGETS"); !raw.empty()) {
     std::vector<std::string> allowed;
-    std::string raw(envTargets);
     std::size_t pos = 0;
     while (pos < raw.size()) {
       const std::size_t next = raw.find_first_of(",;", pos);

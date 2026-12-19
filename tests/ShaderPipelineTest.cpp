@@ -33,6 +33,7 @@
 #include "Game/EngineContext.h"
 #include "Game/Game.h"
 #include "Game/GameConfig.h"
+#include "General/EnvVar.h"
 #include "General/Logger.h"
 #include "Lua/Bindings/RegisterAllBindings.h"
 #include "Lua/Modules/RegisterAllModules.h"
@@ -55,8 +56,8 @@ void WriteFile(const fs::path& p, const std::string& body) {
 
 std::string FindShaderc() {
   std::error_code ec;
-  if (const char* env = std::getenv("OCTARINE_SHADERC"); env && fs::is_regular_file(env, ec)) {
-    return env;
+  if (const auto env = octarine::GetEnvOpt("OCTARINE_SHADERC"); env.has_value() && fs::is_regular_file(*env, ec)) {
+    return *env;
   }
   const std::vector<fs::path> candidates = {
       fs::path("build/tools/octarine-shaderc/bin/octarine-shaderc"),
@@ -73,9 +74,7 @@ std::string FindShaderc() {
 class ScopedEnvVar {
  public:
   ScopedEnvVar(std::string name, const std::optional<std::string>& newVal) : name_(std::move(name)) {
-    if (const char* prev = std::getenv(name_.c_str()); prev != nullptr) {
-      prev_ = std::string(prev);
-    }
+    prev_ = octarine::GetEnvOpt(name_.c_str());
     Set(newVal);
   }
   ~ScopedEnvVar() { Set(prev_); }
@@ -109,14 +108,14 @@ bool ProbeToolInDir(const fs::path& dir, const std::string& name) {
 }
 
 bool HasShaderToolOnPath(const std::string& name) {
-  const char* pathEnv = std::getenv("PATH");
-  if (pathEnv == nullptr || pathEnv[0] == '\0') return false;
+  const auto pathEnv = octarine::GetEnvOpt("PATH");
+  if (!pathEnv.has_value() || pathEnv->empty()) return false;
 #if defined(_WIN32)
   constexpr char kSep = ';';
 #else
   constexpr char kSep = ':';
 #endif
-  const std::string raw(pathEnv);
+  const std::string& raw = *pathEnv;
   std::size_t pos = 0;
   while (pos <= raw.size()) {
     const std::size_t next = raw.find(kSep, pos);
@@ -130,20 +129,20 @@ bool HasShaderToolOnPath(const std::string& name) {
 
 bool HasShaderTool(const std::string& name, const fs::path& shadercDir) {
   if (ProbeToolInDir(shadercDir, name)) return true;
-  if (const char* envDir = std::getenv("OCTARINE_SHADER_TOOLS_DIR"); envDir != nullptr && envDir[0] != '\0') {
-    if (ProbeToolInDir(envDir, name) || ProbeToolInDir(fs::path(envDir) / "bin", name)) return true;
+  if (const auto envDir = octarine::GetEnvOpt("OCTARINE_SHADER_TOOLS_DIR"); envDir.has_value() && !envDir->empty()) {
+    if (ProbeToolInDir(*envDir, name) || ProbeToolInDir(fs::path(*envDir) / "bin", name)) return true;
   }
 #if defined(_WIN32)
-  const char* home = std::getenv("USERPROFILE");
+  const auto home = octarine::GetEnvOpt("USERPROFILE");
 #else
-  const char* home = std::getenv("HOME");
+  const auto home = octarine::GetEnvOpt("HOME");
 #endif
-  if (home != nullptr && home[0] != '\0') {
-    const fs::path cacheDir = fs::path(home) / ".cache" / "octarine" / "shader-tools";
+  if (home.has_value() && !home->empty()) {
+    const fs::path cacheDir = fs::path(*home) / ".cache" / "octarine" / "shader-tools";
     if (ProbeToolInDir(cacheDir / "bin", name) || ProbeToolInDir(cacheDir, name)) return true;
   }
-  if (const char* vulkanSdk = std::getenv("VULKAN_SDK"); vulkanSdk != nullptr && vulkanSdk[0] != '\0') {
-    if (ProbeToolInDir(fs::path(vulkanSdk) / "bin", name)) return true;
+  if (const auto vulkanSdk = octarine::GetEnvOpt("VULKAN_SDK"); vulkanSdk.has_value() && !vulkanSdk->empty()) {
+    if (ProbeToolInDir(fs::path(*vulkanSdk) / "bin", name)) return true;
   }
   return HasShaderToolOnPath(name);
 }
@@ -606,6 +605,72 @@ void TestShaderHotReloadAsyncCompileAndLifecycle() {
 }
 #endif
 
+void TestEnvVarAndHomeCacheFallback() {
+  std::cout << "[ShaderPipeline: octarine::GetEnvVar & ShaderHotReload HOME cache fallback]\n";
+  {
+    ScopedEnvVar unsetVar("OCTARINE_TEST_ENV_VAR_HELPER", std::nullopt);
+    Check(!octarine::GetEnvOpt("OCTARINE_TEST_ENV_VAR_HELPER").has_value(), "GetEnvOpt returns nullopt when unset");
+    CheckEq(octarine::GetEnvVar("OCTARINE_TEST_ENV_VAR_HELPER"), std::string(""), "GetEnvVar returns empty when unset");
+  }
+  {
+    ScopedEnvVar setVar("OCTARINE_TEST_ENV_VAR_HELPER", std::string("spv,msl"));
+    CheckEq(octarine::GetEnvOpt("OCTARINE_TEST_ENV_VAR_HELPER").value_or(""), std::string("spv,msl"),
+            "GetEnvOpt returns value when set");
+    CheckEq(octarine::GetEnvVar("OCTARINE_TEST_ENV_VAR_HELPER"), std::string("spv,msl"),
+            "GetEnvVar returns value when set");
+  }
+
+#if !defined(_WIN32)
+  const fs::path dir = fs::temp_directory_path() / "oct_shader_hotreload_home_cache_test";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  WriteFile(dir / "config.ini", "[Game]\nTitle=HotReloadHome\nStartupScript=main.lua\n");
+  const fs::path srcPath = dir / "shaders" / "fx.slang";
+  WriteFile(srcPath, "// v1\n");
+  WriteFile(dir / "shaders" / "fx.frag.msl", "// msl\n");
+  WriteFile(dir / "shaders" / "fx.frag.spv", "spv");
+  WriteFile(dir / "shaders" / "fx.shader.json", R"({
+    "schema_version": 1, "name": "fx", "stage": "fragment", "source": "shaders/fx.slang",
+    "resources": { "num_samplers": 1, "num_uniform_buffers": 0 }, "uniform_buffers": []
+  })");
+  const fs::path fakeHome = dir / "fake_home";
+  WriteExecutableScript(fakeHome / ".cache" / "octarine" / "shader-tools" / "bin" / "octarine-shaderc",
+                        "#!/bin/sh\necho 'compiled via home cache'\nexit 0\n");
+
+  struct ScopedCwd {
+    fs::path prev;
+    explicit ScopedCwd(const fs::path& next) : prev(fs::current_path()) { fs::current_path(next); }
+    ~ScopedCwd() {
+      std::error_code restoreEc;
+      fs::current_path(prev, restoreEc);
+    }
+    ScopedCwd(const ScopedCwd&) = delete;
+    ScopedCwd& operator=(const ScopedCwd&) = delete;
+  };
+
+  {
+    ScopedCwd cwdGuard(dir);
+    ScopedEnvVar envExe("OCTARINE_SHADERC", std::nullopt);
+    ScopedEnvVar envDir("OCTARINE_SHADER_TOOLS_DIR", std::nullopt);
+    ScopedEnvVar envHome("HOME", fakeHome.string());
+    GameConfig cfg;
+    cfg.LoadConfigFromFile(dir.string());
+    AssetManager assets;
+    assets.LoadGameConfig(cfg);
+    MaterialRegistry matReg(nullptr, &assets);
+    Check(matReg.LoadShader("fx", "shaders/fx") > 0, "loaded fx shader for HOME cache fallback test");
+    ShaderHotReload reloader;
+    reloader.Tick(matReg, &assets, 0.0f, 0.0f);
+    BumpMtime(srcPath, 2);
+    reloader.Tick(matReg, &assets, 0.2f, 0.1f);
+    PollUntilReloads(reloader, matReg, &assets, 1);
+    CheckEq(reloader.ReloadCount(), static_cast<std::uint64_t>(1),
+            "ShaderHotReload resolves octarine-shaderc from HOME cache fallback");
+  }
+  fs::remove_all(dir, ec);
+#endif
+}
+
 void TestBakeShaderTargetFilter() {
   std::cout << "[ShaderPipeline: Game::Bake OCTARINE_SHADER_TARGETS filtering]\n";
   const fs::path dir = fs::temp_directory_path() / "oct_shader_bake_filter_test";
@@ -639,6 +704,7 @@ int main() {
 #if !defined(_WIN32)
   TestShaderHotReloadAsyncCompileAndLifecycle();
 #endif
+  TestEnvVarAndHomeCacheFallback();
   TestBakeShaderTargetFilter();
   return octarine::test::ReportSummary("OctarineShaderPipelineTest");
 }

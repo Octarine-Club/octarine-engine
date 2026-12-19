@@ -2,11 +2,11 @@
 
 #ifndef OCTARINE_SHIPPED
 
-#include <cstdlib>
 #include <filesystem>
 #include <utility>
 
 #include "AssetManager/AssetManager.h"
+#include "General/EnvVar.h"
 #include "General/Logger.h"
 #include "Renderer/MaterialRegistry.h"
 
@@ -67,7 +67,7 @@ std::string ProbeRegularFile(const std::filesystem::path& candidate, const bool 
 }
 
 std::string FindShadercInEnvOrCache(const char* exeName) {
-  if (const char* toolsDir = std::getenv("OCTARINE_SHADER_TOOLS_DIR"); toolsDir != nullptr && toolsDir[0] != '\0') {
+  if (const std::string toolsDir = octarine::GetEnvVar("OCTARINE_SHADER_TOOLS_DIR"); !toolsDir.empty()) {
     if (auto found = ProbeRegularFile(std::filesystem::path(toolsDir) / "bin" / exeName); !found.empty()) return found;
     if (auto found = ProbeRegularFile(std::filesystem::path(toolsDir) / exeName); !found.empty()) return found;
   }
@@ -76,11 +76,11 @@ std::string FindShadercInEnvOrCache(const char* exeName) {
     return found;
   }
 #if defined(_WIN32)
-  const char* homeEnv = std::getenv("USERPROFILE");
+  const std::string homeEnv = octarine::GetEnvVar("USERPROFILE");
 #else
-  const char* homeEnv = std::getenv("HOME");
+  const std::string homeEnv = octarine::GetEnvVar("HOME");
 #endif
-  if (homeEnv != nullptr && homeEnv[0] != '\0') {
+  if (!homeEnv.empty()) {
     return ProbeRegularFile(std::filesystem::path(homeEnv) / ".cache" / "octarine" / "shader-tools" / "bin" / exeName);
   }
   return {};
@@ -161,7 +161,7 @@ std::string ShaderHotReload::ResolveShadercExecutable() {
   if (shaderc_probed_) return cached_shaderc_exe_;
   shaderc_probed_ = true;
 
-  if (const char* envExe = std::getenv("OCTARINE_SHADERC"); envExe != nullptr && envExe[0] != '\0') {
+  if (const std::string envExe = octarine::GetEnvVar("OCTARINE_SHADERC"); !envExe.empty()) {
     if (auto found = ProbeRegularFile(envExe); !found.empty()) {
       cached_shaderc_exe_ = std::move(found);
       return cached_shaderc_exe_;

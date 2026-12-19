@@ -176,7 +176,6 @@ jobs:
         uses: humbletim/setup-vulkan-sdk@v1
         with:
           vulkan-version: '1.4.304.0'
-          vulkan-use-cache: true
 
       - name: Verify build tools (Linux)
         if: matrix.platform == 'linux'
@@ -246,7 +245,15 @@ jobs:
           cmake --build _deps/SDL/build --parallel
           cmake --install _deps/SDL/build
 
-          git clone --depth 1 --recursive https://github.com/libsdl-org/SDL_shadercross.git _deps/SDL_shadercross
+          for attempt in 1 2 3; do
+            rm -rf _deps/SDL_shadercross
+            if git clone --depth 1 --recursive --shallow-submodules https://github.com/libsdl-org/SDL_shadercross.git _deps/SDL_shadercross; then
+              break
+            fi
+            echo "SDL_shadercross clone attempt ${attempt} failed; retrying..."
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 10
+          done
           cmake -S _deps/SDL_shadercross -B _deps/SDL_shadercross/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$PWD/_shadercross_install" \
