@@ -4,6 +4,12 @@ on:
   push:
     tags: [ 'v*' ]
   workflow_dispatch:
+    inputs:
+      shader_tools_only:
+        description: Build and verify only the shader-tools bundles (skip SDK legs and GitHub Release publish)
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   check-branch:
@@ -32,10 +38,10 @@ jobs:
   # Build standalone SDK binaries (no game project bundled) for player-release (dev runtime)
   # and ship-release (shippable desktop artifact). Only runs on v* tag pushes.
   sdk:
-    name: SDK ${{ matrix.flavor }} — ${{ matrix.platform }}
+    name: SDK ${{ matrix.flavor }} - ${{ matrix.platform }}
     needs: check-branch
     runs-on: ${{ matrix.os }}
-    if: needs.check-branch.outputs.is_main == 'true' || github.event_name == 'workflow_dispatch'
+    if: (needs.check-branch.outputs.is_main == 'true' || github.event_name == 'workflow_dispatch') && inputs.shader_tools_only != true
     strategy:
       fail-fast: false
       matrix:
@@ -132,12 +138,191 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Create the GitHub Release and attach SDK binaries. Runs only on v* tag pushes after all sdk
-  # legs complete.
+  # Build and smoke-test the standalone offline shader toolchain bundle (zero runtime compiler deps
+  # in shipping engine binaries). Runs in parallel with `sdk` on v* tag pushes.
+  shader-tools:
+    name: Shader Tools - ${{ matrix.platform }}
+    needs: check-branch
+    runs-on: ${{ matrix.os }}
+    if: needs.check-branch.outputs.is_main == 'true' || github.event_name == 'workflow_dispatch'
+    env:
+      SLANG_VERSION: '2025.24.2'
+      SDL_SHADERCROSS_CACHE_VER: 'v1'
+      SDL3_VERSION: 'release-3.4.20'
+      NLOHMANN_JSON_VERSION: '3.11.3'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+            slang_arch: linux-x86_64
+            ext: tar.gz
+          - os: windows-latest
+            platform: windows
+            slang_arch: windows-x86_64
+            ext: zip
+          - os: macos-latest
+            platform: macos
+            slang_arch: macos-aarch64
+            ext: tar.gz
+
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+
+      - name: Setup Vulkan SDK (Windows - glslc, spirv-val)
+        if: matrix.platform == 'windows'
+        uses: humbletim/setup-vulkan-sdk@v1
+        with:
+          vulkan-version: '1.4.304.0'
+          vulkan-use-cache: true
+
+      - name: Verify build tools (Linux)
+        if: matrix.platform == 'linux'
+        run: |
+          if ! command -v ninja >/dev/null 2>&1 || ! command -v cmake >/dev/null 2>&1 || ! command -v xz >/dev/null 2>&1; then
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft*.list || true
+            sudo apt-get update && sudo apt-get install -y ninja-build cmake xz-utils
+          fi
+
+      - name: Cache Linux glslc + spirv-val
+        if: matrix.platform == 'linux'
+        id: cache-linux-vk
+        uses: actions/cache@v4
+        with:
+          path: _vk_bin
+          key: linux-vk-tools-1.4.304.0
+
+      - name: Fetch Linux glslc + spirv-val (on cache miss)
+        if: matrix.platform == 'linux' && steps.cache-linux-vk.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -e
+          mkdir -p _vk_bin _vk_tmp
+          curl -fL "https://sdk.lunarg.com/sdk/download/1.4.304.0/linux/vulkansdk-linux-x86_64-1.4.304.0.tar.xz" \
+            | tar -xJ -C _vk_tmp --wildcards '*/x86_64/bin/glslc' '*/x86_64/bin/spirv-val'
+          cp _vk_tmp/*/x86_64/bin/glslc _vk_tmp/*/x86_64/bin/spirv-val _vk_bin/
+          rm -rf _vk_tmp
+
+      - name: Install build tools and glslc/spirv-val (macOS)
+        if: matrix.platform == 'macos'
+        run: brew install ninja shaderc spirv-tools
+
+      - name: Setup MSVC dev environment (Windows)
+        if: matrix.platform == 'windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Restore prebuilt SDL_shadercross CLI cache
+        id: cache-shadercross
+        uses: actions/cache/restore@v4
+        with:
+          path: _shadercross_install
+          key: sdl-shadercross-${{ matrix.platform }}-${{ env.SDL3_VERSION }}-${{ env.SDL_SHADERCROSS_CACHE_VER }}
+
+      - name: Build SDL_shadercross CLI (on cache miss)
+        if: steps.cache-shadercross.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -e
+          mkdir -p _deps _shadercross_install
+          # Build minimal SDL3 needed by SDL_shadercross CLI (build dir inside source avoids MSVC source_group error)
+          rpath_flag=""
+          if [ "${{ matrix.platform }}" = "macos" ]; then
+            rpath_flag="-DCMAKE_INSTALL_RPATH=@executable_path/../lib"
+          elif [ "${{ matrix.platform }}" = "linux" ]; then
+            rpath_flag='-DCMAKE_INSTALL_RPATH=$ORIGIN/../lib'
+          fi
+          git clone --depth 1 --branch "${SDL3_VERSION}" https://github.com/libsdl-org/SDL.git _deps/SDL
+          cmake -S _deps/SDL -B _deps/SDL/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSDL_SHARED=ON -DSDL_STATIC=OFF \
+            -DSDL_UNIX_CONSOLE_BUILD=ON \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_AUDIO=OFF -DSDL_VIDEO=OFF -DSDL_RENDER=OFF -DSDL_GPU=OFF -DSDL_HAPTIC=OFF -DSDL_JOYSTICK=OFF -DSDL_CAMERA=OFF \
+            ${rpath_flag} \
+            -DCMAKE_INSTALL_PREFIX="$PWD/_shadercross_install"
+          cmake --build _deps/SDL/build --parallel
+          cmake --install _deps/SDL/build
+
+          git clone --depth 1 --recursive https://github.com/libsdl-org/SDL_shadercross.git _deps/SDL_shadercross
+          cmake -S _deps/SDL_shadercross -B _deps/SDL_shadercross/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/_shadercross_install" \
+            -DSDLSHADERCROSS_CLI=ON \
+            -DSDLSHADERCROSS_VENDORED=ON \
+            -DSDLSHADERCROSS_SHARED=ON \
+            -DSDLSHADERCROSS_STATIC=OFF \
+            ${rpath_flag} \
+            -DCMAKE_INSTALL_PREFIX="$PWD/_shadercross_install"
+          cmake --build _deps/SDL_shadercross/build --parallel
+          cmake --install _deps/SDL_shadercross/build
+
+      - name: Save prebuilt SDL_shadercross CLI cache
+        if: steps.cache-shadercross.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: _shadercross_install
+          key: sdl-shadercross-${{ matrix.platform }}-${{ env.SDL3_VERSION }}-${{ env.SDL_SHADERCROSS_CACHE_VER }}
+
+      - name: Fetch pinned Slang release
+        shell: bash
+        run: |
+          set -e
+          mkdir -p _slang
+          if [ "${{ matrix.platform }}" = "windows" ]; then
+            curl -fL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-${{ matrix.slang_arch }}.zip" -o _slang.zip
+            python -m zipfile -e _slang.zip _slang
+          else
+            curl -fL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-${{ matrix.slang_arch }}.tar.gz" | tar -xz -C _slang
+          fi
+
+      - name: Build octarine-shaderc
+        shell: bash
+        run: |
+          set -e
+          mkdir -p _json_inc/nlohmann
+          curl -fL "https://github.com/nlohmann/json/releases/download/v${NLOHMANN_JSON_VERSION}/json.hpp" -o _json_inc/nlohmann/json.hpp
+          cmake -S tools/octarine-shaderc -B _shaderc_build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOCTARINE_NLOHMANN_JSON_INCLUDE_DIR="$PWD/_json_inc"
+          cmake --build _shaderc_build --parallel
+
+      - name: Stage, smoke-test, and archive shader tools bundle
+        shell: bash
+        run: |
+          set -e
+          exe="_shaderc_build/bin/octarine-shaderc"
+          [ "${{ matrix.platform }}" = "windows" ] && exe="_shaderc_build/bin/octarine-shaderc.exe"
+          version="${GITHUB_REF#refs/tags/v}"
+          [ "$version" = "$GITHUB_REF" ] && version="dev"
+          extra_vk=()
+          [ -d "$PWD/_vk_bin" ] && extra_vk=(--tool-dir "$PWD/_vk_bin")
+          python3 scripts/package-shader-tools.py \
+            --shaderc "$exe" \
+            --tool-dir "$PWD/_slang/bin" \
+            --tool-dir "$PWD/_shadercross_install/bin" \
+            "${extra_vk[@]}" \
+            --platform "${{ matrix.platform }}" \
+            --version "$version" \
+            --out "OctarineEngine-shader-tools.${{ matrix.ext }}" \
+            --verify
+
+      - name: Upload shader tools artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OctarineEngine-shader-tools-${{ matrix.platform }}
+          path: OctarineEngine-shader-tools.*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Create the GitHub Release and attach SDK + shader-tools binaries. Runs only on v* tag pushes
+  # after all sdk and shader-tools legs complete.
   publish:
     name: Publish GitHub Release
-    needs: [sdk]
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [sdk, shader-tools]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -150,6 +335,13 @@ jobs:
           merge-multiple: false
           path: release-assets/sdk/
 
+      - name: Download shader tools bundles
+        uses: actions/download-artifact@v4
+        with:
+          pattern: OctarineEngine-shader-tools-*
+          merge-multiple: false
+          path: release-assets/shader-tools/
+
       - name: Rename to canonical filenames
         shell: bash
         run: |
@@ -158,12 +350,21 @@ jobs:
 
           # SDK artifacts are named OctarineEngine-sdk-{platform}-{flavor}; files inside are
           # OctarineEngine-sdk.tar.gz or OctarineEngine-sdk.zip.
-          # Rename → OctarineEngine-{version}-{platform}-{flavor}.{ext}
+          # Rename -> OctarineEngine-{version}-{platform}-{flavor}.{ext}
           for dir in release-assets/sdk/OctarineEngine-sdk-*/; do
             suffix=$(basename "$dir" | sed 's/^OctarineEngine-sdk-//')   # e.g. linux-player
             src=$(ls "$dir" | head -n 1)
             case "$src" in *.tar.gz) ext=tar.gz ;; *.zip) ext=zip ;; esac
             cp "$dir/$src" "OctarineEngine-${version}-${suffix}.${ext}"
+          done
+
+          # Shader tools artifacts -> OctarineEngine-{version}-shader-tools-{platform}.{ext}
+          for dir in release-assets/shader-tools/OctarineEngine-shader-tools-*/; do
+            [ -d "$dir" ] || continue
+            plat=$(basename "$dir" | sed 's/^OctarineEngine-shader-tools-//')
+            src=$(ls "$dir" | head -n 1)
+            case "$src" in *.tar.gz) ext=tar.gz ;; *.zip) ext=zip ;; esac
+            cp "$dir/$src" "OctarineEngine-${version}-shader-tools-${plat}.${ext}"
           done
 
           echo "--- staged release assets ---"

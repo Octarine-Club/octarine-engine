@@ -193,6 +193,20 @@ jobs:
       - name: Build
         run: cmake --build build/${{ matrix.preset }} --config ${{ contains(matrix.preset, 'debug') && 'Debug' || 'Release' }} --parallel
 
+      - name: Setup prebuilt shader tools (Linux player-debug, soft fallback)
+        if: matrix.platform == 'linux' && matrix.preset == 'player-debug'
+        uses: ./.github/actions/setup-shader-tools
+        with:
+          required: 'false'
+
+      - name: Build octarine-shaderc fallback (Linux player-debug)
+        if: matrix.platform == 'linux' && matrix.preset == 'player-debug' && env.OCTARINE_SHADERC == ''
+        shell: bash
+        run: |
+          cmake -S tools/octarine-shaderc -B build/tools/octarine-shaderc -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/tools/octarine-shaderc --parallel
+          echo "OCTARINE_SHADERC=$PWD/build/tools/octarine-shaderc/bin/octarine-shaderc" >> "$GITHUB_ENV"
+
       # All three OSes, not just linux: MSVC-specific breakage (AVX2 chunk alignment) and
       # macOS-specific behavior otherwise ship untested. Runs on player-debug (tests enabled).
       - name: Run engine tests (ctest)
