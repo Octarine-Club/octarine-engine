@@ -23,6 +23,7 @@ Octarine Engine is a lightweight, high-performance 2D game engine built with C++
 - [Scenes](docs/scenes.md) and [Input & Controllers](docs/input-and-controllers.md) — scene switching, action bindings, and gamepad support
 - [UI Framework](docs/ui-framework.md) and [UI Layout](docs/ui-layout.md) — declarative `.oxml`/`.oss`, observables, and procedural flex/anchors
 - [Tilemaps](docs/tilemaps.md) — chunked LDtk maps, DDA raycasting, IntGrid masks, and procedural stitching
+- [Shaders & Materials](docs/shaders-and-materials.md) - SDL 3.4 GPU fragment shaders, Slang/GLSL/HLSL offline pipeline, reflection-driven `materials.*`, and live hot reload
 - [Dev Tools](docs/dev-tools.md) — `--dev`, `dev.*` ImGui panels, LuaLS stubs, `--headless`, and `--dev-listen`
 - [Asset Pipeline](docs/asset-pipeline.md), [Profiling](docs/profiling.md), [Security](docs/security.md), and [Device Builds](docs/device-builds.md)
 

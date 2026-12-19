@@ -44,7 +44,7 @@ default still produce a catalog entry as long as the extension matches.
 | UI View | `.oxml` | Project-relative path / stem (validated on `-m bake`; hot-reloaded in dev). |
 | UI Style | `.oss` | Project-relative path / stem (validated on `-m bake`; hot-reloaded in dev). |
 | Tilemap | `.ldtk`, `.ldtkl` | Project-relative path / stem (loaded via `tilemap.load`). |
-| Shader | `.spv`, `.msl`, `.dxil`, `.metallib` | Full filename (e.g. `palette_flash.frag.msl`; loaded via `materials.load_shader`, see [`docs/shaders-and-materials.md`](shaders-and-materials.md)). |
+| Shader | `.spv`, `.msl`, `.dxil`, `.metallib`, `.wgsl`, `.shader.json` | Full filename (e.g. `palette_flash.frag.msl`, `palette_flash.shader.json`; loaded via `materials.load_shader`, see [`docs/shaders-and-materials.md`](shaders-and-materials.md)). |
 
 > [!NOTE]
 > `sdl3-image` is built with PNG + core BMP support only (`"features": ["png"]` in `vcpkg.json`); JPEG decoding (`libjpeg-turbo`) is disabled. Even though `AssetCatalog` still classifies `.jpg`/`.jpeg` filenames during directory scans, runtime `IMG_LoadTexture_IO` will reject JPEG files.
@@ -130,7 +130,10 @@ Headless run that:
 
 1. **Scans the filesystem.** Builds the catalog from the live tree
    (sidecars + extension classification). No manifest probe, even if one
-   exists - the bake is the source of truth.
+   exists - the bake is the source of truth. If `OCTARINE_SHADER_TARGETS` is
+   set (comma- or semicolon-separated, e.g. `msl` or `dxil,spv`), shader
+   binaries outside that target list are pruned while `.shader.json` manifests
+   are retained.
 2. **Runs the project headless.** Executes the startup script
    (`config.ini` `StartupScript=`). Scene loaders call
    `acquire_scene_assets`, which validates references but skips the GPU /
@@ -368,6 +371,8 @@ you flipped one of those, delete the manifest and re-run.
 | `load_asset` / `acquire_scene_assets` Lua bindings | `src/Lua/Modules/SceneModuleLuaBinding.cpp` |
 | Runtime acquire / refcount / release | `src/AssetManager/AssetManager.{h,cpp}` |
 | Asset hot reload watcher | `src/AssetManager/AssetHotReload.{h,cpp}` |
+| Shader hot reload watcher (dev-only) | `src/Engine/ShaderHotReload.{h,cpp}` |
+| Shader reflection manifest parser (`.shader.json`) | `src/Renderer/ShaderReflection.{h,cpp}` |
 | AssetPak archive & ChaCha20 encryption (shipped) | `src/AssetManager/AssetPak.{h,cpp}`, `src/Crypto/{ChaCha20,KeyDerivation,LuaProtect}.h` |
 
 For end-to-end details on how assets are bundled, encrypted, and protected in production packages, see [`docs/security.md`](security.md).

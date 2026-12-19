@@ -290,6 +290,7 @@ Attach `camera_follow = {}` to the target entity, query or update zoom via `get_
 
 - **Declarative & Procedural UI (`ui.*`):** Author XML-like `.oxml` templates and CSS-like `.oss` stylesheets with reactive `ui.observable()` bindings and `ui.register_widget()`, or compose layouts in Lua with `ui.anchor`, `ui.flex`, `ui.scroll`, and `ui.focus`. See [`docs/ui-framework.md`](ui-framework.md) and [`docs/ui-layout.md`](ui-layout.md).
 - **Infinite Chunked Tilemaps (`tilemap.*`):** Stream `.ldtk` chunks or Lua-generated chunks around the camera, query IntGrid masks, cast 2D DDA rays, resolve circle/AABB collisions, and spawn persistent props. See [`docs/tilemaps.md`](tilemaps.md).
+- **Shaders & Materials (`materials.*`):** Author Slang, GLSL, or HLSL fragment shaders with `octarine-shaderc`, bind reflected parameters and extra textures by name, set per-layer or fullscreen post-process materials, and hot-reload shaders live in dev builds. See [`docs/shaders-and-materials.md`](shaders-and-materials.md).
 - **Saves & User Preferences (`storage.*`, `settings.*`):** Store save files under the OS save directory with `storage.write_table` / `read_table`, and manage persistent user preferences in `user_settings.ini` with `settings.define` / `get` / `set` / `save`. See [`docs/lua-scripting.md`](lua-scripting.md#5-sandboxed-save-storage-storage-and-user-settings-settings).
 - **Developer Tools & LuaLS Stubs (`--dev`, `dev.*`):** Launch with `--dev` to enable Dear ImGui overlays, `dev.*` custom debug panels, live hot reload, and automatic IDE autocomplete generation at `<assets>/types/octarine_api.lua`. See [`docs/dev-tools.md`](dev-tools.md).
 
@@ -316,6 +317,8 @@ jobs:
 ```
 
 Set `engine_version = 0.2.4` in `project.ini` so CMake packaging and CI match the pinned SDK release. `setup-engine` exports `engine-path` and `engine-bin` outputs for cross-platform `ubuntu-latest`, `windows-latest`, and `macos-latest` matrices.
+
+For projects compiling custom shaders in CI, add `.github/actions/setup-shader-tools` to download and cache the prebuilt shader toolchain (`octarine-shaderc`, `slangc`, `shadercross`, `glslc`, `spirv-val`), and set `OCTARINE_SHADER_TARGETS` (for example `OCTARINE_SHADER_TARGETS=msl` or `spv`) during `--startup-mode bake` to prune unused backend binaries. See [`docs/shaders-and-materials.md`](shaders-and-materials.md).
 
 ---
 

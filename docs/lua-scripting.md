@@ -223,7 +223,7 @@ Action bindings persist across `load_scene()` / `reload_scene()`; `input.on_*` c
 - **`dev` / `ImGui`:** Non-shipped builds expose `ImGui.*`, `script.on_debug_gui(self, entity)`, and engine-wide `dev.*` helpers (`dev.register_panel`, `dev.register_action`, `dev.register_toggle`, `dev.watch`, `dev.select_entity`). See [`docs/dev-tools.md`](dev-tools.md).
 - **`ui`:** Declarative `.oxml`/`.oss` UI framework (`ui.mount`, `ui.observable`, `ui.register_widget`, `ui.debug_draw`) and procedural layout helpers (`ui.canvas`, `ui.anchor`, `ui.flex`, `ui.box`, `ui.clip`, `ui.nine_slice`, `ui.scroll`, `ui.focus`, `ui.get_focused`). See [`docs/ui-framework.md`](ui-framework.md) and [`docs/ui-layout.md`](ui-layout.md).
 - **`tilemap`:** Infinite chunked LDtk tilemaps, IntGrid masks, 2D DDA raycasting, circle/AABB resolution, and procedural stitching. See [`docs/tilemaps.md`](tilemaps.md).
-- **`materials`:** Custom SDL 3.4 GPU fragment shaders, pooled material slots (`1..255`), extra sampler bindings, zero-allocation `std140` uniform updates, per-layer default materials, and fullscreen post-process passes. See [`docs/shaders-and-materials.md`](shaders-and-materials.md).
+- **`materials`:** Custom SDL 3.4 GPU fragment shaders, pooled material slots (`1..255`), `.shader.json` reflection-driven named parameters (`materials.set_param`, `materials.set_param_texture`), dev-only `materials.reload_shader`, extra sampler bindings, zero-allocation 256-byte `std140` uniform updates, per-layer default materials, and fullscreen post-process passes. See [`docs/shaders-and-materials.md`](shaders-and-materials.md).
 
 ---
 
