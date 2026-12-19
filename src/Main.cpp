@@ -120,6 +120,8 @@ bool TryConsumeDevListenFlag(const std::string& currentArg, const int argc, char
   outError = false;
   if (currentArg != "--dev-listen") return false;
 #ifdef OCTARINE_SHIPPED
+  (void)argv;
+  (void)out;
   Logger::Warn("--dev-listen is stripped from shipped builds; ignoring.");
   if (idx + 1 < argc) ++idx;  // consume the port argument so it does not parse as gamePath
   return true;

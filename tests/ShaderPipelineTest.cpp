@@ -15,9 +15,15 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sol/sol.hpp>
 #include <string>
+#include <thread>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 
 #include "AssetManager/AssetCatalog.h"
 #include "AssetManager/AssetManager.h"
@@ -62,6 +68,84 @@ std::string FindShaderc() {
     if (fs::is_regular_file(c, ec)) return fs::weakly_canonical(c, ec).string();
   }
   return {};
+}
+
+class ScopedEnvVar {
+ public:
+  ScopedEnvVar(std::string name, std::optional<std::string> newVal) : name_(std::move(name)) {
+    if (const char* prev = std::getenv(name_.c_str()); prev != nullptr) {
+      prev_ = std::string(prev);
+    }
+    Set(newVal);
+  }
+  ~ScopedEnvVar() { Set(prev_); }
+  ScopedEnvVar(const ScopedEnvVar&) = delete;
+  ScopedEnvVar& operator=(const ScopedEnvVar&) = delete;
+
+ private:
+  void Set(const std::optional<std::string>& val) const {
+#if defined(_WIN32)
+    _putenv_s(name_.c_str(), val.has_value() ? val->c_str() : "");
+#else
+    if (val.has_value()) {
+      setenv(name_.c_str(), val->c_str(), 1);
+    } else {
+      unsetenv(name_.c_str());
+    }
+#endif
+  }
+
+  std::string name_;
+  std::optional<std::string> prev_;
+};
+
+bool ProbeToolInDir(const fs::path& dir, const std::string& name) {
+  if (dir.empty()) return false;
+  std::error_code ec;
+#if defined(_WIN32)
+  if (fs::is_regular_file(dir / (name + ".exe"), ec)) return true;
+#endif
+  return fs::is_regular_file(dir / name, ec);
+}
+
+bool HasShaderToolOnPath(const std::string& name) {
+  const char* pathEnv = std::getenv("PATH");
+  if (pathEnv == nullptr || pathEnv[0] == '\0') return false;
+#if defined(_WIN32)
+  constexpr char kSep = ';';
+#else
+  constexpr char kSep = ':';
+#endif
+  const std::string raw(pathEnv);
+  std::size_t pos = 0;
+  while (pos <= raw.size()) {
+    const std::size_t next = raw.find(kSep, pos);
+    const std::string dir = raw.substr(pos, (next == std::string::npos) ? std::string::npos : (next - pos));
+    if (ProbeToolInDir(dir, name)) return true;
+    if (next == std::string::npos) break;
+    pos = next + 1;
+  }
+  return false;
+}
+
+bool HasShaderTool(const std::string& name, const fs::path& shadercDir) {
+  if (ProbeToolInDir(shadercDir, name)) return true;
+  if (const char* envDir = std::getenv("OCTARINE_SHADER_TOOLS_DIR"); envDir != nullptr && envDir[0] != '\0') {
+    if (ProbeToolInDir(envDir, name) || ProbeToolInDir(fs::path(envDir) / "bin", name)) return true;
+  }
+#if defined(_WIN32)
+  const char* home = std::getenv("USERPROFILE");
+#else
+  const char* home = std::getenv("HOME");
+#endif
+  if (home != nullptr && home[0] != '\0') {
+    const fs::path cacheDir = fs::path(home) / ".cache" / "octarine" / "shader-tools";
+    if (ProbeToolInDir(cacheDir / "bin", name) || ProbeToolInDir(cacheDir, name)) return true;
+  }
+  if (const char* vulkanSdk = std::getenv("VULKAN_SDK"); vulkanSdk != nullptr && vulkanSdk[0] != '\0') {
+    if (ProbeToolInDir(fs::path(vulkanSdk) / "bin", name)) return true;
+  }
+  return HasShaderToolOnPath(name);
 }
 
 int RunCli(const std::vector<std::string>& args) {
@@ -173,8 +257,9 @@ fs::path FindEngineShadersLib() {
 void TestShadercHlslDepfileAndPortableMeta() {
   const std::string shaderc = FindShaderc();
   const fs::path engineLib = FindEngineShadersLib();
-  if (shaderc.empty() || engineLib.empty()) {
-    std::cout << "[ShaderPipeline: SKIPPED HLSL/portable-meta CLI tests (shaderc or shaders/lib not found)]\n";
+  if (shaderc.empty() || engineLib.empty() || !HasShaderTool("shadercross", fs::path(shaderc).parent_path())) {
+    std::cout
+        << "[ShaderPipeline: SKIPPED HLSL/portable-meta CLI tests (shaderc, shaders/lib, or shadercross not found)]\n";
     return;
   }
   std::cout << "[ShaderPipeline: HLSL multi-include, depfile, --source-root, --merge-backends]\n";
@@ -399,6 +484,150 @@ void TestLuaNamedParamsAndHotReload() {
   fs::remove_all(dir, ec);
 }
 
+#if !defined(_WIN32)
+void WriteExecutableScript(const fs::path& p, const std::string& body) {
+  WriteFile(p, body);
+  ::chmod(p.c_str(), 0755);
+}
+
+void BumpMtime(const fs::path& p, const int seconds) {
+  std::error_code ec;
+  fs::last_write_time(p, fs::last_write_time(p, ec) + std::chrono::seconds(seconds), ec);
+}
+
+void PollUntilReloads(ShaderHotReload& reloader, MaterialRegistry& matReg, AssetManager* assets,
+                      const std::uint64_t wantCount, const int maxPolls = 100) {
+  for (int i = 0; i < maxPolls && reloader.ReloadCount() < wantCount; ++i) {
+    reloader.Tick(matReg, assets, 0.01f, 0.5f);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+}
+
+void TestShaderHotReloadAsyncCompileAndLifecycle() {
+  std::cout << "[ShaderPipeline: ShaderHotReload async compile, requeue, error, move]\n";
+  const fs::path dir = fs::temp_directory_path() / "oct_shader_hotreload_async_test";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+
+  WriteFile(dir / "config.ini", "[Game]\nTitle=HotReloadAsync\nStartupScript=main.lua\n");
+  WriteFile(dir / "shaders" / "lib" / "helper.slang", "// helper\n");
+  const fs::path srcPath = dir / "shaders" / "fx.slang";
+  const fs::path metaPath = dir / "shaders" / "fx.shader.json";
+  WriteFile(srcPath, "// v1\n");
+  WriteFile(dir / "shaders" / "fx.frag.msl", "// msl\n");
+  WriteFile(dir / "shaders" / "fx.frag.spv", "spv");
+  WriteFile(metaPath, R"({
+    "schema_version": 1, "name": "fx", "stage": "fragment", "source": "shaders/fx.slang",
+    "resources": { "num_samplers": 1, "num_uniform_buffers": 1 },
+    "uniform_buffers": [{ "name": "P", "set": 3, "binding": 0, "size": 16, "fields": [
+      { "name": "alpha", "type": "float", "offset": 0, "size": 4 }
+    ]}]
+  })");
+
+  GameConfig cfg;
+  cfg.LoadConfigFromFile(dir.string());
+  AssetManager assets;
+  assets.LoadGameConfig(cfg);
+  MaterialRegistry matReg(nullptr, &assets);
+  Check(matReg.LoadShader("fx", "shaders/fx") > 0, "loaded fx shader with source path");
+
+  // 1. Missing shaderc warning path (when no bundled binary exists).
+  {
+    ScopedEnvVar envExe("OCTARINE_SHADERC", (dir / "missing_shaderc").string());
+    ScopedEnvVar envDir("OCTARINE_SHADER_TOOLS_DIR", (dir / "missing_tools").string());
+    ShaderHotReload missingReloader;
+    missingReloader.Tick(matReg, &assets, 0.0f, 0.0f);
+    BumpMtime(srcPath, 2);
+    missingReloader.Tick(matReg, &assets, 0.2f, 0.1f);
+  }
+
+  // 2. OCTARINE_SHADER_TOOLS_DIR lookup + successful async compile + artifact suppression.
+  const fs::path fakeToolsDir = dir / "fake_tools";
+  const fs::path okScript = fakeToolsDir / "bin" / "octarine-shaderc";
+  WriteExecutableScript(okScript, "#!/bin/sh\necho 'compiled ok'\nexit 0\n");
+  {
+    ScopedEnvVar envExe("OCTARINE_SHADERC", std::nullopt);
+    ScopedEnvVar envDir("OCTARINE_SHADER_TOOLS_DIR", fakeToolsDir.string());
+    ShaderHotReload reloader;
+    reloader.Tick(matReg, &assets, 0.0f, 0.0f);
+    BumpMtime(srcPath, 4);
+    reloader.Tick(matReg, &assets, 0.2f, 0.1f);
+    PollUntilReloads(reloader, matReg, &assets, 1);
+    CheckEq(reloader.ReloadCount(), static_cast<std::uint64_t>(1),
+            "ShaderHotReload reloads shader after async shaderc exits 0");
+
+    // Next artifact change should be suppressed once after self-compile.
+    BumpMtime(metaPath, 4);
+    reloader.Tick(matReg, &assets, 0.2f, 0.1f);
+    CheckEq(reloader.ReloadCount(), static_cast<std::uint64_t>(1),
+            "ShaderHotReload suppresses duplicate artifact reload after compile");
+  }
+
+  // 3. OCTARINE_SHADERC failure path (non-zero exit keeps shader and does not increment reload count).
+  const fs::path failScript = dir / "fail_shaderc.sh";
+  WriteExecutableScript(failScript, "#!/bin/sh\necho 'syntax error' >&2\nexit 1\n");
+  {
+    ScopedEnvVar envExe("OCTARINE_SHADERC", failScript.string());
+    ShaderHotReload reloader;
+    reloader.Tick(matReg, &assets, 0.0f, 0.0f);
+    BumpMtime(srcPath, 6);
+    reloader.Tick(matReg, &assets, 0.2f, 0.1f);
+    for (int i = 0; i < 40; ++i) {
+      reloader.Tick(matReg, &assets, 0.01f, 0.5f);
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CheckEq(reloader.ReloadCount(), static_cast<std::uint64_t>(0),
+            "ShaderHotReload does not increment ReloadCount when shaderc fails");
+  }
+
+  // 4. Requeue while compile is in-flight + move ctor/assign + TerminatePendingProcesses on destroy.
+  const fs::path slowScript = dir / "slow_shaderc.sh";
+  WriteExecutableScript(slowScript, "#!/bin/sh\nsleep 0.15\necho 'slow ok'\nexit 0\n");
+  {
+    ScopedEnvVar envExe("OCTARINE_SHADERC", slowScript.string());
+    ShaderHotReload reloaderA;
+    reloaderA.Tick(matReg, &assets, 0.0f, 0.0f);
+    BumpMtime(srcPath, 8);
+    reloaderA.Tick(matReg, &assets, 0.2f, 0.1f);
+    BumpMtime(srcPath, 10);
+    reloaderA.Tick(matReg, &assets, 0.2f, 0.1f);  // Queues needsRecompile while first compile is running.
+    ShaderHotReload moved(std::move(reloaderA));
+    PollUntilReloads(moved, matReg, &assets, 2, 150);
+    Check(moved.ReloadCount() >= 1, "moved ShaderHotReload completes queued async compile");
+
+    // Launch one more slow compile and destroy immediately to exercise TerminatePendingProcesses.
+    BumpMtime(srcPath, 12);
+    moved.Tick(matReg, &assets, 0.2f, 0.1f);
+    ShaderHotReload assigned;
+    assigned = std::move(moved);
+  }
+
+  fs::remove_all(dir, ec);
+}
+#endif
+
+void TestBakeShaderTargetFilter() {
+  std::cout << "[ShaderPipeline: Game::Bake OCTARINE_SHADER_TARGETS filtering]\n";
+  const fs::path dir = fs::temp_directory_path() / "oct_shader_bake_filter_test";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  WriteFile(dir / "config.ini", "[Game]\nTitle=BakeShaderTest\nStartupScript=main.lua\n");
+  WriteFile(dir / "main.lua", "function setup() end\n");
+  WriteFile(dir / "shaders" / "fx.frag.spv", "spv");
+  WriteFile(dir / "shaders" / "fx.frag.msl", "msl");
+  WriteFile(dir / "shaders" / "fx.frag.dxil", "dxil");
+  WriteFile(dir / "shaders" / "fx.shader.json", R"({"schema_version":1,"name":"fx"})");
+
+  ScopedEnvVar envTargets("OCTARINE_SHADER_TARGETS", std::string("spv,msl"));
+  Check(Game::Bake(dir.string(), ""), "Game::Bake succeeds with OCTARINE_SHADER_TARGETS=spv,msl");
+  const std::string manifest = ReadTextFile(dir / "asset_manifest.lua");
+  Check(manifest.find("fx.frag.spv") != std::string::npos, "bake manifest retains spv");
+  Check(manifest.find("fx.frag.msl") != std::string::npos, "bake manifest retains msl");
+  Check(manifest.find("fx.shader.json") != std::string::npos, "bake manifest retains .shader.json");
+  Check(manifest.find("fx.frag.dxil") == std::string::npos, "bake manifest prunes dxil");
+  fs::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -407,5 +636,9 @@ int main() {
   TestShadercValidateMetaRejections();
   TestShadercHlslDepfileAndPortableMeta();
   TestLuaNamedParamsAndHotReload();
+#if !defined(_WIN32)
+  TestShaderHotReloadAsyncCompileAndLifecycle();
+#endif
+  TestBakeShaderTargetFilter();
   return octarine::test::ReportSummary("OctarineShaderPipelineTest");
 }

@@ -8,9 +8,11 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <sol/sol.hpp>
 #include <string>
 #include <vector>
@@ -216,6 +218,17 @@ void TestSoftwareFallbackAndBindResetSafety() {
   renderer.DrawQueue(rq, swRenderer);
   renderer.EndScene(swRenderer, true);
   Check(true, "Renderer::DrawQueue and EndScene with custom materialId execute safely on software renderer");
+
+  // Exercise ApplyFullscreenPass, CompositeSceneToWindow (with postMat), CaptureScene (with postMat), and resize.
+  Check(!renderer.ApplyFullscreenPass(swRenderer, 0), "ApplyFullscreenPass rejects materialId 0");
+  Check(renderer.ApplyFullscreenPass(swRenderer, mat), "ApplyFullscreenPass succeeds on software renderer");
+  const SDL_FRect compositeRect{0.0f, 0.0f, 64.0f, 64.0f};
+  renderer.CompositeSceneToWindow(swRenderer, &compositeRect);
+  const auto capturePath = std::filesystem::temp_directory_path() / "octarine_gpu_test_capture.bmp";
+  Check(renderer.CaptureScene(swRenderer, capturePath.string()), "CaptureScene with post-process succeeds");
+  std::error_code capEc;
+  std::filesystem::remove(capturePath, capEc);
+  Check(renderer.EnsureSceneTargetSize(swRenderer, 32, 32), "EnsureSceneTargetSize recreates scene & drops post tex");
 
   renderer.DestroyScene();
   matReg.Shutdown();
@@ -605,6 +618,329 @@ void TestReflectionNamedParamsAndReloadPreservation() {
   std::filesystem::remove_all(tempDir, ec);
 }
 
+void TestAllReflectionTypesAndMaterialRegistryEdgeCases() {
+  std::cout << "[ShaderReflection & MaterialRegistry: all uniform types, backends, and edge cases]\n";
+  ShaderReflection refl{};
+  std::string err{};
+  Check(!ParseShaderReflectionJson("{invalid json", refl, &err), "ParseShaderReflectionJson rejects invalid JSON");
+  Check(!ParseShaderReflectionJson("[1, 2, 3]", refl, &err), "ParseShaderReflectionJson rejects JSON array");
+
+  const char* fullJson = R"JSON({
+    "schema_version": 1,
+    "name": "all_types",
+    "source": "shaders/all_types.slang",
+    "source_lang": "slang",
+    "resources": { "num_samplers": 2, "num_uniform_buffers": 1 },
+    "samplers": [
+      { "name": "u_sprite", "binding": 0, "role": "primary" },
+      { "name": "u_noise", "binding": 1, "role": "extra", "extra_slot": 0 }
+    ],
+    "uniform_buffers": [{
+      "binding": 0, "size": 192,
+      "fields": [
+        { "name": "f1", "type": "float", "offset": 0, "size": 4 },
+        { "name": "i1", "type": "int", "offset": 4, "size": 4 },
+        { "name": "v2", "type": "vec2", "offset": 8, "size": 8 },
+        { "name": "v4", "type": "vec4", "offset": 16, "size": 16 },
+        { "name": "iv2", "type": "ivec2", "offset": 32, "size": 8 },
+        { "name": "u1", "type": "uint", "offset": 40, "size": 4 },
+        { "name": "iv4", "type": "ivec4", "offset": 48, "size": 16 },
+        { "name": "uv2", "type": "uvec2", "offset": 64, "size": 8 },
+        { "name": "uv4", "type": "uvec4", "offset": 80, "size": 16 },
+        { "name": "m4", "type": "mat4", "offset": 96, "size": 64 },
+        { "name": "skip_unknown", "type": "mat3", "offset": 160, "size": 48 }
+      ]
+    }],
+    "backends": {
+      "msl": { "file": "all_types.frag.msl", "entrypoint": "main0", "override": true },
+      "spv": { "file": "all_types.frag.spv", "entrypoint": "main", "override": false }
+    }
+  })JSON";
+  Check(ParseShaderReflectionJson(fullJson, refl, &err), "ParseShaderReflectionJson parses all supported types");
+  CheckEq(refl.fields.size(), static_cast<std::size_t>(10), "10 supported uniform types parsed, unknown skipped");
+  Check(refl.FindBackend("msl") != nullptr && refl.FindBackend("msl")->isOverride, "FindBackend locates msl override");
+  Check(refl.FindBackend("dxil") == nullptr, "FindBackend returns nullptr for missing backend");
+  Check(std::string(ShaderUniformTypeName(ShaderUniformType::Vec2)) == "vec2", "ShaderUniformTypeName(Vec2)");
+  Check(std::string(ShaderUniformTypeName(ShaderUniformType::Int)) == "int", "ShaderUniformTypeName(Int)");
+  Check(std::string(ShaderUniformTypeName(ShaderUniformType::IVec2)) == "ivec2", "ShaderUniformTypeName(IVec2)");
+  Check(std::string(ShaderUniformTypeName(ShaderUniformType::IVec4)) == "ivec4", "ShaderUniformTypeName(IVec4)");
+  Check(std::string(ShaderUniformTypeName(ShaderUniformType::Uint)) == "uint", "ShaderUniformTypeName(Uint)");
+  Check(std::string(ShaderUniformTypeName(ShaderUniformType::UVec2)) == "uvec2", "ShaderUniformTypeName(UVec2)");
+  Check(std::string(ShaderUniformTypeName(ShaderUniformType::UVec4)) == "uvec4", "ShaderUniformTypeName(UVec4)");
+  Check(std::string(ShaderUniformTypeName(ShaderUniformType::Mat4)) == "mat4", "ShaderUniformTypeName(Mat4)");
+  Check(std::string(ShaderUniformTypeName(static_cast<ShaderUniformType>(99))) == "unknown",
+        "ShaderUniformTypeName fallback");
+
+  const auto tempDir = std::filesystem::temp_directory_path() / "octarine_matreg_edges_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tempDir, ec);
+  std::filesystem::create_directories(tempDir / "shaders", ec);
+  auto write = [](const std::filesystem::path& p, const char* body) {
+    std::ofstream out(p, std::ios::binary);
+    out << body;
+  };
+  write(tempDir / "config.ini", "[Game]\nTitle=Edges\n");
+  write(tempDir / "shaders" / "all_types.frag.msl", "// msl");
+  write(tempDir / "shaders" / "all_types.shader.json", fullJson);
+  write(tempDir / "shaders" / "bad_meta.frag.msl", "// msl");
+  write(tempDir / "shaders" / "bad_meta.shader.json", "{not valid json");
+
+  GameConfig cfg;
+  cfg.LoadConfigFromFile(tempDir.string());
+  AssetManager assets;
+  assets.LoadGameConfig(cfg);
+  MaterialRegistry reg(nullptr, &assets);
+
+  CheckEq(reg.LoadShader("", "shaders/all_types"), static_cast<MaterialRegistry::ShaderHandle>(0),
+          "LoadShader rejects empty shaderId");
+  Check(reg.LoadShader("missing_art", "shaders/does_not_exist") > 0, "fallback registers stub for missing artifact");
+  const auto badSh = reg.LoadShader("bad_meta", "shaders/bad_meta.frag.msl");
+  Check(badSh > 0 && reg.GetShaderReflection(badSh) == nullptr, "corrupt sidecar warns and leaves reflection empty");
+  const auto badMat = reg.CreateMaterial(badSh);
+  Check(!reg.SetParamFloat(badMat, "f1", 1.0f), "SetParamFloat fails cleanly without reflection");
+  Check(!reg.SetParamTexture(badMat, "u_noise", "tex"), "SetParamTexture fails cleanly without reflection");
+
+  // Reload bad_meta after fixing its sidecar to exercise nullopt -> reflection transition.
+  write(tempDir / "shaders" / "bad_meta.shader.json", fullJson);
+  Check(reg.ReloadShader(badSh), "ReloadShader transitions nullopt reflection to valid reflection");
+
+  const auto sh = reg.LoadShader("all_types", "shaders/all_types.frag.msl");
+  const auto mat = reg.CreateMaterial(sh);
+  const std::array<float, 16> identity = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  Check(reg.SetParamFloat(mat, "f1", 1.5f), "SetParamFloat");
+  Check(reg.SetParamVec2(mat, "v2", 2.0f, 3.0f), "SetParamVec2");
+  Check(reg.SetParamVec4(mat, "v4", 1.0f, 2.0f, 3.0f, 4.0f), "SetParamVec4");
+  Check(reg.SetParamInt(mat, "i1", -42), "SetParamInt");
+  Check(reg.SetParamIVec2(mat, "iv2", -1, 2), "SetParamIVec2");
+  Check(reg.SetParamIVec4(mat, "iv4", -1, 2, -3, 4), "SetParamIVec4");
+  Check(reg.SetParamUint(mat, "u1", 99U), "SetParamUint");
+  Check(reg.SetParamUVec2(mat, "uv2", 10U, 20U), "SetParamUVec2");
+  Check(reg.SetParamUVec4(mat, "uv4", 1U, 2U, 3U, 4U), "SetParamUVec4");
+  Check(reg.SetParamMat4(mat, "m4", identity.data()), "SetParamMat4");
+
+  std::uint32_t outSz = 123;
+  Check(reg.GetUniformBytes(0, &outSz) == nullptr && outSz == 0U, "GetUniformBytes(0) zeroes outSize and returns null");
+  CheckEq(reg.CloneMaterial(0), MaterialRegistry::kDefaultMaterialId, "CloneMaterial(0) returns 0");
+
+  reg.SetPostProcessMaterial(mat);
+  Check(reg.DestroyMaterial(mat), "DestroyMaterial clears post-process when destroying active post-process material");
+  CheckEq(reg.GetPostProcessMaterial(), MaterialRegistry::kDefaultMaterialId, "post-process reset on DestroyMaterial");
+
+  // Move constructor & move assignment.
+  MaterialRegistry moved(std::move(reg));
+  MaterialRegistry assigned;
+  assigned = std::move(moved);
+  Check(assigned.FindShader("all_types") == sh, "moved MaterialRegistry retains shaders");
+  std::filesystem::remove_all(tempDir, ec);
+}
+
+void TestLuaMaterialsExtendedParamsAndGuards() {
+  std::cout << "[Lua: materials.* lazy init, all param types, textures, and guard branches]\n";
+  const auto tempDir = std::filesystem::temp_directory_path() / "octarine_lua_mat_ext_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tempDir, ec);
+  std::filesystem::create_directories(tempDir / "shaders", ec);
+  auto write = [](const std::filesystem::path& p, const char* body) {
+    std::ofstream out(p, std::ios::binary);
+    out << body;
+  };
+  write(tempDir / "config.ini", "[Game]\nTitle=LuaMatExt\n");
+  write(tempDir / "shaders" / "ext.frag.msl", "// msl");
+  write(tempDir / "shaders" / "ext.shader.json", R"JSON({
+    "schema_version": 1, "name": "ext", "stage": "fragment",
+    "resources": { "num_samplers": 2, "num_uniform_buffers": 1 },
+    "samplers": [
+      { "name": "u_sprite", "binding": 0, "role": "primary" },
+      { "name": "u_lut", "binding": 1, "role": "extra", "extra_slot": 0 }
+    ],
+    "uniform_buffers": [{ "binding": 0, "size": 192, "fields": [
+      { "name": "f1", "type": "float", "offset": 0, "size": 4 },
+      { "name": "i1", "type": "int", "offset": 4, "size": 4 },
+      { "name": "v2", "type": "vec2", "offset": 8, "size": 8 },
+      { "name": "v4", "type": "vec4", "offset": 16, "size": 16 },
+      { "name": "iv2", "type": "ivec2", "offset": 32, "size": 8 },
+      { "name": "u1", "type": "uint", "offset": 40, "size": 4 },
+      { "name": "iv4", "type": "ivec4", "offset": 48, "size": 16 },
+      { "name": "uv2", "type": "uvec2", "offset": 64, "size": 8 },
+      { "name": "uv4", "type": "uvec4", "offset": 80, "size": 16 },
+      { "name": "m4", "type": "mat4", "offset": 96, "size": 64 }
+    ]}]
+  })JSON");
+
+  // Deliberately omit MaterialRegistry and RenderQueue initially to exercise EnsureMaterialRegistry & null-RQ guards.
+  Game game;
+  auto* reg = game.GetRegistry();
+  GameConfig cfg;
+  cfg.LoadConfigFromFile(tempDir.string());
+  cfg.GetEngineOptions().headless = true;
+  reg->Set<GameConfig>(cfg);
+  auto& ectx = reg->Set<EngineContext>(EngineContext{});
+  auto& assets = reg->Set<AssetManager>(AssetManager{});
+  assets.LoadGameConfig(cfg);
+  ectx.assets = &assets;
+  sol::state& lua = game.GetLua();
+  engine_bootstrap::InstallLuaLibraries(lua);
+  RegisterAllLuaBindings();
+  ScriptSystem scriptSystem;
+  scriptSystem.CreateLuaBindings(lua);
+  RegisterAllLuaModules(lua, game);
+
+  const bool ok = RunLua(lua, R"LUA(
+    sup_headless = materials.is_supported()
+    no_rq_layer = materials.get_layer_material(0)
+    materials.set_layer_material(-1, 1)
+    neg_layer = materials.get_layer_material(-1)
+    bad_sh = materials.load_shader("")
+    sh = materials.load_shader("ext", "shaders/ext", { num_samplers = 2, num_uniform_buffers = 1, entrypoint = "main0" })
+    mat = materials.create(sh, {
+      textures = { u_lut = "lut_tex" },
+      params = {
+        f1 = 0.5, i1 = -7, u1 = 42,
+        v2 = { 1.0, 2.0 }, v4 = { 1, 2, 3, 4 },
+        iv2 = { -1, 2 }, iv4 = { -1, 2, -3, 4 },
+        uv2 = { 5, 6 }, uv4 = { 1, 2, 3, 4 },
+        m4 = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }
+      }
+    })
+    p_v2 = materials.set_param(mat, "v2", 3.0, 4.0)
+    p_uv2 = materials.set_param(mat, "uv2", 7, 8)
+    p_v4 = materials.set_param(mat, "v4", 0.1, 0.2, 0.3, 0.4)
+    p_iv4 = materials.set_param(mat, "iv4", -10, 20, -30, 40)
+    p_i1_oor = materials.set_param(mat, "i1", 1e20)
+    p_u1_oor = materials.set_param(mat, "u1", -5)
+    p_tex = materials.set_param_texture(mat, "u_lut", "lut_tex", "linear")
+    p_tex_bad = materials.set_param_texture(0, "u_lut", "lut_tex")
+    rel_handle = materials.reload_shader(sh)
+    rel_bad = materials.reload_shader(false)
+    u_slot1 = materials.set_uniform_vec4(mat, 1, 1, 2, 3, 4)
+    u_bad = materials.set_uniform_float(0, 0, 1.0)
+    tex_bad = materials.set_texture(0, 0, "x")
+    clone_bad = materials.clone(0)
+    destroy_bad = materials.destroy(0)
+    blk_bad_id = materials.set_uniform_block(0, 1.0)
+    blk_empty = materials.set_uniform_block(mat)
+    blk_over = materials.set_uniform_block(mat,
+      1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
+      1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
+      1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
+      1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16, 99)
+  )LUA");
+  Check(ok, "Lua extended materials script ran cleanly");
+  CheckEq(lua["sup_headless"].get_or(true), false, "materials.is_supported() false when headless=true");
+  CheckEq(lua["no_rq_layer"].get_or(-1), 0, "get_layer_material returns 0 without RenderQueue");
+  CheckEq(lua["neg_layer"].get_or(-1), 0, "get_layer_material(-1) returns 0");
+  CheckEq(lua["bad_sh"].get_or(-1), 0, "load_shader('') returns 0");
+  CheckEq(lua["p_v2"].get_or(false), true, "set_param positional vec2");
+  CheckEq(lua["p_uv2"].get_or(false), true, "set_param positional uvec2");
+  CheckEq(lua["p_v4"].get_or(false), true, "set_param positional vec4");
+  CheckEq(lua["p_iv4"].get_or(false), true, "set_param positional ivec4");
+  CheckEq(lua["p_i1_oor"].get_or(true), false, "set_param rejects out-of-range int");
+  CheckEq(lua["p_u1_oor"].get_or(true), false, "set_param rejects negative uint");
+  CheckEq(lua["p_tex"].get_or(false), true, "set_param_texture succeeds");
+  CheckEq(lua["p_tex_bad"].get_or(true), false, "set_param_texture rejects invalid id");
+  CheckEq(lua["rel_handle"].get_or(false), true, "reload_shader by handle succeeds");
+  CheckEq(lua["rel_bad"].get_or(true), false, "reload_shader rejects non-string/int");
+  CheckEq(lua["u_slot1"].get_or(false), true, "set_uniform_vec4 slot 1 succeeds");
+  CheckEq(lua["u_bad"].get_or(true), false, "set_uniform_float rejects id 0");
+  CheckEq(lua["tex_bad"].get_or(true), false, "set_texture rejects id 0");
+  CheckEq(lua["clone_bad"].get_or(-1), 0, "clone(0) returns 0");
+  CheckEq(lua["destroy_bad"].get_or(true), false, "destroy(0) returns false");
+  CheckEq(lua["blk_bad_id"].get_or(true), false, "set_uniform_block rejects id 0");
+  CheckEq(lua["blk_empty"].get_or(true), false, "set_uniform_block rejects empty args");
+  CheckEq(lua["blk_over"].get_or(false), true, "set_uniform_block caps >64 floats cleanly");
+
+  std::filesystem::remove_all(tempDir, ec);
+}
+
+int RunEngineCli(const std::vector<std::string>& args) {
+  std::vector<const char*> cArgs;
+  cArgs.reserve(args.size() + 1);
+  for (const auto& a : args) cArgs.push_back(a.c_str());
+  cArgs.push_back(nullptr);
+  SDL_Process* proc = SDL_CreateProcess(cArgs.data(), false);
+  if (proc == nullptr) return -1;
+  int code = -1;
+  SDL_WaitProcess(proc, true, &code);
+  SDL_DestroyProcess(proc);
+  return code;
+}
+
+std::string FindEngineBinary() {
+  std::error_code ec;
+  const char* base = SDL_GetBasePath();
+  if (base == nullptr) return {};
+  const std::filesystem::path dir(base);
+  for (const char* name :
+       {"OctarineEngine", "OctarineEngine.exe", "OctarineEngine-player", "OctarineEngine-player.exe"}) {
+    if (std::filesystem::is_regular_file(dir / name, ec)) {
+      return (dir / name).string();
+    }
+  }
+  return {};
+}
+
+void TestRendererBackendOptionsAndMainCli() {
+  std::cout << "[EngineOptions, GameConfig, Game, and Main CLI flag parsing]\n";
+  Check(ParseRendererBackend("gpu") == RendererBackend::AutoGpu, "parse gpu");
+  Check(ParseRendererBackend("auto") == RendererBackend::AutoGpu, "parse auto");
+  Check(ParseRendererBackend("standard") == RendererBackend::Standard, "parse standard");
+  Check(ParseRendererBackend("software") == RendererBackend::Software, "parse software");
+  Check(!ParseRendererBackend("bogus").has_value(), "parse bogus returns nullopt");
+  Check(RendererBackendToString(RendererBackend::AutoGpu) == "gpu", "toString AutoGpu");
+  Check(RendererBackendToString(RendererBackend::Standard) == "standard", "toString Standard");
+  Check(RendererBackendToString(RendererBackend::Software) == "software", "toString Software");
+  Check(RendererBackendToString(static_cast<RendererBackend>(99)) == "gpu", "toString fallback");
+
+  const auto tempDir = std::filesystem::temp_directory_path() / "octarine_main_cli_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tempDir, ec);
+  std::filesystem::create_directories(tempDir, ec);
+  {
+    std::ofstream cfgOut(tempDir / "config.ini", std::ios::binary);
+    cfgOut << "[Game]\nTitle=CliTest\nStartupScript=main.lua\nRendererBackend=software\n";
+    std::ofstream luaOut(tempDir / "main.lua", std::ios::binary);
+    luaOut << "function setup() end\n";
+  }
+  GameConfig cfg;
+  Check(cfg.LoadConfigFromFile(tempDir.string()), "GameConfig loads RendererBackend=software");
+  Check(cfg.GetEngineOptions().rendererBackend == RendererBackend::Software, "GameConfig::SetRendererBackend software");
+  {
+    std::ofstream cfgOut(tempDir / "config.ini", std::ios::binary);
+    cfgOut << "[Game]\nTitle=CliTest\nStartupScript=main.lua\nRendererBackend=invalid_backend\n";
+  }
+  Check(cfg.LoadConfigFromFile(tempDir.string()), "GameConfig loads with unknown RendererBackend warning");
+  Check(cfg.GetEngineOptions().rendererBackend == RendererBackend::Software,
+        "GameConfig::SetRendererBackend ignores invalid");
+
+  const std::string engineBin = FindEngineBinary();
+  if (engineBin.empty()) {
+    std::cout << "[Main CLI: SKIPPED (OctarineEngine binary not beside test)]\n";
+    std::filesystem::remove_all(tempDir, ec);
+    return;
+  }
+
+  CheckEq(RunEngineCli({engineBin, "--renderer"}), 1, "--renderer without value exits 1");
+  CheckEq(RunEngineCli({engineBin, "--renderer=bogus"}), 1, "--renderer=bogus exits 1");
+  CheckEq(RunEngineCli({engineBin, "-m"}), 1, "-m without value exits 1");
+  CheckEq(RunEngineCli({engineBin, "--project-root"}), 1, "--project-root without value exits 1");
+  CheckEq(RunEngineCli({engineBin, "--scripts-dir"}), 1, "--scripts-dir without value exits 1");
+  CheckEq(RunEngineCli({engineBin, "--dev-listen"}), 1, "--dev-listen without value exits 1");
+  CheckEq(RunEngineCli({engineBin, "--dev-listen", "notanint"}), 1, "--dev-listen non-integer exits 1");
+  CheckEq(RunEngineCli({engineBin, "--dev-listen", "99999"}), 1, "--dev-listen out-of-range exits 1");
+
+  const int rcBake =
+      RunEngineCli({engineBin, "--renderer", "software", "--headless", "--quit-on-error", "--dev", "--use-manifest",
+                    "--dev-listen", "8080", "--unknown-flag", "--scripts-dir", tempDir.string(), "--project-root",
+                    tempDir.string(), tempDir.string(), "-m", "bake"});
+  CheckEq(rcBake, 0, "OctarineEngine valid CLI flags + -m bake exits 0");
+
+  const int rcBakeEq =
+      RunEngineCli({engineBin, "--renderer=gpu", "--ui-preview-doc", "hud.oxml", "-m", "bake", tempDir.string()});
+  CheckEq(rcBakeEq, 0, "OctarineEngine --renderer=gpu + --ui-preview-doc + -m bake exits 0");
+
+  std::filesystem::remove_all(tempDir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -617,5 +953,8 @@ int main() {
   TestAssetCatalogShaderExtensionsAndBareFallback();
   TestUntexturedPrimitivesWithCustomMaterialOnSoftware();
   TestReflectionNamedParamsAndReloadPreservation();
+  TestAllReflectionTypesAndMaterialRegistryEdgeCases();
+  TestLuaMaterialsExtendedParamsAndGuards();
+  TestRendererBackendOptionsAndMainCli();
   return octarine::test::ReportSummary("OctarineGpuRenderStateTest");
 }
