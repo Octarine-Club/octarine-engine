@@ -840,9 +840,10 @@ void TestQ1DebugWireframeAndAudioHooks() {
   const char* xml = R"(
     <OXML>
       <Canvas width="800px" height="600px" base-layer="2">
-        <Row width="300px" height="100px" gap="10">
+        <Row width="420px" height="100px" gap="10">
           <Button ref="btn1" text="One" width="120px" height="40px" sound-focus="sfx_focus_attr" />
           <Button ref="btn2" text="Two" width="120px" height="40px" />
+          <Button ref="btnSilent" class="btn-silent" text="Mute" width="120px" height="40px" sound-hover="none" />
         </Row>
       </Canvas>
     </OXML>
@@ -859,6 +860,9 @@ void TestQ1DebugWireframeAndAudioHooks() {
           }
           Button:focus {
             sound: "sfx_focus_oss";
+          }
+          .btn-silent {
+            sound-click: none;
           }
         ]]
       }
@@ -924,6 +928,30 @@ void TestQ1DebugWireframeAndAudioHooks() {
   if (audioListener.clips.size() >= 4) {
     CheckEq(audioListener.clips[3], std::string("sfx_focus_oss"), "btn2 focus sound resolved from Button:focus rule");
   }
+
+  // Verify sound-click: none and sound-hover="none" suppress Button click/hover audio without polluting audioIds.
+  lua.script("q1_silent_ent = q1_view.refs.btnSilent.entity");
+  const Entity silentEnt = lua.get<Entity>("q1_silent_ent");
+  const auto& silentBtn = registry.GetComponent<UIButtonComponent>(silentEnt);
+  Check(silentBtn.clickSound.empty(), "sound-click: none clears clickSound");
+  Check(silentBtn.hoverSound.empty(), "sound-hover=\"none\" clears hoverSound");
+  const size_t beforeSilentCount = audioListener.clips.size();
+  SDL_MouseButtonEvent silentClick{};
+  silentClick.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+  silentClick.button = 1;
+  silentClick.x = 300.0f;
+  silentClick.y = 20.0f;
+  eventBus->EmitEvent<MouseInputEvent>(silentClick);
+  // First click moves focus from btn2 -> btnSilent (emitting only Button:focus sound, no click/hover sound).
+  CheckEq(audioListener.clips.size(), beforeSilentCount + 1,
+          "First click on .btn-silent emits only focus sound (no hover/click)");
+  if (!audioListener.clips.empty()) {
+    CheckEq(audioListener.clips.back(), std::string("sfx_focus_oss"),
+            "First click on .btn-silent only emitted Button:focus sound");
+  }
+  eventBus->EmitEvent<MouseInputEvent>(silentClick);
+  CheckEq(audioListener.clips.size(), beforeSilentCount + 1,
+          "Second click on focused .btn-silent emits no AudioPlayEvent");
 
   lua.script("q1_view:unmount()");
 }

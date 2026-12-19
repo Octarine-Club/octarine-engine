@@ -8,6 +8,7 @@
 struct AudioPlayEvent : Event {
   std::string clipId;
   float volume;
+  float pitch = 1.0F;
   bool applyMasterSfxVolume = true;
 
   AudioPlayEvent(std::string t_clipId, const float t_volume)
@@ -15,4 +16,7 @@ struct AudioPlayEvent : Event {
 
   AudioPlayEvent(std::string t_clipId, const float t_volume, const bool t_applyMasterSfxVolume)
       : clipId(std::move(t_clipId)), volume(t_volume), applyMasterSfxVolume(t_applyMasterSfxVolume) {}
+
+  AudioPlayEvent(std::string t_clipId, const float t_volume, const bool t_applyMasterSfxVolume, const float t_pitch)
+      : clipId(std::move(t_clipId)), volume(t_volume), pitch(t_pitch), applyMasterSfxVolume(t_applyMasterSfxVolume) {}
 };

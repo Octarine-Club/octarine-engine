@@ -373,7 +373,11 @@ void TestAudioGainRegistryBindings(sol::state& lua, Game& game) {
 
   struct VolumeObserver {
     float lastVolume = -1.0F;
-    void OnPlay(const AudioPlayEvent& ev) { lastVolume = ev.volume; }
+    float lastPitch = -1.0F;
+    void OnPlay(const AudioPlayEvent& ev) {
+      lastVolume = ev.volume;
+      lastPitch = ev.pitch;
+    }
   } observer;
   auto obsSub = bus.SubscribeEvent<VolumeObserver, AudioPlayEvent>(&observer, &VolumeObserver::OnPlay);
 
@@ -419,6 +423,12 @@ void TestAudioGainRegistryBindings(sol::state& lua, Game& game) {
     )LUA"),
           "play_sound and set_audio_clip_limits execute");
     Check(std::abs(observer.lastVolume - 0.20F) < 1e-4F, "Lua play_sound(id, 0.4) scales by sfx_volume (0.5) -> 0.20");
+    Check(std::abs(observer.lastPitch - 1.0F) < 1e-4F, "Lua play_sound(id, 0.4) defaults pitch to 1.0");
+    Check(RunLua(lua, R"LUA(
+      play_sound("unregistered_lua_sfx", 0.4, 1.498)
+    )LUA"),
+          "play_sound with 3rd pitch arg executes");
+    Check(std::abs(observer.lastPitch - 1.498F) < 1e-4F, "Lua play_sound(id, 0.4, 1.498) forwards pitch");
     CheckEq(gainReg.clip_limits["sfx_rapid"].maxVoices, 3, "set_audio_clip_limits sets maxVoices");
     Check(std::abs(gainReg.clip_limits["sfx_rapid"].minIntervalSec - 0.08) < 1e-6,
           "set_audio_clip_limits sets minIntervalSec");

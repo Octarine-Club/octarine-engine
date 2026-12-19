@@ -39,13 +39,14 @@ octarine::AudioGainRegistry* EnsureAudioGainRegistry(LuaBindingContext& ctx) {
 }  // namespace
 
 namespace {
-void PlaySound(LuaBindingContext& ctx, const std::string& clipId, const sol::optional<float> volume) {
+void PlaySound(LuaBindingContext& ctx, const std::string& clipId, const sol::optional<float> volume,
+               const sol::optional<float> pitch) {
   auto* eventBus = TryGetEventBus(ctx);
   if (!eventBus) {
     Logger::Error("play_sound called before event bus is ready");
     return;
   }
-  eventBus->EmitEvent<AudioPlayEvent>(clipId, volume.value_or(1.0F), true);
+  eventBus->EmitEvent<AudioPlayEvent>(clipId, volume.value_or(1.0F), true, pitch.value_or(1.0F));
 }
 
 void SetAudioCueGain(LuaBindingContext& ctx, const std::string& clipId, const float gain) {
@@ -81,9 +82,9 @@ void SetAudioClipLimits(LuaBindingContext& ctx, const std::string& clipId, const
 }  // namespace
 
 void LuaModuleBinding<AudioModule>::install(sol::state& lua, LuaBindingContext& ctx) {
-  LuaSchemaRegistry::SetFunction(
-      lua, "play_sound",
-      [&ctx](const std::string& clipId, const sol::optional<float> volume) { PlaySound(ctx, clipId, volume); });
+  LuaSchemaRegistry::SetFunction(lua, "play_sound",
+                                 [&ctx](const std::string& clipId, const sol::optional<float> volume,
+                                        const sol::optional<float> pitch) { PlaySound(ctx, clipId, volume, pitch); });
 
   LuaSchemaRegistry::SetFunction(lua, "set_audio_cue_gain", [&ctx](const std::string& clipId, const float gain) {
     SetAudioCueGain(ctx, clipId, gain);

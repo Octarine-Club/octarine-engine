@@ -1568,6 +1568,7 @@ function audio_listener_component.new(...) end
 ---@field pitch number
 ---@field play_on_spawn boolean
 ---@field spatial boolean
+---@field stop_requested boolean
 ---@field volume number
 audio_source_component = {}
 
@@ -2447,7 +2448,8 @@ function pivot_component.new(...) end
 
 ---@param arg1 string
 ---@param arg2? number
-function play_sound(arg1, arg2) end
+---@param arg3? number
+function play_sound(arg1, arg2, arg3) end
 
 ---@class position_component
 ---@field value vec2

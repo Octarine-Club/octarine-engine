@@ -1,5 +1,6 @@
 #include <cmath>
 #include <glm/glm.hpp>
+#include <limits>
 #include <string>
 
 #include "Audio/AudioGainRegistry.h"
@@ -12,8 +13,10 @@
 #include "Components/RigidBodyComponent.h"
 #include "ECS/Context.h"
 #include "ECS/Registry.h"
+#include "Events/AudioPlayEvent.h"
 #include "Game/GameConfig.h"
 #include "Systems/AudioCullingSystem.h"
+#include "Systems/AudioSystem.h"
 #include "Systems/DopplerSystem.h"
 #include "Systems/SpatialAudioSystem.h"
 #include "Systems/UpdateListenerTransformSystem.h"
@@ -227,6 +230,140 @@ void TestAudioTrackCacheGenerationAndVoiceLimits() {
         "Wildcard default limit throttles 2nd active voice");
 }
 
+void TestAudioPlayEventPitchAndTrackPruning() {
+  const AudioPlayEvent evDefault("sfx_hit", 0.7F);
+  Check(std::abs(evDefault.pitch - 1.0F) < 1e-6F, "AudioPlayEvent default pitch is 1.0F");
+
+  const AudioPlayEvent evCustom("sfx_pickup", 0.8F, true, 1.498F);
+  Check(std::abs(evCustom.pitch - 1.498F) < 1e-6F, "AudioPlayEvent preserves custom pitch");
+  Check(evCustom.applyMasterSfxVolume, "AudioPlayEvent preserves applyMasterSfxVolume");
+
+  Registry registry;
+  AudioTrackCache trackCache;
+  int stoppedCalls = 0;
+  MIX_Track* stoppedTrack = nullptr;
+  std::uint32_t stoppedGen = 0;
+  trackCache.SetStopCallback([&](const AudioTrackCache::Entry& entry) {
+    ++stoppedCalls;
+    stoppedTrack = entry.track;
+    stoppedGen = entry.generation;
+  });
+
+  auto* trackA = reinterpret_cast<MIX_Track*>(static_cast<std::uintptr_t>(0x1111));
+  auto* trackB = reinterpret_cast<MIX_Track*>(static_cast<std::uintptr_t>(0x2222));
+  auto* trackC = reinterpret_cast<MIX_Track*>(static_cast<std::uintptr_t>(0x3333));
+
+  const Entity aliveEmitter = registry.CreateEntity();
+  registry.AddComponent(aliveEmitter, AudioSourceComponent("bgm_gameplay", 0.75F, 1.0F, true));
+  trackCache.Store(aliveEmitter, trackA, 1U);
+
+  const Entity blammedEmitter = registry.CreateEntity();
+  registry.AddComponent(blammedEmitter, AudioSourceComponent("bgm_level", 0.75F, 1.0F, true));
+  trackCache.Store(blammedEmitter, trackB, 7U);
+
+  const Entity strippedEmitter = registry.CreateEntity();
+  registry.AddComponent(strippedEmitter, AudioSourceComponent("sfx_loop", 0.5F, 1.0F, true));
+  trackCache.Store(strippedEmitter, trackC, 9U);
+
+  trackCache.PruneDeadEntities(registry);
+  CheckEq(stoppedCalls, 0, "PruneDeadEntities leaves live AudioSourceComponent entities untouched");
+  Check(trackCache.Track(aliveEmitter) == trackA, "Live emitter track remains cached");
+
+  registry.BlamEntity(blammedEmitter);
+  trackCache.PruneDeadEntities(registry);
+  CheckEq(stoppedCalls, 1, "PruneDeadEntities stops track when emitter entity is blammed");
+  Check(stoppedTrack == trackB && stoppedGen == 7U, "PruneDeadEntities passes exact track and generation");
+  Check(trackCache.Lookup(blammedEmitter) == nullptr, "PruneDeadEntities forgets blammed emitter");
+  Check(trackCache.Track(aliveEmitter) == trackA, "Live emitter remains cached after sibling blam");
+
+  registry.RemoveComponent<AudioSourceComponent>(strippedEmitter);
+  trackCache.PruneDeadEntities(registry);
+  CheckEq(stoppedCalls, 2, "PruneDeadEntities stops track when AudioSourceComponent is removed");
+  Check(stoppedTrack == trackC && stoppedGen == 9U, "Removed component stops exact track");
+  registry.ValidateInvariants();
+
+  // AudioSourceComponent::stopRequested clears flag, marks sink finished, and honors despawnOnFinish.
+  AudioSystem audioSystem;
+  Registry sysReg;
+  GameConfig cfg;
+  cfg.GetEngineOptions().audioEnabled = true;
+  sysReg.Set<GameConfig>(cfg);
+  sysReg.Set<AudioTrackCache>(AudioTrackCache{});
+  auto bus = std::make_unique<EventBus>();
+  const bool audioReady = SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy") && audioSystem.Init(&sysReg, bus);
+  Check(audioReady, "AudioSystem initializes with dummy SDL audio driver");
+  if (audioReady) {
+    const Entity stopEnt = sysReg.CreateEntity();
+    AudioSourceComponent src("bgm_boss", 0.8F, 1.0F, true, true, true);
+    src.stopRequested = true;
+    sysReg.AddComponent(stopEnt, src);
+    AudioSinkComponent sink;
+    sink.finished = false;
+    sysReg.AddComponent(stopEnt, sink);
+
+    audioSystem(stopEnt, sysReg.GetComponent<AudioSourceComponent>(stopEnt));
+    Check(!sysReg.GetComponent<AudioSourceComponent>(stopEnt).stopRequested,
+          "AudioSystem clears stopRequested once handled");
+    Check(sysReg.GetComponent<AudioSinkComponent>(stopEnt).finished,
+          "AudioSystem marks sink finished when stopRequested is true");
+    audioSystem.GetCommandBuffer().Playback(&sysReg);
+    sysReg.Update(0.0F);
+    Check(!sysReg.IsAlive(stopEnt), "AudioSystem honors despawnOnFinish on stopRequested");
+
+    // Pre-sink stopRequested clears playOnSpawn so the next frame does not start playback.
+    const Entity preSinkEnt = sysReg.CreateEntity();
+    AudioSourceComponent preSrc("bgm_boss", 0.8F, 1.0F, true, true, false);
+    preSrc.stopRequested = true;
+    sysReg.AddComponent(preSinkEnt, preSrc);
+    audioSystem(preSinkEnt, sysReg.GetComponent<AudioSourceComponent>(preSinkEnt));
+    Check(!sysReg.GetComponent<AudioSourceComponent>(preSinkEnt).stopRequested, "Pre-sink stopRequested clears flag");
+    Check(!sysReg.GetComponent<AudioSourceComponent>(preSinkEnt).playOnSpawn,
+          "Pre-sink stopRequested cancels playOnSpawn");
+    audioSystem(preSinkEnt, sysReg.GetComponent<AudioSourceComponent>(preSinkEnt));
+    audioSystem.GetCommandBuffer().Playback(&sysReg);
+    Check(!sysReg.HasComponent<AudioSinkComponent>(preSinkEnt),
+          "Cancelled pre-sink emitter does not spawn an AudioSinkComponent on subsequent frame");
+
+    // stopRequested must remain deterministic even when audioEnabled == false (headless/muted).
+    sysReg.Get<GameConfig>().GetEngineOptions().audioEnabled = false;
+    const Entity mutedStopEnt = sysReg.CreateEntity();
+    AudioSourceComponent mutedSrc("bgm_muted", 0.8F, 1.0F, true, true, true);
+    mutedSrc.stopRequested = true;
+    sysReg.AddComponent(mutedStopEnt, mutedSrc);
+    audioSystem(mutedStopEnt, sysReg.GetComponent<AudioSourceComponent>(mutedStopEnt));
+    Check(!sysReg.GetComponent<AudioSourceComponent>(mutedStopEnt).stopRequested,
+          "Muted/headless AudioSystem still clears stopRequested");
+    audioSystem.GetCommandBuffer().Playback(&sysReg);
+    sysReg.Update(0.0F);
+    Check(!sysReg.IsAlive(mutedStopEnt), "Muted/headless AudioSystem still honors despawnOnFinish on stopRequested");
+
+    // DopplerSystem preserves source.pitch when doppler is off, composes it when on, and guards NaN.
+    AudioListenerCache lCache{};
+    lCache.valid = true;
+    lCache.position = {0.0f, 0.0f};
+    lCache.velocity = {0.0f, 0.0f};
+    lCache.speedOfSound = 343.0f;
+    lCache.dopplerFactor = 1.0f;
+    GlobalTransformComponent tf{};
+    tf.position = {100.0f, 0.0f};
+    RigidBodyComponent rb{};
+    rb.velocity = {-171.5f, 0.0f};  // Approaching at 0.5*c -> 2.0x doppler shift
+    AudioSourceComponent pitchedSrc("sfx_engine", 1.0F, 1.5F, true, true, false, false, 50.0F, 1000.0F, false);
+    Check(std::abs(DopplerSystem::ComputeRatio(tf, rb, pitchedSrc, lCache) - 1.5F) < 1e-4F,
+          "DopplerSystem preserves source.pitch when doppler is disabled");
+    pitchedSrc.doppler = true;
+    Check(std::abs(DopplerSystem::ComputeRatio(tf, rb, pitchedSrc, lCache) - 3.0F) < 1e-4F,
+          "DopplerSystem composes source.pitch (1.5) with Doppler ratio (2.0 -> 3.0)");
+    pitchedSrc.pitch = std::numeric_limits<float>::quiet_NaN();
+    pitchedSrc.doppler = false;
+    Check(std::abs(DopplerSystem::ComputeRatio(tf, rb, pitchedSrc, lCache) - 1.0F) < 1e-4F,
+          "DopplerSystem falls back to 1.0 on NaN source.pitch");
+
+    sysReg.ValidateInvariants();
+    audioSystem.Shutdown();
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -235,5 +372,6 @@ int main() {
   TestAudioCullingSystem();
   TestDopplerPhysics();
   TestAudioTrackCacheGenerationAndVoiceLimits();
+  TestAudioPlayEventPitchAndTrackPruning();
   return octarine::test::ReportSummary("OctarineAudioSystemsTest");
 }

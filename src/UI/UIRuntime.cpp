@@ -1276,16 +1276,19 @@ void ApplyButtonSounds(const OxmlNode& node, const OssResolvedStyle& resolved, U
   std::string hover = StripStyleQuotes(node.GetAttr("sound-hover", resolved.Get("sound-hover")));
   if (hover.empty()) hover = LookupStyleProp(resolved.hover, "sound-hover");
   if (hover.empty()) hover = LookupStyleProp(resolved.hover, "sound");
+  if (hover == "none") hover.clear();
 
   std::string click = StripStyleQuotes(node.GetAttr(
       "sound-click", node.GetAttr("sound-press", resolved.Get("sound-click", resolved.Get("sound-press")))));
   if (click.empty()) click = LookupStyleProp(resolved.press, "sound-click");
   if (click.empty()) click = LookupStyleProp(resolved.press, "sound-press");
   if (click.empty()) click = LookupStyleProp(resolved.press, "sound");
+  if (click == "none") click.clear();
 
   std::string focus = StripStyleQuotes(node.GetAttr("sound-focus", resolved.Get("sound-focus")));
   if (focus.empty()) focus = LookupStyleProp(resolved.focus, "sound-focus");
   if (focus.empty()) focus = LookupStyleProp(resolved.focus, "sound");
+  if (focus == "none") focus.clear();
 
   btn.hoverSound = std::move(hover);
   btn.clickSound = std::move(click);

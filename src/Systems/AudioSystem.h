@@ -61,6 +61,10 @@ class AudioSystem {
   // Split from operator() so each stays a single, readable responsibility.
   void SpawnSinkForSource(Entity entity, AudioSourceComponent& source);
 
+  // Handles an explicit stopRequested flag on an AudioSourceComponent (cancelling pre-sink
+  // playback or halting an active sink and honoring despawnOnFinish).
+  void HandleStopRequest(Entity entity, AudioSourceComponent& source);
+
   // True if the cached (track, generation) pair still matches the pool slot — guards against
   // a pool slot being reissued to a different emitter after a track stops.
   [[nodiscard]] bool SinkOwnsTrack(const AudioTrackCache::Entry& entry) const;

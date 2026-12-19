@@ -23,8 +23,9 @@ struct LuaBinding<AudioSourceComponent> {
     const float minDistance = SafeGetOptionalValue<float>(t, "min_distance", 50.0f);
     const float maxDistance = SafeGetOptionalValue<float>(t, "max_distance", 1000.0f);
     const bool doppler = SafeGetOptionalValue<bool>(t, "doppler", false);
+    const bool stopRequested = SafeGetOptionalValue<bool>(t, "stop_requested", false);
     return AudioSourceComponent(clipId, volume, pitch, loop, playOnSpawn, despawnOnFinish, spatial, minDistance,
-                                maxDistance, doppler);
+                                maxDistance, doppler, stopRequested);
   }
 
   static void bindUsertype(sol::state& lua) {
@@ -34,6 +35,6 @@ struct LuaBinding<AudioSourceComponent> {
         "play_on_spawn", &AudioSourceComponent::playOnSpawn, "despawn_on_finish",
         &AudioSourceComponent::despawnOnFinish, "spatial", &AudioSourceComponent::spatial, "min_distance",
         &AudioSourceComponent::minDistance, "max_distance", &AudioSourceComponent::maxDistance, "doppler",
-        &AudioSourceComponent::doppler);
+        &AudioSourceComponent::doppler, "stop_requested", &AudioSourceComponent::stopRequested);
   }
 };

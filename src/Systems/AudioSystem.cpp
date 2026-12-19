@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 #include "AssetManager/AssetManager.h"
@@ -65,6 +66,22 @@ bool AudioSystem::Init(Registry* registry, const std::unique_ptr<EventBus>& even
   // the pointer and exposes it via Mixer() so callers don't need a Registry round-trip.
   audio_subscription_ = eventBus->SubscribeEvent<AudioSystem, AudioPlayEvent>(this, &AudioSystem::OnAudioPlay);
 
+  if (auto* trackCache = registry_->TryGet<AudioTrackCache>()) {
+    std::weak_ptr<AudioSystemState> weakState = state_;
+    trackCache->SetStopCallback([weakState](const AudioTrackCache::Entry& entry) {
+      const auto state = weakState.lock();
+      if (!state || !entry.track) return;
+      for (const TrackSlot& slot : state->track_pool) {
+        if (slot.track == entry.track) {
+          if (slot.generation == entry.generation) {
+            MIX_StopTrack(entry.track, 0);
+          }
+          break;
+        }
+      }
+    });
+  }
+
   Logger::Info("AudioSystem initialized; track pool size = " + std::to_string(state_->track_pool.size()) +
                ", max = " + std::to_string(trackPoolMax));
   return true;
@@ -121,6 +138,24 @@ int CountActiveVoicesAndPrune(const TrackPool& trackPool, octarine::AudioGainReg
 }
 }  // namespace
 
+namespace {
+[[nodiscard]] float ClampAudioPitch(const float pitch) noexcept {
+  return std::isfinite(pitch) ? std::clamp(pitch, 0.25F, 4.0F) : 1.0F;
+}
+
+void SyncPlayingTrackParams(MIX_Track* track, const AudioSourceComponent& source, AudioSinkComponent& sink) {
+  const float gain = std::isfinite(source.volume) ? std::max(0.0F, source.volume) : 1.0F;
+  MIX_SetTrackGain(track, gain);
+  if (!source.doppler) {
+    const float pitch = ClampAudioPitch(source.pitch);
+    if (pitch != sink.lastRatio) {
+      MIX_SetTrackFrequencyRatio(track, pitch);
+      sink.lastRatio = pitch;
+    }
+  }
+}
+}  // namespace
+
 void AudioSystem::OnAudioPlay(const AudioPlayEvent& event) {
   if (!state_ || !registry_) return;
 
@@ -156,6 +191,7 @@ void AudioSystem::OnAudioPlay(const AudioPlayEvent& event) {
     return;
   }
   MIX_SetTrackGain(acquired.track, gain);
+  MIX_SetTrackFrequencyRatio(acquired.track, ClampAudioPitch(event.pitch));
   if (!MIX_PlayTrack(acquired.track, 0)) {
     Logger::Warn("MIX_PlayTrack failed for " + event.clipId + ": " + std::string(SDL_GetError()));
     return;
@@ -166,7 +202,14 @@ void AudioSystem::OnAudioPlay(const AudioPlayEvent& event) {
 }
 
 void AudioSystem::operator()(Entity entity, AudioSourceComponent& source) {
-  if (!state_ || !registry_) return;
+  if (!registry_) return;
+
+  if (source.stopRequested) {
+    HandleStopRequest(entity, source);
+    return;
+  }
+
+  if (!state_) return;
 
   const auto& engineOptions = registry_->Get<GameConfig>().GetEngineOptions();
   if (!engineOptions.audioEnabled) return;
@@ -174,7 +217,7 @@ void AudioSystem::operator()(Entity entity, AudioSourceComponent& source) {
   if (!track_cache_) track_cache_ = &registry_->Get<AudioTrackCache>();
 
   // No sink yet: try to acquire + start a track for this source. Split out to keep this dispatch
-  // small; the existing-sink path (gain refresh / finish) stays inline below.
+  // small; the existing-sink path (gain/pitch refresh / finish) stays inline below.
   if (!registry_->HasComponent<AudioSinkComponent>(entity)) {
     SpawnSinkForSource(entity, source);
     return;
@@ -186,18 +229,41 @@ void AudioSystem::operator()(Entity entity, AudioSourceComponent& source) {
   const AudioTrackCache::Entry* entry = track_cache_->Lookup(entity);
   if (!entry || !entry->track) return;
 
-  // Validate the cached track is still ours — generation guards against pool reuse stealing it
+  // Validate the cached track is still ours - generation guards against pool reuse stealing it
   // after our clip stopped. Treat a stolen track the same as a natural finish.
-  const bool stillOwns = SinkOwnsTrack(*entry);
-  if (stillOwns && MIX_TrackPlaying(entry->track)) {
-    const float gain = std::max(0.0F, source.volume);
-    MIX_SetTrackGain(entry->track, gain);
+  if (SinkOwnsTrack(*entry) && MIX_TrackPlaying(entry->track)) {
+    SyncPlayingTrackParams(entry->track, source, sink);
     return;
   }
 
   sink.finished = true;
   track_cache_->Forget(entity);
 
+  if (source.despawnOnFinish) {
+    cmd_buffer_.EmplaceBlam(entity);
+  }
+}
+
+void AudioSystem::HandleStopRequest(Entity entity, AudioSourceComponent& source) {
+  source.stopRequested = false;
+  source.playOnSpawn = false;
+  source.playbackOffsetFrames = -1;
+  if (!track_cache_) {
+    track_cache_ = registry_->TryGet<AudioTrackCache>();
+  }
+  if (registry_->HasComponent<AudioSinkComponent>(entity)) {
+    auto& sink = registry_->GetComponent<AudioSinkComponent>(entity);
+    if (!sink.finished) {
+      if (track_cache_ != nullptr) {
+        if (const AudioTrackCache::Entry* entry = track_cache_->Lookup(entity);
+            entry && entry->track && SinkOwnsTrack(*entry)) {
+          MIX_StopTrack(entry->track, 0);
+        }
+        track_cache_->Forget(entity);
+      }
+      sink.finished = true;
+    }
+  }
   if (source.despawnOnFinish) {
     cmd_buffer_.EmplaceBlam(entity);
   }
@@ -236,7 +302,9 @@ void AudioSystem::SpawnSinkForSource(Entity entity, AudioSourceComponent& source
     return;
   }
   const float gain = std::max(0.0F, source.volume);
+  const float pitch = ClampAudioPitch(source.pitch);
   MIX_SetTrackGain(acquired.track, gain);
+  MIX_SetTrackFrequencyRatio(acquired.track, pitch);
 
   // SDL3_mixer: MIX_PlayTrack's second arg is an SDL_PropertiesID, not a loop count.
   // Encode looping via MIX_PROP_PLAY_LOOPS_NUMBER (-1 = infinite).
@@ -263,5 +331,7 @@ void AudioSystem::SpawnSinkForSource(Entity entity, AudioSourceComponent& source
   }
   // The MIX_Track* lives in AudioTrackCache (keyed by entity), not on the POD sink component.
   track_cache_->Store(entity, acquired.track, acquired.generation);
-  cmd_buffer_.AddComponent<AudioSinkComponent>(entity, AudioSinkComponent{});
+  AudioSinkComponent sink{};
+  sink.lastRatio = pitch;
+  cmd_buffer_.AddComponent<AudioSinkComponent>(entity, sink);
 }

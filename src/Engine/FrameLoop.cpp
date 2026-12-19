@@ -14,6 +14,7 @@
 
 #include "AssetManager/AssetHotReload.h"
 #include "AssetManager/AssetManager.h"
+#include "Audio/AudioTrackCache.h"
 #include "Components/ViewportInfo.h"
 #include "ECS/Registry.h"
 #include "Engine/EngineRuntime.h"
@@ -589,6 +590,12 @@ float ComputeStepDt(const float deltaTime, const EngineOptions& options, const i
   if (subSteps > 1) return kDefaultFixedStepDt;
   return deltaTime * options.timeScale;
 }
+
+void PruneDeadAudioTracks(Registry* registry) {
+  if (auto* trackCache = registry->TryGet<AudioTrackCache>()) {
+    trackCache->PruneDeadEntities(*registry);
+  }
+}
 }  // namespace
 
 int FrameLoop::ExecuteSimulationSteps(const float deltaTime, EngineOptions& options, InputSystem* inputSystem) {
@@ -618,6 +625,7 @@ int FrameLoop::ExecuteSimulationSteps(const float deltaTime, EngineOptions& opti
     renderQueue.Clear();
     MaybeSyncPreviewBackdrop(registry_);
     registry_->Update(stepDt);
+    PruneDeadAudioTracks(registry_);
     ++stepsExecuted;
     // Edge-triggered input (pressed/released, wheel) must be observed by exactly one sim step,
     // otherwise a single key press would re-fire on every sub-step of a fast-forwarded frame.
