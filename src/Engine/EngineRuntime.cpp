@@ -30,6 +30,73 @@ SDL_Surface* DownscaleIconSurfaceIfNeeded(SDL_Surface* surface) {
   SDL_DestroySurface(surface);
   return scaled;
 }
+SDL_WindowFlags ComputeWindowFlags(const bool headless, const bool resizable) noexcept {
+  if (headless) {
+    return SDL_WINDOW_HIDDEN;
+  }
+  SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
+  if (resizable) {
+    flags |= SDL_WINDOW_RESIZABLE;
+  }
+  return flags;
+}
+
+SDL_GPUDevice* CreateCompatibleGpuDevice() {
+  const SDL_PropertiesID props = SDL_CreateProperties();
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, true);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, true);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_METALLIB_BOOLEAN, true);
+#ifdef SDL_PROP_GPU_DEVICE_CREATE_SHADERS_WGSL_BOOLEAN
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_WGSL_BOOLEAN, true);
+#endif
+  // Disable optional Vulkan features unused by the 2D renderer for broad Android driver compatibility.
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, false);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_INDIRECT_DRAW_FIRST_INSTANCE_BOOLEAN, false);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, false);
+  SDL_GPUDevice* device = SDL_CreateGPUDeviceWithProperties(props);
+  SDL_DestroyProperties(props);
+  return device;
+}
+
+SDL_Renderer* TryCreateGpuRenderer(SDL_Window* window, SDL_GPUDevice*& outDevice, bool& outOwnsDevice, bool& outIsGpu) {
+  SDL_GPUDevice* device = CreateCompatibleGpuDevice();
+  if (device == nullptr) {
+    return nullptr;
+  }
+
+  const SDL_PropertiesID props = SDL_CreateProperties();
+  SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, SDL_GPU_RENDERER);
+  SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window);
+  SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_GPU_DEVICE_POINTER, device);
+  SDL_Renderer* renderer = SDL_CreateRendererWithProperties(props);
+  SDL_DestroyProperties(props);
+
+  if (renderer == nullptr) {
+    SDL_DestroyGPUDevice(device);
+    return nullptr;
+  }
+
+  outDevice = device;
+  outOwnsDevice = true;
+  outIsGpu = true;
+  const char* driverName = SDL_GetGPUDeviceDriver(outDevice);
+  Logger::Info(std::string("SDL GPU renderer initialized (driver: ") + (driverName ? driverName : "unknown") + ")");
+  return renderer;
+}
+
+SDL_Renderer* CreateFallbackRenderer(SDL_Window* window, const bool headless, const RendererBackend backend) {
+  if (!headless && backend == RendererBackend::AutoGpu) {
+    Logger::Warn("SDL GPU renderer unavailable (" + std::string(SDL_GetError()) +
+                 "); falling back to default 2D renderer.");
+  }
+  SDL_Renderer* renderer = SDL_CreateRenderer(window, (backend == RendererBackend::Software) ? "software" : nullptr);
+  if (renderer == nullptr) {
+    renderer = SDL_CreateRenderer(window, "software");
+  }
+  return renderer;
+}
 }  // namespace
 
 #ifdef OCTARINE_WITH_IMGUI
@@ -61,32 +128,34 @@ bool EngineRuntime::InitSubsystems(const bool headless) {
 }
 
 bool EngineRuntime::CreateWindow(const std::string& title, int width, int height, const bool headless,
-                                 const bool resizable, const bool applyDefaultIcon) {
-  SDL_WindowFlags windowFlags = 0;
-  if (headless) {
-    windowFlags = SDL_WINDOW_HIDDEN;
-  } else {
-    windowFlags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
-    if (resizable) {
-      windowFlags |= SDL_WINDOW_RESIZABLE;
-    }
-  }
-  SDL_CreateWindowAndRenderer(title.c_str(), width, height, windowFlags, &window_, &sdl_renderer_);
-
+                                 const bool resizable, const bool applyDefaultIcon, const RendererBackend backend) {
+  window_ = SDL_CreateWindow(title.c_str(), width, height, ComputeWindowFlags(headless, resizable));
   if (!window_) {
     Logger::Error("SDL_CreateWindow Error: " + std::string(SDL_GetError()));
     return false;
   }
 
+  sdl_renderer_ = nullptr;
+  gpu_device_ = nullptr;
+  owns_gpu_device_ = false;
+  is_gpu_renderer_ = false;
+
+  if (!headless && backend == RendererBackend::AutoGpu) {
+    sdl_renderer_ = TryCreateGpuRenderer(window_, gpu_device_, owns_gpu_device_, is_gpu_renderer_);
+  }
+  if (sdl_renderer_ == nullptr) {
+    sdl_renderer_ = CreateFallbackRenderer(window_, headless, backend);
+  }
   if (!sdl_renderer_) {
     Logger::Error("SDL_CreateRenderer Error: " + std::string(SDL_GetError()));
+    SDL_DestroyWindow(window_);
+    window_ = nullptr;
     return false;
   }
 
   if (!headless && applyDefaultIcon) {
     ApplyDefaultWindowIcon();
   }
-
   return true;
 }
 
@@ -144,6 +213,15 @@ void EngineRuntime::Shutdown() {
     SDL_DestroyRenderer(sdl_renderer_);
     sdl_renderer_ = nullptr;
   }
+
+  // Caller-created GPU device passed via SDL_PROP_RENDERER_CREATE_GPU_DEVICE_POINTER outlives
+  // SDL_DestroyRenderer and must be destroyed explicitly after it.
+  if (owns_gpu_device_ && gpu_device_ != nullptr) {
+    SDL_DestroyGPUDevice(gpu_device_);
+  }
+  gpu_device_ = nullptr;
+  owns_gpu_device_ = false;
+  is_gpu_renderer_ = false;
 
   if (window_) {
     SDL_DestroyWindow(window_);

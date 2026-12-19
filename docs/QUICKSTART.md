@@ -111,13 +111,14 @@ Key verification tools and tests:
 | `src/Tilemap/` | Chunked LDtk tilemaps, IntGrid masks, 2D DDA raycasting, procedural stitching |
 | `src/Lua/Bindings/` | `LuaBinding<T>` headers and 4 split `Register*Bindings.cpp` TUs |
 | `src/Lua/Modules/` | `LuaModuleBinding<M>` free-function domain modules |
-| `src/Renderer/` | SDL3 renderer, `RenderQueue`, `RenderKey`, atlas batching |
+| `src/Renderer/` | SDL3 GPU/2D renderer, `RenderQueue`, `RenderKey`, `MaterialRegistry`, `ShaderReflection`, atlas batching |
 | `src/EventBus/`, `src/Events/` | Type-erased pub/sub event bus and event structs |
 | `src/AssetManager/` | Asset catalog, `.meta` sidecars, manifest baking |
 | `src/Crypto/` | OCPK ChaCha20+Poly1305 encryption and Lua bytecode protection |
 | `src/Debug/`, `src/Dev/` | Dear ImGui debug panels, `DebugMenuRegistry`, `--dev-listen` loopback TCP server |
 | `tests/` | Engine unit and integration test suites (`OCTARINE_ENABLE_TESTS=ON`) |
-| `cmake/`, `scripts/` | Build modules, packaging, license aggregation, project scaffolding, verify scripts |
+| `cmake/`, `scripts/` | Build modules (including `OctarineShaders.cmake`), packaging, license aggregation, shader-tools installers, project scaffolding, verify scripts |
+| `shaders/`, `tools/octarine-shaderc/` | Built-in Slang/GLSL/MSL reference shaders, `shaders/lib/` headers, and host-only offline shader compiler & reflector |
 | `android/` | Gradle host app (multi-ABI, vcpkg Android triplets) |
 | `generated/` (`components.json`, `modules.json`, `systems.json`, `events.json`, `lua_api.smoke.lua`) | Auto-generated API catalogs and EmmyLua stub |
 
@@ -148,6 +149,7 @@ Key verification tools and tests:
 - [`docs/ui-framework.md`](ui-framework.md) — declarative `.oxml` templates, `.oss` stylesheets, and reactive MVVM bindings
 - [`docs/ui-layout.md`](ui-layout.md) — canvas scaling, anchor positioning, flexbox, clipping, nine-slice, and scroll views
 - [`docs/tilemaps.md`](tilemaps.md) — chunked LDtk tilemaps, IntGrid spatial queries, 2D DDA raycasting, stitching, and prop streaming
+- [`docs/shaders-and-materials.md`](shaders-and-materials.md) - SDL 3.4 GPU fragment shaders, Slang/GLSL/HLSL offline pipeline, `.shader.json` reflection, `materials.*`, and hot reload
 - [`docs/dev-tools.md`](dev-tools.md) — `--dev`, `dev.*` panels, LuaLS stubs, `--headless`, frame capture, and `--dev-listen`
 - [`docs/asset-pipeline.md`](asset-pipeline.md) — `.meta` sidecars, bake step, atlases, and audio normalization
 - [`docs/profiling.md`](profiling.md) — profiling build, PerfUtils, `OctarineBenchmarks`, and benchmark dashboard

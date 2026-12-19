@@ -11,6 +11,7 @@ struct RenderQueueStats {
   std::size_t textureSwitches = 0;
   std::size_t blendSwitches = 0;
   std::size_t clipSwitches = 0;
+  std::size_t materialSwitches = 0;
   std::size_t topologySwitches = 0;
   std::size_t totalVertices = 0;
   std::size_t totalIndices = 0;

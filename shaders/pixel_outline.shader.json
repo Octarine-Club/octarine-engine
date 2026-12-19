@@ -1,0 +1,61 @@
+{
+  "backends": {
+    "dxil": {
+      "entrypoint": "main",
+      "file": "pixel_outline.frag.dxil",
+      "override": false
+    },
+    "msl": {
+      "entrypoint": "main0",
+      "file": "pixel_outline.frag.msl",
+      "override": false
+    },
+    "spv": {
+      "entrypoint": "main",
+      "file": "pixel_outline.frag.spv",
+      "override": false
+    }
+  },
+  "content_hash": "sha256:8196b1c2182935873211ec9e884f2fee9e82cb683df16285f3b92f6cfe7c513c",
+  "name": "pixel_outline",
+  "resources": {
+    "num_samplers": 1,
+    "num_storage_buffers": 0,
+    "num_storage_textures": 0,
+    "num_uniform_buffers": 1
+  },
+  "samplers": [
+    {
+      "binding": 0,
+      "name": "u_sprite_tex",
+      "role": "primary",
+      "set": 2
+    }
+  ],
+  "schema_version": 1,
+  "source": "shaders/pixel_outline.slang",
+  "source_lang": "slang",
+  "stage": "fragment",
+  "uniform_buffers": [
+    {
+      "binding": 0,
+      "fields": [
+        {
+          "name": "u_outline_color",
+          "offset": 0,
+          "size": 16,
+          "type": "vec4"
+        },
+        {
+          "name": "u_texel_params",
+          "offset": 16,
+          "size": 16,
+          "type": "vec4"
+        }
+      ],
+      "name": "PixelOutlineBlock",
+      "set": 3,
+      "size": 32
+    }
+  ]
+}

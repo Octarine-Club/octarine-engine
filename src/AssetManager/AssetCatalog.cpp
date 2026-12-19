@@ -21,6 +21,11 @@ namespace fs = std::filesystem;
 
 // Classify a file by extension. `.meta` sidecars and anything unrecognized return nullopt.
 std::optional<AssetType> ClassifyByExtension(const fs::path& path) {
+  std::string filename = path.filename().string();
+  std::transform(filename.begin(), filename.end(), filename.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (filename.ends_with(".shader.json")) return AssetType::Shader;
+
   std::string ext = path.extension().string();
   std::transform(ext.begin(), ext.end(), ext.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -31,6 +36,10 @@ std::optional<AssetType> ClassifyByExtension(const fs::path& path) {
   if (ext == ".oxml") return AssetType::UIView;
   if (ext == ".oss") return AssetType::UIStyle;
   if (ext == ".ldtk" || ext == ".ldtkl") return AssetType::Tilemap;
+  if (ext == ".spv" || ext == ".msl" || ext == ".dxil" || ext == ".metallib" || ext == ".wgsl") {
+    if (filename.find(".override.") != std::string::npos) return std::nullopt;
+    return AssetType::Shader;
+  }
   return std::nullopt;
 }
 
@@ -40,7 +49,7 @@ std::optional<ScaleMode> ParseScaleMode(const std::string& s) {
   return std::nullopt;
 }
 
-// Inverse of toAssetTypeString — parse the manifest's `type` field back to an AssetType.
+// Inverse of toAssetTypeString - parse the manifest's `type` field back to an AssetType.
 std::optional<AssetType> ParseAssetType(const std::string& s) {
   if (s == "texture") return AssetType::Texture;
   if (s == "font") return AssetType::Font;
@@ -48,6 +57,7 @@ std::optional<AssetType> ParseAssetType(const std::string& s) {
   if (s == "ui_view") return AssetType::UIView;
   if (s == "ui_style") return AssetType::UIStyle;
   if (s == "tilemap") return AssetType::Tilemap;
+  if (s == "shader") return AssetType::Shader;
   return std::nullopt;
 }
 
@@ -210,6 +220,7 @@ std::optional<CatalogEntry> ParseManifestEntry(const std::string& id, const sol:
     case AssetType::UIView:
     case AssetType::UIStyle:
     case AssetType::Tilemap:
+    case AssetType::Shader:
       break;
   }
   return entry;
@@ -330,7 +341,8 @@ void ScanCatalogFile(const fs::path& path, sol::state& lua, const std::optional<
     }
     case AssetType::UIView:
     case AssetType::UIStyle:
-    case AssetType::Tilemap: {
+    case AssetType::Tilemap:
+    case AssetType::Shader: {
       CatalogEntry entry;
       entry.type = *type;
       entry.id = ParseSidecarId(sidecar).value_or(path.filename().string());
@@ -504,6 +516,51 @@ void AssetCatalog::UpdateDefaultScaleMode(const ScaleMode newDefault) {
   }
 }
 
+namespace {
+std::string LowerAsciiString(std::string s) {
+  std::transform(s.begin(), s.end(), s.begin(),
+                 [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return s;
+}
+
+std::string NormalizeShaderExt(std::string s) {
+  s = LowerAsciiString(std::move(s));
+  if (!s.empty() && s[0] == '.') s.erase(0, 1);
+  return s;
+}
+
+bool ShouldKeepShaderArtifact(const CatalogEntry& entry, const std::vector<std::string>& lowerAllowed) {
+  if (entry.type != AssetType::Shader) return true;
+  const fs::path p(entry.fullPath);
+  if (LowerAsciiString(p.filename().string()).ends_with(".shader.json")) return true;
+  const std::string ext = NormalizeShaderExt(p.extension().string());
+  return std::find(lowerAllowed.begin(), lowerAllowed.end(), ext) != lowerAllowed.end();
+}
+}  // namespace
+
+std::size_t AssetCatalog::FilterShaderTargets(const std::vector<std::string>& allowedFormats) {
+  if (allowedFormats.empty()) return 0;
+  std::vector<std::string> lowerAllowed;
+  lowerAllowed.reserve(allowedFormats.size());
+  for (const auto& f : allowedFormats) {
+    if (std::string ext = NormalizeShaderExt(f); !ext.empty()) {
+      lowerAllowed.push_back(std::move(ext));
+    }
+  }
+  if (lowerAllowed.empty()) return 0;
+
+  std::size_t removed = 0;
+  for (auto it = entries_.begin(); it != entries_.end();) {
+    if (ShouldKeepShaderArtifact(it->second, lowerAllowed)) {
+      ++it;
+    } else {
+      it = entries_.erase(it);
+      ++removed;
+    }
+  }
+  return removed;
+}
+
 void AssetCatalog::DumpToLog() const {
   for (const auto& [id, entry] : entries_) {
     Logger::Info(std::string("  catalog[") + toAssetTypeString(entry.type) + "] " + id + " -> " + entry.fullPath);
@@ -554,6 +611,7 @@ bool AssetCatalog::WriteManifest(const std::string& outPath, const std::string& 
       case AssetType::UIView:
       case AssetType::UIStyle:
       case AssetType::Tilemap:
+      case AssetType::Shader:
         break;
     }
 

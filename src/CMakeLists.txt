@@ -114,15 +114,20 @@ if (NOT MSVC)
 endif ()
 
 # -----------------------------------------------------------------------------
-# octarine_renderer — render-queue producer drain + SDL_Renderer wrapper.
+# octarine_renderer - render-queue producer drain + SDL_Renderer wrapper.
 # -----------------------------------------------------------------------------
 octarine_library(octarine_renderer
+        Renderer/MaterialRegistry.cpp
         Renderer/Renderer.cpp
         Renderer/RenderQueueStats.cpp
+        Renderer/ShaderReflection.cpp
 )
 target_link_libraries(octarine_renderer PUBLIC
         octarine_core
         octarine_assets
+)
+target_link_libraries(octarine_renderer PRIVATE
+        nlohmann_json::nlohmann_json
 )
 
 # -----------------------------------------------------------------------------
@@ -171,6 +176,7 @@ set(OCTARINE_LUA_SOURCES
         Lua/Modules/GameModuleLuaBinding.cpp
         Lua/Modules/IoModuleLuaBinding.cpp
         Lua/Modules/LogModuleLuaBinding.cpp
+        Lua/Modules/MaterialsModuleLuaBinding.cpp
         Lua/Modules/RegisterAllModules.cpp
         Lua/Modules/SceneModuleLuaBinding.cpp
         Lua/Modules/StorageModuleLuaBinding.cpp
@@ -219,6 +225,7 @@ set(OCTARINE_ENGINE_SOURCES
         Engine/SimulationSystems.cpp
         Engine/EngineRuntime.cpp
         Engine/FrameLoop.cpp
+        Engine/ShaderHotReload.cpp
         Engine/Platform/PlatformPaths.cpp
         Engine/SceneLoader.cpp
         Game/Game.cpp

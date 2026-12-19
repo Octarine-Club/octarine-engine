@@ -64,7 +64,7 @@ rotation purely to anchor its scaling.
 | `x`    | `number`       | `0.5`            | Horizontal anchor, normalized to the entity's bounds. |
 | `y`    | `number`       | `0.5`            | Vertical anchor, normalized to the entity's bounds.   |
 
-Unlike `position` and `scale`, the standalone component is authored **flat** — `x` and `y` at the
+Unlike `position` and `scale`, the standalone component is authored **flat** - `x` and `y` at the
 top level, the same shape it has inside the transform table. The nested `{ value = { x, y } }`
 spelling those two components use is accepted as well, so either reads correctly:
 
@@ -89,12 +89,12 @@ place the anchor outside the bounds, which is a convenient way to make something
 The size the anchor resolves against comes from the entity's `sprite`, else its `square`, else its
 `box_collider`. An entity with none of those has nothing to anchor to and falls back to `position`.
 
-**Omitting the component anchors to the centre of the entity's geometry** — the same point
+**Omitting the component anchors to the centre of the entity's geometry** - the same point
 `{x=0.5, y=0.5}` resolves to. So you only need a `pivot` to move the anchor somewhere other than
 the middle, and rotation behaves identically with or without one.
 
 The anchor is the single point everything agrees on: the sprite and primitive renderers, the
-collision broadphase, the collider debug draw, and — importantly — child entities, which orbit
+collision broadphase, the collider debug draw, and - importantly - child entities, which orbit
 their parent's anchor rather than its top-left corner.
 
 `scale` acts about it too, so an entity grows in place rather than sprawling down and to the right
@@ -109,7 +109,7 @@ a no-op: an unscaled entity never moves because of this.
 > Separately, a child that carries its own geometry under a **rotated** parent moves even at scale
 > `1`. That is a bug fix: the child's anchor previously did not travel through the parent's
 > rotation, so it span about the wrong point. Nothing needs to change in your project, but
-> rotated hierarchies will look different — and correct.
+> rotated hierarchies will look different - and correct.
 
 ### Reading transforms from Lua
 
@@ -155,8 +155,9 @@ Renders a 2D texture from the asset manager.
 | `color_mod`        | `table {r, g, b, a}` | `{255,255,255,255}`| Multiplicative color tint (`0-255`).                 |
 | `alpha`            | `integer`            | `255`              | Convenience alpha override (`0-255`; wins over `color_mod.a`). |
 | `blend_mode`       | `string`             | `"blend"`          | Blend mode (`"none"`, `"blend"`, `"add"`, `"mod"`).  |
+| `material_id`      | `integer`            | `0`                | Custom GPU fragment material slot (`0` = default pipeline, `1..255` = custom material; see [`docs/shaders-and-materials.md`](shaders-and-materials.md)). |
 
-Runtime (`registry.get_sprite(entity)`): `width` (read-only), `height` (read-only), `asset_id` (read-only), `layer`, `color_mod`, `alpha`, `blend_mode`.
+Runtime (`registry.get_sprite(entity)`): `width` (read-only), `height` (read-only), `asset_id` (read-only), `layer`, `color_mod`, `alpha`, `blend_mode`, `material_id`.
 
 ### `animation`
 
@@ -594,11 +595,11 @@ components = { lifetime = 2.5 }                 -- bare number shorthand
 ```
 
 Properties and Methods:
-- `lifetime.duration` — Read/write total duration.
-- `lifetime.remaining_duration` — Read-only remaining time in seconds.
-- `lifetime:extend(seconds)` — Adds additional seconds to the remaining duration.
-- `lifetime:reset()` — Resets remaining duration back to the total `duration`.
-- `lifetime:is_alive()` — Returns true if remaining duration is greater than 0.
+- `lifetime.duration` - Read/write total duration.
+- `lifetime.remaining_duration` - Read-only remaining time in seconds.
+- `lifetime:extend(seconds)` - Adds additional seconds to the remaining duration.
+- `lifetime:reset()` - Resets remaining duration back to the total `duration`.
+- `lifetime:is_alive()` - Returns true if remaining duration is greater than 0.
 
 ---
 

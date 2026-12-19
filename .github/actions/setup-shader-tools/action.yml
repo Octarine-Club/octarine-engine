@@ -1,0 +1,103 @@
+name: Setup Octarine Shader Tools
+description: Download and cache the prebuilt Octarine Engine shader toolchain bundle (octarine-shaderc, slangc, shadercross, glslc, spirv-val)
+
+inputs:
+  version:
+    description: Release tag/version (e.g. 'latest' or '0.4.0')
+    required: false
+    default: latest
+  repo:
+    description: GitHub repository hosting the release assets
+    required: false
+    default: Octarine-Club/octarine-engine
+  dest:
+    description: Local install directory
+    required: false
+    default: ''
+  required:
+    description: Fail the job if no published shader-tools release asset is found
+    required: false
+    default: 'true'
+
+outputs:
+  tools-dir:
+    description: Directory containing bin/ and lib/
+    value: ${{ steps.resolve.outputs.tools_dir }}
+  shaderc:
+    description: Full path to octarine-shaderc executable (empty if unavailable)
+    value: ${{ steps.install.outputs.shaderc }}
+
+runs:
+  using: composite
+  steps:
+    - id: resolve
+      shell: bash
+      run: |
+        case "${{ runner.os }}" in
+          macOS)   plat="macos";   ext="tar.gz" ;;
+          Windows) plat="windows"; ext="zip" ;;
+          *)       plat="linux";   ext="tar.gz" ;;
+        esac
+        dest="${{ inputs.dest }}"
+        if [ -z "$dest" ]; then
+          dest="${HOME}/.cache/octarine/shader-tools"
+        fi
+        echo "platform=${plat}" >> "$GITHUB_OUTPUT"
+        echo "ext=${ext}" >> "$GITHUB_OUTPUT"
+        echo "tools_dir=${dest}" >> "$GITHUB_OUTPUT"
+
+    - id: cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.resolve.outputs.tools_dir }}
+        key: octarine-shader-tools-${{ steps.resolve.outputs.platform }}-${{ inputs.repo }}-${{ inputs.version }}
+
+    - id: install
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -e
+        dest="${{ steps.resolve.outputs.tools_dir }}"
+        plat="${{ steps.resolve.outputs.platform }}"
+        ext="${{ steps.resolve.outputs.ext }}"
+        exe="octarine-shaderc"
+        [ "$plat" = "windows" ] && exe="octarine-shaderc.exe"
+
+        if [ ! -f "${dest}/bin/${exe}" ]; then
+          mkdir -p "$dest"
+          tmp_dir="$(mktemp -d)"
+          pattern="OctarineEngine-*-shader-tools-${plat}.${ext}"
+          dl_ok=0
+          if [ "${{ inputs.version }}" = "latest" ]; then
+            gh release download --repo "${{ inputs.repo }}" --pattern "$pattern" --dir "$tmp_dir" && dl_ok=1 || true
+          else
+            tag="${{ inputs.version }}"
+            [[ "$tag" == v* ]] || tag="v${tag}"
+            gh release download "$tag" --repo "${{ inputs.repo }}" --pattern "$pattern" --dir "$tmp_dir" && dl_ok=1 || true
+          fi
+
+          archive="$(find "$tmp_dir" -maxdepth 1 -type f -name "OctarineEngine-*shader-tools-${plat}.${ext}" | head -n 1)"
+          if [ "$dl_ok" -eq 1 ] && [ -n "$archive" ]; then
+            if [ "$ext" = "zip" ]; then
+              python -m zipfile -e "$archive" "$dest"
+            else
+              tar -xzf "$archive" -C "$dest"
+            fi
+          elif [ "${{ inputs.required }}" = "true" ]; then
+            echo "ERROR: No shader-tools asset matching ${pattern} found in ${{ inputs.repo }} (${{ inputs.version }})."
+            exit 1
+          else
+            echo "::notice::No published shader-tools release asset found yet (${pattern}); continuing without prebuilt bundle."
+          fi
+          rm -rf "$tmp_dir"
+        fi
+
+        if [ -f "${dest}/bin/${exe}" ]; then
+          echo "OCTARINE_SHADER_TOOLS_DIR=${dest}" >> "$GITHUB_ENV"
+          echo "OCTARINE_SHADERC=${dest}/bin/${exe}" >> "$GITHUB_ENV"
+          echo "${dest}/bin" >> "$GITHUB_PATH"
+          echo "shaderc=${dest}/bin/${exe}" >> "$GITHUB_OUTPUT"
+        else
+          echo "shaderc=" >> "$GITHUB_OUTPUT"
+        fi

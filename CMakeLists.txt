@@ -216,6 +216,20 @@ endif ()
 include(cmake/octarine_library.cmake)
 
 # =============================================================================
+# Cross-Platform Shader Compilation Helper (Host-Only CLI with Prebuilt Fallback)
+# =============================================================================
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/OctarineShaders.cmake")
+octarine_compile_shaders(
+    TARGET octarine_shaders
+    SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/palette_flash.slang"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/pixel_outline.slang"
+    OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated_shaders"
+    SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}"
+    INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/lib"
+)
+
+# =============================================================================
 # Engine Libraries
 # =============================================================================
 

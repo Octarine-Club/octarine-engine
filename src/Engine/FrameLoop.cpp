@@ -17,6 +17,7 @@
 #include "Components/ViewportInfo.h"
 #include "ECS/Registry.h"
 #include "Engine/EngineRuntime.h"
+#include "Engine/ShaderHotReload.h"
 #include "EventBus/EventBus.h"
 #include "Events/GamepadButtonEvent.h"
 #include "Events/KeyInputEvent.h"
@@ -29,6 +30,7 @@
 #include "General/Logger.h"
 #include "General/PerfUtils.h"
 #include "Lua/HotReload/ScriptHotReload.h"
+#include "Renderer/MaterialRegistry.h"
 #include "Renderer/RenderQueue.h"
 #include "Renderer/RenderQueueStats.h"
 #include "Renderer/Renderer.h"
@@ -505,26 +507,30 @@ void FrameLoop::SyncAudioGain(const EngineOptions& options) {
 
 void FrameLoop::PollHotReload([[maybe_unused]] const EngineOptions& options, [[maybe_unused]] const float deltaTime) {
 #ifndef OCTARINE_SHIPPED
-  // Run hot reload even when paused — authors iterate code with the game paused all the time,
+  // Run hot reload even when paused - authors iterate code with the game paused all the time,
   // and the swap is cheap. Uses real deltaTime (not time-scaled) so the poll cadence is stable.
-  if (options.hotReloadEnabled) {
-    if (auto* hotReload = registry_->TryGet<ScriptHotReload>()) {
-      hotReload->Tick(*registry_, lua_, deltaTime, options.hotReloadPollSeconds);
+  if (!options.hotReloadEnabled) return;
+  if (auto* hotReload = registry_->TryGet<ScriptHotReload>()) {
+    hotReload->Tick(*registry_, lua_, deltaTime, options.hotReloadPollSeconds);
+  }
+  if (auto* assetReload = registry_->TryGet<AssetHotReload>()) {
+    auto& ctx = registry_->Get<EngineContext>();
+    assetReload->Tick(registry_->Get<AssetManager>(), ctx.sdlRenderer, ctx.mixer, deltaTime,
+                      options.hotReloadPollSeconds);
+  }
+  if (auto* shaderReload = registry_->TryGet<ShaderHotReload>()) {
+    if (auto* materials = registry_->TryGet<MaterialRegistry>()) {
+      shaderReload->Tick(*materials, registry_->TryGet<AssetManager>(), deltaTime, options.hotReloadPollSeconds);
     }
-    if (auto* assetReload = registry_->TryGet<AssetHotReload>()) {
-      auto& ctx = registry_->Get<EngineContext>();
-      assetReload->Tick(registry_->Get<AssetManager>(), ctx.sdlRenderer, ctx.mixer, deltaTime,
-                        options.hotReloadPollSeconds);
-    }
-    if (auto* uiRuntime = registry_->TryGet<UIRuntime>()) {
-      uiRuntime->PollHotReload(deltaTime, options.hotReloadPollSeconds);
-    }
-    if (auto* uiPreviewer = registry_->TryGet<UIPreviewer>()) {
-      uiPreviewer->PollMockHotReload(deltaTime, options.hotReloadPollSeconds);
-    }
-    if (auto* tilemap = registry_->TryGet<TilemapSystem>()) {
-      tilemap->PollHotReload(*registry_, deltaTime, options.hotReloadPollSeconds);
-    }
+  }
+  if (auto* uiRuntime = registry_->TryGet<UIRuntime>()) {
+    uiRuntime->PollHotReload(deltaTime, options.hotReloadPollSeconds);
+  }
+  if (auto* uiPreviewer = registry_->TryGet<UIPreviewer>()) {
+    uiPreviewer->PollMockHotReload(deltaTime, options.hotReloadPollSeconds);
+  }
+  if (auto* tilemap = registry_->TryGet<TilemapSystem>()) {
+    tilemap->PollHotReload(*registry_, deltaTime, options.hotReloadPollSeconds);
   }
 #endif
 }

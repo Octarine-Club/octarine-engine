@@ -43,6 +43,7 @@ DefaultPresentationMode=expand   # 'expand', 'letterbox', 'integer_scale', or 's
 DefaultScalingMode=nearest       # 'nearest', 'linear', or 'pixelart'
 FpsTarget=60                     # frame-rate cap; 0 = uncapped (default 60)
 AngleUnit=degrees                # 'degrees' (default) or 'radians'
+RendererBackend=gpu              # 'gpu' (default), 'auto', 'standard', or 'software'
 ```
 
 `AngleUnit` controls the unit applied at every Lua boundary (`rotation` in entity tables, `set_rotation()`, and the `rotation` component's `value`). Internal engine storage is always radians. Because `AngleUnit` defaults to `degrees`, scripts written in radians must set `AngleUnit=radians`.
@@ -138,6 +139,7 @@ rb.velocity.y = 0
 | `set_position(entity, x, y)` | Teleports entity |
 | `set_rotation(entity, angle)` | Sets rotation in `AngleUnit` |
 | `set_sprite_src_rect(entity, x, y)` | Updates sprite source rectangle origin |
+| `set_sprite_material(entity, material_id)` / `get_sprite_material(entity)` | Assign or read a custom shader material ID (`0..255`, `0` = default pipeline) |
 | `are_colliding(e1, e2)` | Returns `true` if `e1` and `e2` are currently overlapping |
 | `load_scene(path)` / `reload_scene()` / `stop_scene()` / `clear_scene()` | Deferred scene transition and cleanup |
 | `load_asset(table)` / `acquire_scene_assets(scene)` / `get_asset_path(rel)` | Load or resolve project assets |
@@ -221,6 +223,7 @@ Action bindings persist across `load_scene()` / `reload_scene()`; `input.on_*` c
 - **`dev` / `ImGui`:** Non-shipped builds expose `ImGui.*`, `script.on_debug_gui(self, entity)`, and engine-wide `dev.*` helpers (`dev.register_panel`, `dev.register_action`, `dev.register_toggle`, `dev.watch`, `dev.select_entity`). See [`docs/dev-tools.md`](dev-tools.md).
 - **`ui`:** Declarative `.oxml`/`.oss` UI framework (`ui.mount`, `ui.observable`, `ui.register_widget`, `ui.debug_draw`) and procedural layout helpers (`ui.canvas`, `ui.anchor`, `ui.flex`, `ui.box`, `ui.clip`, `ui.nine_slice`, `ui.scroll`, `ui.focus`, `ui.get_focused`). See [`docs/ui-framework.md`](ui-framework.md) and [`docs/ui-layout.md`](ui-layout.md).
 - **`tilemap`:** Infinite chunked LDtk tilemaps, IntGrid masks, 2D DDA raycasting, circle/AABB resolution, and procedural stitching. See [`docs/tilemaps.md`](tilemaps.md).
+- **`materials`:** Custom SDL 3.4 GPU fragment shaders, pooled material slots (`1..255`), `.shader.json` reflection-driven named parameters (`materials.set_param`, `materials.set_param_texture`), dev-only `materials.reload_shader`, extra sampler bindings, zero-allocation 256-byte `std140` uniform updates, per-layer default materials, and fullscreen post-process passes. See [`docs/shaders-and-materials.md`](shaders-and-materials.md).
 
 ---
 

@@ -4,6 +4,8 @@
 
 #include <string>
 
+#include "Game/EngineOptions.h"
+
 class GameConfig;
 class Renderer;
 
@@ -29,10 +31,15 @@ class EngineRuntime {
   // failure so Game::Initialize can abort. When `headless` is true, sets SDL dummy video/audio hints.
   [[nodiscard]] bool InitSubsystems(bool headless = false);
 
-  // Create the window + accelerated renderer (resizable, or hidden when `headless` is true).
+  // Create the window + renderer (3-tier fallback: SDL_GPU_RENDERER -> standard -> software;
+  // skips GPU when `headless` is true or `Standard`/`Software` is requested).
   // Returns false on failure; on success Window()/SdlRenderer() are non-null.
   [[nodiscard]] bool CreateWindow(const std::string& title, int width, int height, bool headless = false,
-                                  bool resizable = true, bool applyDefaultIcon = true);
+                                  bool resizable = true, bool applyDefaultIcon = true,
+                                  RendererBackend backend = RendererBackend::AutoGpu);
+
+  [[nodiscard]] bool IsGpuRenderer() const noexcept { return is_gpu_renderer_; }
+  [[nodiscard]] SDL_GPUDevice* GpuDevice() const noexcept { return gpu_device_; }
 
   // Set or replace the window icon from an in-memory PNG payload.
   // Returns false on invalid input or decoding failure.
@@ -59,4 +66,7 @@ class EngineRuntime {
  private:
   SDL_Window* window_ = nullptr;
   SDL_Renderer* sdl_renderer_ = nullptr;
+  SDL_GPUDevice* gpu_device_ = nullptr;
+  bool owns_gpu_device_ = false;
+  bool is_gpu_renderer_ = false;
 };

@@ -17,7 +17,7 @@ When `--dev` is active (`oct_dev_mode == true` in Lua):
 - **ImGui overlays** and `dev.*` panels are enabled (`player-debug` and presets built with `OCTARINE_WITH_IMGUI=ON`).
 - **LuaLS stubs refresh automatically:** On launch, `LuaApiManifest` writes `<assets>/types/octarine_api.lua` from the live `sol::state` so editors using Lua Language Server get autocomplete for engine globals, components, `ui`, `tilemap`, `input`, `dev`, and `ImGui`.
 - **Override Lua API dump path:** Set `OCTARINE_DUMP_LUA_API=<path>` (or `OCTARINE_DUMP_LUA_API=1` to write `lua_api.lua` in the working directory) on any non-shipped run to export the stub manually.
-- **Hot reload:** Non-shipped runs poll `ScriptHotReload`, `AssetHotReload`, `UIRuntime`, and `TilemapSystem` each frame so edits to Lua scripts, textures/assets, `.oxml`/`.oss`, and LDtk maps apply live.
+- **Hot reload:** Non-shipped runs poll `ScriptHotReload`, `AssetHotReload`, `ShaderHotReload`, `UIRuntime`, and `TilemapSystem` each frame so edits to Lua scripts, textures/assets, shaders (`.slang`/`.glsl`/`.frag`/`.hlsl` via async `octarine-shaderc` or compiled `.shader.json`/`.frag.*` artifacts, plus manual `materials.reload_shader`), `.oxml`/`.oss`, and LDtk maps apply live.
 
 > [!NOTE]
 > Use `--scripts-dir <dir>` to override the directory watched/loaded for Lua scripts, or `--use-manifest` to force baked manifest asset loading in a dev player.

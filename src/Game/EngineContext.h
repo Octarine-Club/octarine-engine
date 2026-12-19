@@ -15,6 +15,7 @@ struct MIX_Mixer;
 class AssetManager;
 class EventBus;
 class GameConfig;
+class MaterialRegistry;
 struct PerformanceStats;
 namespace octarine {
 struct UserSettings;
@@ -26,6 +27,7 @@ struct EngineContext {
   MIX_Mixer* mixer = nullptr;
   EventBus* eventBus = nullptr;
   AssetManager* assets = nullptr;
+  MaterialRegistry* materials = nullptr;
   GameConfig* config = nullptr;
   octarine::UserSettings* userSettings = nullptr;
   const PerformanceStats* perfStats = nullptr;

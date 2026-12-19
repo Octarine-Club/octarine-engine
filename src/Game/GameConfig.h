@@ -128,6 +128,7 @@ class GameConfig {
   void SetDebugOverlayBackgroundColor(const std::string& color);
   void SetAngleUnit(const std::string& unit);
   void SetRenderQueueCapacity(int capacity);
+  void SetRendererBackend(const std::string& backend);
   // Runtime override of the compile-time default log level. Invoked from LoadConfig; pushes the
   // value straight into spdlog via Logger::SetLevel, so subsequent Logger calls honor it.
   void SetLogLevel(const std::string& logLevel);

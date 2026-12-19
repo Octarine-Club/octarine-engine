@@ -1,5 +1,7 @@
 #include "Lua/Modules/EntityModuleLuaBinding.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <glm/glm.hpp>
 #include <string>
 #include <tuple>
@@ -116,6 +118,20 @@ void SetSpriteWorldSize(Registry* registry, const Entity entity, const float wid
     sp.width = width;
     sp.height = height;
   }
+}
+
+void SetSpriteMaterial(Registry* registry, const Entity entity, const int materialId) {
+  if (registry != nullptr && registry->IsAlive(entity) && registry->HasComponent<SpriteComponent>(entity)) {
+    registry->GetComponent<SpriteComponent>(entity).materialId =
+        static_cast<std::uint8_t>(std::clamp(materialId, 0, 255));
+  }
+}
+
+int GetSpriteMaterial(Registry* registry, const Entity entity) {
+  if (registry != nullptr && registry->IsAlive(entity) && registry->HasComponent<SpriteComponent>(entity)) {
+    return static_cast<int>(registry->GetComponent<SpriteComponent>(entity).materialId);
+  }
+  return 0;
 }
 
 std::tuple<float, float, float, float> GetSpriteSrcRect(Registry* registry, const Entity entity) {
@@ -296,6 +312,11 @@ void LuaModuleBinding<EntityModule>::install(sol::state& lua, LuaBindingContext&
       lua, "set_sprite_region",
       [&ctx](const Entity entity, const std::string& assetId, const float x, const float y, const float w,
              const float h) { SetSpriteRegion(ctx.GetRegistry(), entity, assetId, x, y, w, h); });
+  LuaSchemaRegistry::SetFunction(lua, "set_sprite_material", [&ctx](const Entity entity, const int materialId) {
+    SetSpriteMaterial(ctx.GetRegistry(), entity, materialId);
+  });
+  LuaSchemaRegistry::SetFunction(lua, "get_sprite_material",
+                                 [&ctx](const Entity entity) { return GetSpriteMaterial(ctx.GetRegistry(), entity); });
   LuaSchemaRegistry::SetFunction(lua, "get_entity_children", [&ctx](sol::this_state state, const Entity entity) {
     return GetEntityChildren(state, ctx.GetRegistry(), entity);
   });

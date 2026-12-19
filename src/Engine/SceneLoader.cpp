@@ -20,6 +20,7 @@
 #include "General/Logger.h"
 #include "Lua/HotReload/ScriptHotReload.h"
 #include "Lua/LuaEntityLoader.h"
+#include "Renderer/MaterialRegistry.h"
 #include "Renderer/RenderQueue.h"
 #include "Renderer/SpriteRenderCache.h"
 #include "Systems/InputSystem.h"
@@ -286,6 +287,11 @@ void SceneLoader::clearSceneEntities() {
   }
   if (auto* renderQueue = registry_->TryGet<RenderQueue>()) {
     renderQueue->Clear();
+    renderQueue->ResetLayerYSort();
+    renderQueue->ResetLayerMaterials();
+  }
+  if (auto* materialRegistry = registry_->TryGet<MaterialRegistry>()) {
+    materialRegistry->ClearMaterials();
   }
   // Drop cached SDL_Texture* lookups for entities that were just cleared; the next sprite-emit
   // pass repopulates as entities are recreated.

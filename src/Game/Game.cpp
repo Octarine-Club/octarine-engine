@@ -39,6 +39,7 @@
 #include "ECS/Registry.h"
 #include "Engine/EngineBootstrap.h"
 #include "Engine/Platform/PlatformPaths.h"
+#include "Engine/ShaderHotReload.h"
 #include "Engine/SimulationSystems.h"
 #include "Events/KeyInputEvent.h"
 #include "Events/MouseInputEvent.h"
@@ -49,6 +50,7 @@
 #include "General/PerfUtils.h"
 #include "General/Rect.h"
 #include "Project/ProjectIni.h"
+#include "Renderer/MaterialRegistry.h"
 #include "Renderer/RenderQueue.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/SpriteRenderCache.h"
@@ -171,6 +173,8 @@ Game::~Game() {
 namespace {
 constexpr const char* kHeadlessEnvVar = "OCTARINE_HEADLESS";
 constexpr const char* kFailOnLuaErrorEnvVar = "OCTARINE_FAIL_ON_LUA_ERROR";
+constexpr const char* kRendererBackendEnvVar = "OCTARINE_RENDERER_BACKEND";
+constexpr const char* kGpuRendererEnvVar = "OCTARINE_GPU_RENDERER";
 constexpr const char* kSavePathEnvVar = "OCTARINE_SAVE_PATH";
 constexpr const char* kDefaultOrgName = "Octarine";
 constexpr const char* kDefaultAppName = "Engine";
@@ -200,6 +204,34 @@ bool CheckBoolEnv(const char* name) {
 
 bool CheckHeadlessEnv() { return CheckBoolEnv(kHeadlessEnvVar); }
 bool CheckFailOnLuaErrorEnv() { return CheckBoolEnv(kFailOnLuaErrorEnvVar); }
+
+std::optional<RendererBackend> CheckRendererBackendEnv() {
+#ifdef _MSC_VER
+  char* envVal = nullptr;
+  size_t envLen = 0;
+  if (_dupenv_s(&envVal, &envLen, kRendererBackendEnvVar) == 0 && envVal != nullptr) {
+    const std::string s(envVal);
+    free(envVal);
+    if (const auto parsed = ParseRendererBackend(s)) return parsed;
+  }
+  if (_dupenv_s(&envVal, &envLen, kGpuRendererEnvVar) == 0 && envVal != nullptr) {
+    const std::string s(envVal);
+    free(envVal);
+    if (s == "0" || s == "false") return RendererBackend::Standard;
+    if (s == "1" || s == "true") return RendererBackend::AutoGpu;
+  }
+#else
+  if (const char* envVal = std::getenv(kRendererBackendEnvVar)) {
+    if (const auto parsed = ParseRendererBackend(envVal)) return parsed;
+  }
+  if (const char* gpuVal = std::getenv(kGpuRendererEnvVar)) {
+    const std::string_view sv(gpuVal);
+    if (sv == "0" || sv == "false") return RendererBackend::Standard;
+    if (sv == "1" || sv == "true") return RendererBackend::AutoGpu;
+  }
+#endif
+  return std::nullopt;
+}
 
 uint64_t LatestScriptErrorSeq() {
   const auto errs = Logger::RecentScriptErrors();
@@ -439,6 +471,12 @@ bool Game::Initialize(const std::string& assetPath) {
   if (headless_) {
     ApplyHeadlessOptions(gameConfig.GetEngineOptions());
   }
+  if (const auto envBackend = CheckRendererBackendEnv()) {
+    gameConfig.GetEngineOptions().rendererBackend = *envBackend;
+  }
+  if (renderer_backend_override_.has_value()) {
+    gameConfig.GetEngineOptions().rendererBackend = *renderer_backend_override_;
+  }
 
   if (!CreateWindowAndScene(projectLoaded)) {
     return false;
@@ -590,8 +628,9 @@ bool Game::CreateWindowAndScene(bool projectLoaded) {
   }
 #endif
   const bool resizable = gameConfig.GetEngineOptions().windowResizable;
+  const RendererBackend backend = gameConfig.GetEngineOptions().rendererBackend;
   const bool hasProjectIcon = projectLoaded && HasProjectWindowIcon(*registry_, gameConfig);
-  if (!runtime_.CreateWindow(title, initialWidth, initialHeight, headless_, resizable, !hasProjectIcon)) {
+  if (!runtime_.CreateWindow(title, initialWidth, initialHeight, headless_, resizable, !hasProjectIcon, backend)) {
     return false;
   }
 
@@ -775,6 +814,14 @@ void Game::Destroy() {
   // SDL_Quit so any remaining sol::* refs in engine or downstream octarine_game_module singletons
   // or systems safely call luaL_unref on a live lua_State*, and SDL-backed systems can destroy
   // their handles while SDL is still live.
+  if (renderer_ != nullptr) {
+    renderer_->SetMaterialRegistry(nullptr);
+  }
+  if (registry_) {
+    if (auto* materials = registry_->TryGet<MaterialRegistry>()) {
+      materials->DestroyAll();
+    }
+  }
   frame_loop_.reset();
   scene_loader_.reset();
   registry_.reset();
@@ -883,6 +930,7 @@ void RegisterEventAndHotReloadSingletons(Registry& registry, const std::unique_p
   game_module::RegisterEventSystems(registry, eventBus);
   registry.Set<ScriptHotReload>(ScriptHotReload());
   registry.Set<AssetHotReload>(AssetHotReload());
+  registry.Set<ShaderHotReload>(ShaderHotReload());
 }
 
 #ifndef OCTARINE_SHIPPED
@@ -1038,6 +1086,9 @@ bool Game::CaptureFrameToFile(const std::string& path) {
 SystemId Game::SetupLuaBindingsAndCatalog(GameConfig& gameConfig) {
   engine_bootstrap::InstallCoreSingletons(*registry_, registry_->Get<EngineContext>(), gameConfig.windowWidth,
                                           gameConfig.windowHeight, /*withFramePathCaches=*/true, &lua);
+  if (renderer_ != nullptr) {
+    renderer_->SetMaterialRegistry(registry_->TryGet<MaterialRegistry>());
+  }
 
   auto scriptSystem = registry_->RegisterSystem<ScriptComponent>(ScriptSystem());
   auto& inputSystem = engine_bootstrap::InstallInputSystem(*registry_, event_bus_);

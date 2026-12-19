@@ -1,0 +1,68 @@
+{
+  "backends": {
+    "dxil": {
+      "entrypoint": "main",
+      "file": "palette_flash.frag.dxil",
+      "override": false
+    },
+    "msl": {
+      "entrypoint": "main0",
+      "file": "palette_flash.frag.msl",
+      "override": false
+    },
+    "spv": {
+      "entrypoint": "main",
+      "file": "palette_flash.frag.spv",
+      "override": false
+    }
+  },
+  "content_hash": "sha256:5194681e63685f522cea52700f4ff9738996c72b5ca1d39cdbf3f5eed7f21956",
+  "name": "palette_flash",
+  "resources": {
+    "num_samplers": 2,
+    "num_storage_buffers": 0,
+    "num_storage_textures": 0,
+    "num_uniform_buffers": 1
+  },
+  "samplers": [
+    {
+      "binding": 0,
+      "name": "u_sprite_tex",
+      "role": "primary",
+      "set": 2
+    },
+    {
+      "binding": 1,
+      "extra_slot": 0,
+      "name": "u_palette_lut",
+      "role": "extra",
+      "set": 2
+    }
+  ],
+  "schema_version": 1,
+  "source": "shaders/palette_flash.slang",
+  "source_lang": "slang",
+  "stage": "fragment",
+  "uniform_buffers": [
+    {
+      "binding": 0,
+      "fields": [
+        {
+          "name": "u_flash_color_amt",
+          "offset": 0,
+          "size": 16,
+          "type": "vec4"
+        },
+        {
+          "name": "u_lut_params",
+          "offset": 16,
+          "size": 16,
+          "type": "vec4"
+        }
+      ],
+      "name": "PaletteFlashBlock",
+      "set": 3,
+      "size": 32
+    }
+  ]
+}

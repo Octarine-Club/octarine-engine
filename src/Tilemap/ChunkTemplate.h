@@ -85,6 +85,7 @@ struct TileLayerMesh {
   SDL_Texture* cachedTexture = nullptr;
   unsigned int renderLayer = 0;
   float renderDepth = 0.0f;
+  std::uint8_t materialId = 0;
 
   [[nodiscard]] const std::vector<SDL_Vertex>& Vertices() const noexcept {
     return geometry_ ? geometry_->localVertices : EmptyVertices();

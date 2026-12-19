@@ -81,6 +81,7 @@ class Game : public LuaBindingContext {
   void SetUseManifest(bool useManifest) { use_manifest_ = useManifest; }
   void SetHeadless(bool headless) { headless_ = headless; }
   [[nodiscard]] bool IsHeadless() const { return headless_; }
+  void SetRendererBackendOverride(RendererBackend backend) noexcept { renderer_backend_override_ = backend; }
   void SetDevMode(bool dev) { dev_mode_ = dev; }
   [[nodiscard]] bool IsDevMode() const { return dev_mode_; }
   void SetQuitOnError(bool quitOnError) { quit_on_error_ = quitOnError; }
@@ -179,6 +180,7 @@ class Game : public LuaBindingContext {
   bool bake_mode_ = false;
   bool use_manifest_ = false;
   bool headless_ = false;
+  std::optional<RendererBackend> renderer_backend_override_{};
   bool dev_mode_ = false;
   bool quit_on_error_ = false;
   bool has_fatal_error_ = false;

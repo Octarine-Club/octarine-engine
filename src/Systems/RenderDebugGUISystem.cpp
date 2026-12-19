@@ -304,6 +304,7 @@ void RenderDebugGUISystem::Render(Registry* registry, SDL_Renderer* renderer, co
   }
 
   ImGui::Render();
+  SDL_SetGPURenderState(renderer, nullptr);
   ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
 }
 

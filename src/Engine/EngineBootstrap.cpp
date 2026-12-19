@@ -27,6 +27,7 @@
 #include "Lua/Bindings/RegisterAllBindings.h"
 #include "Lua/HotReload/ScriptHotReload.h"
 #include "Lua/Modules/RegisterAllModules.h"
+#include "Renderer/MaterialRegistry.h"
 #include "Renderer/RenderQueue.h"
 #include "Renderer/SpriteRenderCache.h"
 #include "Systems/InputSystem.h"
@@ -113,6 +114,7 @@ void InstallCoreSingletons(Registry& registry, EngineContext& context, const int
   registry.Set<CameraComponent>(CameraComponent{camera});
   registry.Set<TilemapSystem>(TilemapSystem());
   auto& assetManager = registry.Set<AssetManager>(AssetManager());
+  auto& materialRegistry = registry.Set<MaterialRegistry>(MaterialRegistry(context.sdlRenderer, &assetManager));
   registry.Set<ViewportInfo>(ViewportInfo{0, 0, static_cast<float>(windowWidth), static_cast<float>(windowHeight)});
   if (withFramePathCaches) {
     // Entity-keyed backend-handle caches (SpriteRenderCache for SDL_Texture*,
@@ -121,10 +123,11 @@ void InstallCoreSingletons(Registry& registry, EngineContext& context, const int
     registry.Set<AudioTrackCache>(AudioTrackCache());
   }
 
-  // Publish the now-live AssetManager onto the context so consumers reach it without a
-  // separate Registry::Get<AssetManager>() round-trip. Caller is responsible for the other
+  // Publish the now-live AssetManager and MaterialRegistry onto the context so consumers reach
+  // them without a separate Registry::Get round-trip. Caller is responsible for the other
   // context fields (sdlRenderer/sdlWindow/eventBus/mixer/config).
   context.assets = &assetManager;
+  context.materials = &materialRegistry;
 
   // Store AssetManager in the Lua registry so C-functions (like LuaDofileViaSDL) can access it
   // and resolve scripts transparently from asset_bundle.pak.
