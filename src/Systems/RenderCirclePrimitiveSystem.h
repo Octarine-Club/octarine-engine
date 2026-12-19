@@ -27,7 +27,7 @@ class RenderCirclePrimitiveSystem : public RenderPrimitiveBase {
     const float sortDepth = circle.isFixed ? circle.position.y : (worldCenter.y + ry);
 
     auto& cmd = renderQueue_->EmplaceCircle(static_cast<unsigned int>(std::max(0, circle.layer)), sortDepth, nullptr,
-                                            circle.blendMode);
+                                            circle.blendMode, /*clipId=*/0, circle.materialId);
     cmd.center = {screenCenter.x, screenCenter.y};
     cmd.radiusX = ToScreenLength(rx, circle.isFixed);
     cmd.radiusY = ToScreenLength(ry, circle.isFixed);

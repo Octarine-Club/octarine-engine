@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
 #include <sol/sol.hpp>
 #include <string>
 #include <string_view>
@@ -26,6 +28,7 @@ struct LuaBinding<TrianglePrimitiveComponent> {
     const auto filled = SafeGetOptionalValue<bool>(t, "filled", true);
     TrianglePrimitiveComponent tri(p1, p2, p3, layer, color, fixed, filled, thickness);
     tri.blendMode = octarine::BlendModeFromString(SafeGetOptionalValue<std::string>(t, "blend_mode", "blend"));
+    tri.materialId = static_cast<std::uint8_t>(std::clamp(SafeGetOptionalValue<int>(t, "material_id", 0), 0, 255));
     return tri;
   }
 
@@ -39,6 +42,11 @@ struct LuaBinding<TrianglePrimitiveComponent> {
         sol::property([](const TrianglePrimitiveComponent& tr) { return octarine::ToString(tr.blendMode); },
                       [](TrianglePrimitiveComponent& tr, const std::string_view mode) {
                         tr.blendMode = octarine::BlendModeFromString(mode, tr.blendMode);
+                      }),
+        "material_id",
+        sol::property([](const TrianglePrimitiveComponent& tr) { return static_cast<int>(tr.materialId); },
+                      [](TrianglePrimitiveComponent& tr, const int id) {
+                        tr.materialId = static_cast<std::uint8_t>(std::clamp(id, 0, 255));
                       }));
   }
 };

@@ -6,11 +6,16 @@
 #include <string>
 #include <tuple>
 
+#include "Components/CapsulePrimitiveComponent.h"
+#include "Components/CirclePrimitiveComponent.h"
+#include "Components/LinePrimitiveComponent.h"
 #include "Components/NameComponent.h"
 #include "Components/PositionComponent.h"
 #include "Components/RotationComponent.h"
 #include "Components/SpriteComponent.h"
+#include "Components/SquarePrimitiveComponent.h"
 #include "Components/TextLabelComponent.h"
+#include "Components/TrianglePrimitiveComponent.h"
 #include "ECS/Query.h"
 #include "ECS/Registry.h"
 #include "General/AngleUnit.h"
@@ -130,6 +135,43 @@ void SetSpriteMaterial(Registry* registry, const Entity entity, const int materi
 int GetSpriteMaterial(Registry* registry, const Entity entity) {
   if (registry != nullptr && registry->IsAlive(entity) && registry->HasComponent<SpriteComponent>(entity)) {
     return static_cast<int>(registry->GetComponent<SpriteComponent>(entity).materialId);
+  }
+  return 0;
+}
+
+template <typename T>
+void AssignMaterialIfPresent(Registry* registry, const Entity entity, const std::uint8_t clamped) {
+  if (registry->HasComponent<T>(entity)) {
+    registry->GetComponent<T>(entity).materialId = clamped;
+  }
+}
+
+void SetPrimitiveMaterial(Registry* registry, const Entity entity, const int materialId) {
+  if (registry == nullptr || !registry->IsAlive(entity)) return;
+  const auto clamped = static_cast<std::uint8_t>(std::clamp(materialId, 0, 255));
+  AssignMaterialIfPresent<SquarePrimitiveComponent>(registry, entity, clamped);
+  AssignMaterialIfPresent<CirclePrimitiveComponent>(registry, entity, clamped);
+  AssignMaterialIfPresent<LinePrimitiveComponent>(registry, entity, clamped);
+  AssignMaterialIfPresent<TrianglePrimitiveComponent>(registry, entity, clamped);
+  AssignMaterialIfPresent<CapsulePrimitiveComponent>(registry, entity, clamped);
+}
+
+int GetPrimitiveMaterial(Registry* registry, const Entity entity) {
+  if (registry == nullptr || !registry->IsAlive(entity)) return 0;
+  if (registry->HasComponent<SquarePrimitiveComponent>(entity)) {
+    return static_cast<int>(registry->GetComponent<SquarePrimitiveComponent>(entity).materialId);
+  }
+  if (registry->HasComponent<CirclePrimitiveComponent>(entity)) {
+    return static_cast<int>(registry->GetComponent<CirclePrimitiveComponent>(entity).materialId);
+  }
+  if (registry->HasComponent<LinePrimitiveComponent>(entity)) {
+    return static_cast<int>(registry->GetComponent<LinePrimitiveComponent>(entity).materialId);
+  }
+  if (registry->HasComponent<TrianglePrimitiveComponent>(entity)) {
+    return static_cast<int>(registry->GetComponent<TrianglePrimitiveComponent>(entity).materialId);
+  }
+  if (registry->HasComponent<CapsulePrimitiveComponent>(entity)) {
+    return static_cast<int>(registry->GetComponent<CapsulePrimitiveComponent>(entity).materialId);
   }
   return 0;
 }
@@ -317,6 +359,12 @@ void LuaModuleBinding<EntityModule>::install(sol::state& lua, LuaBindingContext&
   });
   LuaSchemaRegistry::SetFunction(lua, "get_sprite_material",
                                  [&ctx](const Entity entity) { return GetSpriteMaterial(ctx.GetRegistry(), entity); });
+  LuaSchemaRegistry::SetFunction(lua, "set_primitive_material", [&ctx](const Entity entity, const int materialId) {
+    SetPrimitiveMaterial(ctx.GetRegistry(), entity, materialId);
+  });
+  LuaSchemaRegistry::SetFunction(lua, "get_primitive_material", [&ctx](const Entity entity) {
+    return GetPrimitiveMaterial(ctx.GetRegistry(), entity);
+  });
   LuaSchemaRegistry::SetFunction(lua, "get_entity_children", [&ctx](sol::this_state state, const Entity entity) {
     return GetEntityChildren(state, ctx.GetRegistry(), entity);
   });

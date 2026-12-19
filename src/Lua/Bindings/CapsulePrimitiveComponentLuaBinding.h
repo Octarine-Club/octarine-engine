@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
 #include <sol/sol.hpp>
 #include <string>
 #include <string_view>
@@ -27,6 +29,7 @@ struct LuaBinding<CapsulePrimitiveComponent> {
     CapsulePrimitiveComponent cap(start, end, layer, radius, color, fixed, filled, thickness);
     cap.blendMode = octarine::BlendModeFromString(SafeGetOptionalValue<std::string>(t, "blend_mode", "blend"));
     cap.fillRatio = SafeGetOptionalValue<float>(t, "fill_ratio", 1.0f);
+    cap.materialId = static_cast<std::uint8_t>(std::clamp(SafeGetOptionalValue<int>(t, "material_id", 0), 0, 255));
     return cap;
   }
 
@@ -40,6 +43,11 @@ struct LuaBinding<CapsulePrimitiveComponent> {
         sol::property([](const CapsulePrimitiveComponent& cp) { return octarine::ToString(cp.blendMode); },
                       [](CapsulePrimitiveComponent& cp, const std::string_view mode) {
                         cp.blendMode = octarine::BlendModeFromString(mode, cp.blendMode);
+                      }),
+        "material_id",
+        sol::property([](const CapsulePrimitiveComponent& cp) { return static_cast<int>(cp.materialId); },
+                      [](CapsulePrimitiveComponent& cp, const int id) {
+                        cp.materialId = static_cast<std::uint8_t>(std::clamp(id, 0, 255));
                       }));
   }
 };

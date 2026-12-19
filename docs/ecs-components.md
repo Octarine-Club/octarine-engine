@@ -188,8 +188,9 @@ Renders a colored rectangle (optionally rounded, bordered, or filled partially a
 | `corner_radius`    | `number`             | `0`                    | Corner rounding radius in pixels.                     |
 | `fill_ratio`       | `number`             | `1.0`                  | Horizontal fill fraction (`0.0..1.0`).                |
 | `blend_mode`       | `string`             | `"blend"`              | Blend mode (`"none"`, `"blend"`, `"add"`, `"mod"`).   |
+| `material_id`      | `integer`            | `0`                    | Custom GPU fragment material slot (`0..255`, `0` = default pipeline). |
 
-Runtime (`registry.get_square(entity)`): exposes `width`, `height`, `color`, `position`, `layer`, `is_fixed`, `border_thickness`, `border_color`, `track_color`, `corner_radius`, `fill_ratio`, `blend_mode`.
+Runtime (`registry.get_square(entity)`): exposes `width`, `height`, `color`, `position`, `layer`, `is_fixed`, `border_thickness`, `border_color`, `track_color`, `corner_radius`, `fill_ratio`, `blend_mode`, `material_id`.
 
 ### `circle`
 
@@ -205,6 +206,7 @@ Renders a filled or outlined circle.
 | `fixed`      | `boolean`            | `false`                | If true, ignores camera (runtime field: `is_fixed`).|
 | `filled`     | `boolean`            | `true`                 | Draws filled interior when `true`, ring when `false`.|
 | `blend_mode` | `string`             | `"blend"`              | Blend mode (`"none"`, `"blend"`, `"add"`, `"mod"`). |
+| `material_id`| `integer`            | `0`                    | Custom GPU fragment material slot (`0..255`, `0` = default pipeline). |
 
 ### `capsule`
 
@@ -222,6 +224,7 @@ Renders a filled or outlined capsule (rounded line segment).
 | `fixed`      | `boolean`            | `false`                | If true, ignores camera (runtime field: `is_fixed`).|
 | `filled`     | `boolean`            | `true`                 | Draws filled interior when `true`.                  |
 | `blend_mode` | `string`             | `"blend"`              | Blend mode (`"none"`, `"blend"`, `"add"`, `"mod"`). |
+| `material_id`| `integer`            | `0`                    | Custom GPU fragment material slot (`0..255`, `0` = default pipeline). |
 
 ### `triangle`
 
@@ -236,6 +239,7 @@ Renders a filled or outlined triangle.
 | `fixed`      | `boolean`            | `false`                | If true, ignores camera (runtime field: `is_fixed`).|
 | `filled`     | `boolean`            | `true`                 | Draws filled interior when `true`.                  |
 | `blend_mode` | `string`             | `"blend"`              | Blend mode (`"none"`, `"blend"`, `"add"`, `"mod"`). |
+| `material_id`| `integer`            | `0`                    | Custom GPU fragment material slot (`0..255`, `0` = default pipeline). |
 
 ### `line`
 
@@ -250,6 +254,7 @@ Renders a line segment.
 | `layer`      | `number`             | `1`                    | Rendering layer.                                    |
 | `fixed`      | `boolean`            | `false`                | If true, ignores camera (runtime field: `is_fixed`).|
 | `blend_mode` | `string`             | `"blend"`              | Blend mode (`"none"`, `"blend"`, `"add"`, `"mod"`). |
+| `material_id`| `integer`            | `0`                    | Custom GPU fragment material slot (`0..255`, `0` = default pipeline). |
 
 ### `text_label`
 

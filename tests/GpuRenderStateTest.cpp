@@ -19,7 +19,15 @@
 
 #include "AssetManager/AssetCatalog.h"
 #include "AssetManager/AssetManager.h"
+#include "Components/CameraComponents.h"
+#include "Components/CapsulePrimitiveComponent.h"
+#include "Components/CirclePrimitiveComponent.h"
+#include "Components/GlobalTransformComponent.h"
+#include "Components/LinePrimitiveComponent.h"
 #include "Components/SpriteComponent.h"
+#include "Components/SquarePrimitiveComponent.h"
+#include "Components/TrianglePrimitiveComponent.h"
+#include "Components/UIRectComponent.h"
 #include "ECS/Registry.h"
 #include "Engine/EngineBootstrap.h"
 #include "Game/EngineContext.h"
@@ -34,6 +42,12 @@
 #include "Renderer/RenderQueue.h"
 #include "Renderer/RenderQueueStats.h"
 #include "Renderer/Renderer.h"
+#include "Systems/RenderCapsulePrimitiveSystem.h"
+#include "Systems/RenderCirclePrimitiveSystem.h"
+#include "Systems/RenderLinePrimitiveSystem.h"
+#include "Systems/RenderPrimitiveSystem.h"
+#include "Systems/RenderTrianglePrimitiveSystem.h"
+#include "Systems/RenderUIPrimitiveSystem.h"
 #include "Systems/ScriptSystem.h"
 #include "TestHarness.h"
 
@@ -399,6 +413,284 @@ void TestLuaMaterialsAndSpriteMaterialBindings() {
   CheckEq(lua["layer3_after_clear"].get_or(-1), 0, "materials.clear resets layer materials to 0");
   reg->ValidateInvariants();
   Check(true, "Registry invariants hold after Lua material & sprite mutations");
+}
+
+void TestLuaPrimitiveMaterialBindings() {
+  std::cout << "[Lua: primitive components material_id and set_primitive_material / get_primitive_material]\n";
+  Game game;
+  auto* reg = game.GetRegistry();
+  reg->Set<GameConfig>(GameConfig{});
+  reg->Set<EngineContext>(EngineContext{});
+  sol::state& lua = game.GetLua();
+  engine_bootstrap::InstallLuaLibraries(lua);
+  engine_bootstrap::InstallCoreSingletons(*reg, reg->Get<EngineContext>(), 640, 360, true, &lua);
+  RegisterAllLuaBindings();
+  ScriptSystem scriptSystem;
+  scriptSystem.CreateLuaBindings(lua);
+  RegisterAllLuaModules(lua, game);
+
+  const bool luaOk = RunLua(lua, R"LUA(
+    ent_sq = load_entity({ components = { square = { width = 10, height = 10, material_id = 5 } } })
+    ent_circ = load_entity({ components = { circle = { radius = 8, material_id = 6 } } })
+    ent_line = load_entity({ components = { line = { start = { x = 0, y = 0 }, ["end"] = { x = 5, y = 5 }, material_id = 7 } } })
+    ent_tri = load_entity({ components = { triangle = { p1 = { x = 0, y = 0 }, p2 = { x = 4, y = 0 }, p3 = { x = 2, y = 4 }, material_id = 300 } } })
+    ent_cap = load_entity({ components = { capsule = { start = { x = 0, y = 0 }, ["end"] = { x = 4, y = 0 }, radius = 2, material_id = -5 } } })
+    ent_sq_default = load_entity({ components = { square = { width = 4, height = 4 } } })
+    ent_none = load_entity({ components = { position = { x = 1, y = 2 } } })
+
+    -- Dynamic registry.add_* + registry.try_get_* parity
+    ent_dyn = load_entity({ components = { position = { x = 0, y = 0 } } })
+    dyn_sq = registry.add_square(ent_dyn, { width = 8, height = 8, material_id = 14 })
+    dyn_sq_mat = registry.try_get_square(ent_dyn).material_id
+    ent_dyn_def = load_entity({ components = { position = { x = 0, y = 0 } } })
+    registry.add_circle(ent_dyn_def)
+    dyn_circ_def = registry.try_get_circle(ent_dyn_def).material_id
+
+    sq_mat_init = get_primitive_material(ent_sq)
+    circ_mat_init = get_primitive_material(ent_circ)
+    line_mat_init = get_primitive_material(ent_line)
+    tri_mat_init = get_primitive_material(ent_tri)
+    cap_mat_init = get_primitive_material(ent_cap)
+    sq_def_init = get_primitive_material(ent_sq_default)
+    none_mat = get_primitive_material(ent_none)
+
+    registry.get_square(ent_sq).material_id = 42
+    registry.get_circle(ent_circ).material_id = 999
+    registry.get_line(ent_line).material_id = -9
+    registry.get_triangle(ent_tri).material_id = 17
+    registry.get_capsule(ent_cap).material_id = 23
+
+    sq_mat_prop = registry.get_square(ent_sq).material_id
+    circ_mat_prop = registry.get_circle(ent_circ).material_id
+    line_mat_prop = registry.get_line(ent_line).material_id
+    tri_mat_prop = registry.get_triangle(ent_tri).material_id
+    cap_mat_prop = registry.get_capsule(ent_cap).material_id
+
+    set_primitive_material(ent_sq, 44)
+    set_primitive_material(ent_circ, 55)
+    set_primitive_material(ent_line, 66)
+    set_primitive_material(ent_tri, 500)
+    set_primitive_material(ent_cap, -12)
+    set_primitive_material(ent_none, 10)
+
+    ent_multi = load_entity({ components = { square = { width = 4, height = 4 }, circle = { radius = 2 } } })
+    set_primitive_material(ent_multi, 33)
+    multi_sq_mat = registry.get_square(ent_multi).material_id
+    multi_circ_mat = registry.get_circle(ent_multi).material_id
+
+    sq_mat_fn = get_primitive_material(ent_sq)
+    circ_mat_fn = get_primitive_material(ent_circ)
+    line_mat_fn = get_primitive_material(ent_line)
+    tri_mat_fn = get_primitive_material(ent_tri)
+    cap_mat_fn = get_primitive_material(ent_cap)
+    none_mat_after = get_primitive_material(ent_none)
+  )LUA");
+  Check(luaOk, "Lua primitive material bindings script executed cleanly");
+  if (!luaOk) return;
+
+  CheckEq(lua["sq_mat_init"].get_or(-1), 5, "square fromLua parses material_id");
+  CheckEq(lua["circ_mat_init"].get_or(-1), 6, "circle fromLua parses material_id");
+  CheckEq(lua["line_mat_init"].get_or(-1), 7, "line fromLua parses material_id");
+  CheckEq(lua["tri_mat_init"].get_or(-1), 255, "triangle fromLua clamps material_id >255 to 255");
+  CheckEq(lua["cap_mat_init"].get_or(-1), 0, "capsule fromLua clamps material_id <0 to 0");
+  CheckEq(lua["sq_def_init"].get_or(-1), 0, "square fromLua defaults material_id to 0");
+  CheckEq(lua["dyn_sq_mat"].get_or(-1), 14, "registry.add_square parses material_id");
+  CheckEq(lua["dyn_circ_def"].get_or(-1), 0, "registry.add_circle defaults material_id to 0");
+  CheckEq(lua["none_mat"].get_or(-1), 0, "get_primitive_material returns 0 on entity without primitive");
+  CheckEq(lua["sq_mat_prop"].get_or(-1), 42, "square_primitive_component.material_id read/write");
+  CheckEq(lua["circ_mat_prop"].get_or(-1), 255, "circle_primitive_component.material_id clamps >255");
+  CheckEq(lua["line_mat_prop"].get_or(-1), 0, "line_primitive_component.material_id clamps <0");
+  CheckEq(lua["tri_mat_prop"].get_or(-1), 17, "triangle_primitive_component.material_id read/write");
+  CheckEq(lua["cap_mat_prop"].get_or(-1), 23, "capsule_primitive_component.material_id read/write");
+  CheckEq(lua["sq_mat_fn"].get_or(-1), 44, "set_primitive_material updates square");
+  CheckEq(lua["circ_mat_fn"].get_or(-1), 55, "set_primitive_material updates circle");
+  CheckEq(lua["line_mat_fn"].get_or(-1), 66, "set_primitive_material updates line");
+  CheckEq(lua["tri_mat_fn"].get_or(-1), 255, "set_primitive_material clamps >255 on triangle");
+  CheckEq(lua["cap_mat_fn"].get_or(-1), 0, "set_primitive_material clamps <0 on capsule");
+  CheckEq(lua["none_mat_after"].get_or(-1), 0, "set_primitive_material is safe no-op on non-primitive entity");
+  CheckEq(lua["multi_sq_mat"].get_or(-1), 33, "set_primitive_material updates square on multi-primitive entity");
+  CheckEq(lua["multi_circ_mat"].get_or(-1), 33, "set_primitive_material updates circle on multi-primitive entity");
+
+  const Entity deadEnt = reg->CreateEntity();
+  reg->AddComponent(deadEnt, SquarePrimitiveComponent{});
+  reg->BlamEntity(deadEnt);
+  lua["dead_prim"] = deadEnt;
+  Check(RunLua(lua, "set_primitive_material(dead_prim, 19); dead_prim_mat = get_primitive_material(dead_prim)"),
+        "set_primitive_material / get_primitive_material on dead entity runs cleanly");
+  CheckEq(lua["dead_prim_mat"].get_or(-1), 0, "get_primitive_material returns 0 for dead entity");
+  reg->ValidateInvariants();
+}
+
+void EmitLiveGpuTestPrimitives(Registry& reg, const std::uint8_t matId) {
+  GlobalTransformComponent tf;
+  tf.scale = {1.0f, 1.0f};
+
+  RenderPrimitiveSystem sqSys;
+  sqSys.Prepare(&reg);
+  SquarePrimitiveComponent sq({0.0f, 0.0f}, 1, 24.0f, 24.0f);
+  sq.materialId = matId;
+  tf.position = {4.0f, 4.0f};
+  sqSys(sq, tf);
+
+  RenderCirclePrimitiveSystem circSys;
+  circSys.Prepare(&reg);
+  CirclePrimitiveComponent circ({0.0f, 0.0f}, 1, 12.0f);
+  circ.materialId = matId;
+  tf.position = {48.0f, 16.0f};
+  circSys(circ, tf);
+
+  RenderLinePrimitiveSystem lineSys;
+  lineSys.Prepare(&reg);
+  LinePrimitiveComponent line({0.0f, 0.0f}, {24.0f, 0.0f}, 1, 1.0f);
+  line.materialId = matId;
+  tf.position = {68.0f, 16.5f};  // 1px quad spans y=[16.0, 17.0], covering pixel center y=16.5
+  lineSys(line, tf);
+
+  RenderTrianglePrimitiveSystem triSys;
+  triSys.Prepare(&reg);
+  TrianglePrimitiveComponent tri({12.0f, 0.0f}, {0.0f, 24.0f}, {24.0f, 24.0f}, 1);
+  tri.materialId = matId;
+  tf.position = {100.0f, 4.0f};
+  triSys(tri, tf);
+
+  RenderCapsulePrimitiveSystem capSys;
+  capSys.Prepare(&reg);
+  CapsulePrimitiveComponent cap({0.0f, 0.0f}, {16.0f, 0.0f}, 1, 8.0f);
+  cap.materialId = matId;
+  tf.position = {140.0f, 16.0f};
+  capSys(cap, tf);
+
+  // Row 2: rotated world square, outlined world circle, UI square (track/fill/border) & UI pill.
+  GlobalTransformComponent rotTf;
+  rotTf.position = {56.0f, 36.0f};
+  rotTf.pivot = {10.0f, 10.0f};
+  rotTf.rotation = 0.785398f;  // 45 deg
+  rotTf.scale = {1.0f, 1.0f};
+  SquarePrimitiveComponent rotSq({0.0f, 0.0f}, 1, 20.0f, 20.0f);
+  rotSq.materialId = matId;
+  sqSys(rotSq, rotTf);
+
+  CirclePrimitiveComponent outCirc({0.0f, 0.0f}, 1, 10.0f, {255, 255, 255, 255}, true, false, 2.0f);
+  outCirc.materialId = matId;
+  tf.position = {100.0f, 46.0f};
+  circSys(outCirc, tf);
+
+  reg.RegisterBulkSystem(RenderUIPrimitiveSystem());
+  SquarePrimitiveComponent uiSq;
+  uiSq.fillRatio = 0.5f;
+  uiSq.trackColor = {200, 200, 200, 255};
+  uiSq.borderThickness = 2.0f;
+  uiSq.borderColor = {255, 255, 255, 255};
+  uiSq.materialId = matId;
+  reg.CreateEntityWithBundle(UIRectComponent(4.0f, 36.0f, 44.0f, 56.0f, 2), uiSq);
+
+  SquarePrimitiveComponent uiPill;
+  uiPill.cornerRadius = 10.0f;
+  uiPill.materialId = matId;
+  reg.CreateEntityWithBundle(UIRectComponent(124.0f, 36.0f, 176.0f, 56.0f, 2), uiPill);
+  reg.Update(0.016f);
+}
+
+void CheckGpuShadedPixel(SDL_Surface* surf, const int x, const int y, const std::string& label) {
+  Uint8 r = 0;
+  Uint8 g = 0;
+  Uint8 b = 0;
+  Uint8 a = 0;
+  Check(SDL_ReadSurfacePixel(surf, x, y, &r, &g, &b, &a), label + " pixel readback succeeded");
+  // Shader writes (uv.x, uv.y, white_tex.r, 1.0) so B>=250 proves white_texture_ + custom shader ran.
+  Check(b >= 250 && a >= 250, label + " executed custom GPU fragment shader with white_texture_ bound");
+}
+
+void TestLiveGpuPrimitivesCustomMaterial() {
+  if (!SDL_Init(SDL_INIT_VIDEO)) {
+    std::cout << "[GPU live primitives: SKIPPED (SDL_INIT_VIDEO unavailable)]\n";
+    return;
+  }
+  SDL_Window* win = SDL_CreateWindow("OctarineGpuPrimTest", 192, 64, SDL_WINDOW_HIDDEN);
+  SDL_Renderer* gpuRen = (win != nullptr) ? SDL_CreateRenderer(win, "gpu") : nullptr;
+  SDL_GPUDevice* dev = (gpuRen != nullptr) ? SDL_GetGPURendererDevice(gpuRen) : nullptr;
+  if (dev == nullptr || (SDL_GetGPUShaderFormats(dev) & SDL_GPU_SHADERFORMAT_MSL) == 0U) {
+    std::cout << "[GPU live primitives: SKIPPED (SDL3 GPU Metal renderer unavailable)]\n";
+    if (gpuRen != nullptr) SDL_DestroyRenderer(gpuRen);
+    if (win != nullptr) SDL_DestroyWindow(win);
+    return;
+  }
+  std::cout << "[GPU live primitives: real Metal SDL_GPURenderState draw + pixel readback on all 5 primitives]\n";
+
+  const auto tempDir = std::filesystem::temp_directory_path() / "octarine_live_gpu_prim_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tempDir, ec);
+  std::filesystem::create_directories(tempDir / "shaders", ec);
+  {
+    std::ofstream out(tempDir / "shaders" / "uv_probe.frag.msl", std::ios::binary);
+    out << "#include <metal_stdlib>\nusing namespace metal;\n"
+        << "struct main0_out { float4 color [[color(0)]]; };\n"
+        << "struct main0_in { float4 input_color [[user(locn0)]]; float2 input_uv [[user(locn1)]]; };\n"
+        << "fragment main0_out main0(main0_in in [[stage_in]], texture2d<float> u_tex [[texture(0)]], "
+        << "sampler u_smplr [[sampler(0)]]) {\n"
+        << "  main0_out o = {};\n"
+        << "  float4 t = u_tex.sample(u_smplr, in.input_uv);\n"
+        << "  o.color = float4(in.input_uv.x, in.input_uv.y, t.r, 1.0);\n"
+        << "  return o;\n}\n";
+  }
+
+  MaterialRegistry matReg(gpuRen, nullptr);
+  Check(matReg.IsGpuSupported(), "live Metal SDL_Renderer reports IsGpuSupported() == true");
+  ShaderLoadOptions opts;
+  opts.path = (tempDir / "shaders" / "uv_probe.frag.msl").string();
+  opts.numSamplers = 1;
+  opts.numUniformBuffers = 0;
+  const auto sh = matReg.LoadShader("uv_probe", opts);
+  const auto mat = matReg.CreateMaterial(sh);
+  Check(sh != 0 && mat != 0, "live GPU shader loaded and material created");
+
+  Renderer renderer;
+  renderer.SetMaterialRegistry(&matReg);
+  Check(renderer.CreateScene(gpuRen, 192, 64), "live GPU Renderer::CreateScene succeeded");
+
+  Registry reg;
+  reg.Set<GameConfig>(GameConfig{});
+  reg.Get<GameConfig>().windowWidth = 192;
+  reg.Get<GameConfig>().windowHeight = 64;
+  reg.Set<CameraComponent>(CameraComponent{});
+  reg.Set<RenderQueue>(RenderQueue(64));
+  EmitLiveGpuTestPrimitives(reg, mat);
+
+  auto& rq = reg.Get<RenderQueue>();
+  rq.Sort();
+  renderer.BeginScene(gpuRen);
+  renderer.DrawQueue(rq, gpuRen);
+  SDL_Surface* surf = SDL_RenderReadPixels(gpuRen, nullptr);
+  renderer.EndScene(gpuRen, false);
+  Check(surf != nullptr, "live GPU SDL_RenderReadPixels succeeded");
+  if (surf != nullptr) {
+    CheckGpuShadedPixel(surf, 16, 16, "live GPU world square");
+    CheckGpuShadedPixel(surf, 48, 16, "live GPU world circle");
+    CheckGpuShadedPixel(surf, 80, 16, "live GPU world hairline line");
+    CheckGpuShadedPixel(surf, 112, 18, "live GPU world triangle");
+    CheckGpuShadedPixel(surf, 148, 16, "live GPU world capsule");
+    CheckGpuShadedPixel(surf, 14, 46, "live GPU UI square fill");
+    CheckGpuShadedPixel(surf, 34, 46, "live GPU UI square track");
+    CheckGpuShadedPixel(surf, 66, 46, "live GPU rotated world square");
+    CheckGpuShadedPixel(surf, 110, 46, "live GPU outlined world circle");
+    CheckGpuShadedPixel(surf, 150, 46, "live GPU UI rounded pill");
+    // Verify UV gradient across world square (x=8 near left edge vs x=24 near right edge).
+    Uint8 rLeft = 0;
+    Uint8 rRight = 0;
+    Uint8 unused = 0;
+    SDL_ReadSurfacePixel(surf, 8, 16, &rLeft, &unused, &unused, &unused);
+    SDL_ReadSurfacePixel(surf, 24, 16, &rRight, &unused, &unused, &unused);
+    Check(rRight > rLeft + 100, "live GPU world square UV.x increases left-to-right");
+    SDL_DestroySurface(surf);
+  }
+
+  reg.ValidateInvariants();
+
+  renderer.DestroyScene();
+  matReg.Shutdown();
+  SDL_DestroyRenderer(gpuRen);
+  SDL_DestroyWindow(win);
+  std::filesystem::remove_all(tempDir, ec);
 }
 
 void TestAssetCatalogShaderExtensionsAndBareFallback() {
@@ -950,6 +1242,8 @@ int main() {
   TestSoftwareFallbackAndBindResetSafety();
   TestRenderKeyMaterialSortingAndBatchingInvariants();
   TestLuaMaterialsAndSpriteMaterialBindings();
+  TestLuaPrimitiveMaterialBindings();
+  TestLiveGpuPrimitivesCustomMaterial();
   TestAssetCatalogShaderExtensionsAndBareFallback();
   TestUntexturedPrimitivesWithCustomMaterialOnSoftware();
   TestReflectionNamedParamsAndReloadPreservation();

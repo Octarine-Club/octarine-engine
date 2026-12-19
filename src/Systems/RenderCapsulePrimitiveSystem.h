@@ -31,7 +31,7 @@ class RenderCapsulePrimitiveSystem : public RenderPrimitiveBase {
     const float sortDepth = capsule.isFixed ? capsule.start.y : maxY;
 
     auto& cmd = renderQueue_->EmplaceCapsule(static_cast<unsigned int>(std::max(0, capsule.layer)), sortDepth, nullptr,
-                                             capsule.blendMode);
+                                             capsule.blendMode, /*clipId=*/0, capsule.materialId);
     cmd.start = {s1.x, s1.y};
     cmd.end = {s2.x, s2.y};
     cmd.radius = ToScreenLength(r, capsule.isFixed);

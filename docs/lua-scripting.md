@@ -140,7 +140,8 @@ rb.velocity.y = 0
 | `set_position(entity, x, y)` | Teleports entity |
 | `set_rotation(entity, angle)` | Sets rotation in `AngleUnit` |
 | `set_sprite_src_rect(entity, x, y)` | Updates sprite source rectangle origin |
-| `set_sprite_material(entity, material_id)` / `get_sprite_material(entity)` | Assign or read a custom shader material ID (`0..255`, `0` = default pipeline) |
+| `set_sprite_material(entity, material_id)` / `get_sprite_material(entity)` | Assign or read a custom shader material ID on `SpriteComponent` (`0..255`, `0` = default pipeline) |
+| `set_primitive_material(entity, material_id)` / `get_primitive_material(entity)` | Assign or read a custom shader material ID on any primitive component (`square`, `circle`, `line`, `triangle`, `capsule`; `0..255`) |
 | `are_colliding(e1, e2)` | Returns `true` if `e1` and `e2` are currently overlapping |
 | `load_scene(path)` / `reload_scene()` / `stop_scene()` / `clear_scene()` | Deferred scene transition and cleanup |
 | `load_asset(table)` / `acquire_scene_assets(scene)` / `get_asset_path(rel)` | Load or resolve project assets |

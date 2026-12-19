@@ -433,6 +433,10 @@ Requires a `.shader.json` sidecar on the material's shader. Unknown names or typ
 | `registry.get_sprite(entity).material_id` | `integer` | Read/write property on `sprite_component` usertype (clamped to `0..255`). |
 | `set_sprite_material(entity, material_id)` | `nil` | Fast global helper in `EntityModuleLuaBinding` that sets `SpriteComponent::materialId` (clamped to `0..255`). |
 | `get_sprite_material(entity)` | `integer` | Fast global helper that returns `SpriteComponent::materialId` (`0` if missing). |
+| `square`/`circle`/`line`/`triangle`/`capsule = { ..., material_id = id }` | - | Spawn-time field on any primitive component table (`0..255`, default `0`). |
+| `registry.get_<primitive>(entity).material_id` | `integer` | Read/write property on primitive component usertypes (`square`, `circle`, `line`, `triangle`, `capsule`, clamped to `0..255`). |
+| `set_primitive_material(entity, material_id)` | `nil` | Fast global helper in `EntityModuleLuaBinding` that sets `materialId` on any attached primitive component (clamped to `0..255`). |
+| `get_primitive_material(entity)` | `integer` | Fast global helper that returns `materialId` from the entity's primitive component (`0` if missing). |
 
 ---
 

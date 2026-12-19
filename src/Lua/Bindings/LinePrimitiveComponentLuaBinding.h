@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
 #include <sol/sol.hpp>
 #include <string>
 #include <string_view>
@@ -24,6 +26,7 @@ struct LuaBinding<LinePrimitiveComponent> {
     const auto fixed = SafeGetOptionalValue<bool>(t, "fixed", false);
     LinePrimitiveComponent line(start, end, layer, thickness, color, fixed);
     line.blendMode = octarine::BlendModeFromString(SafeGetOptionalValue<std::string>(t, "blend_mode", "blend"));
+    line.materialId = static_cast<std::uint8_t>(std::clamp(SafeGetOptionalValue<int>(t, "material_id", 0), 0, 255));
     return line;
   }
 
@@ -36,6 +39,11 @@ struct LuaBinding<LinePrimitiveComponent> {
         sol::property([](const LinePrimitiveComponent& l) { return octarine::ToString(l.blendMode); },
                       [](LinePrimitiveComponent& l, const std::string_view mode) {
                         l.blendMode = octarine::BlendModeFromString(mode, l.blendMode);
+                      }),
+        "material_id",
+        sol::property([](const LinePrimitiveComponent& l) { return static_cast<int>(l.materialId); },
+                      [](LinePrimitiveComponent& l, const int id) {
+                        l.materialId = static_cast<std::uint8_t>(std::clamp(id, 0, 255));
                       }));
   }
 };

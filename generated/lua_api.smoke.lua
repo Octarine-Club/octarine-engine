@@ -1616,6 +1616,7 @@ function capsule_collider_component.new(...) end
 ---@field filled boolean
 ---@field is_fixed boolean
 ---@field layer integer
+---@field material_id integer
 ---@field radius number
 ---@field start vec2
 ---@field thickness number
@@ -1651,6 +1652,7 @@ function circle_collider_component.new(...) end
 ---@field filled boolean
 ---@field is_fixed boolean
 ---@field layer integer
+---@field material_id integer
 ---@field position vec2
 ---@field radius number
 ---@field thickness number
@@ -1967,6 +1969,10 @@ function get_position_xy(arg1) end
 ---@return string
 function get_presentation_mode() end
 
+---@param arg1 entity
+---@return integer
+function get_primitive_material(arg1) end
+
 ---@return integer
 function get_sim_substeps() end
 
@@ -2246,6 +2252,7 @@ function line_collider_component.new(...) end
 ---@field end vec2
 ---@field is_fixed boolean
 ---@field layer integer
+---@field material_id integer
 ---@field start vec2
 ---@field thickness number
 line_primitive_component = {}
@@ -3429,6 +3436,10 @@ function set_position(arg1, arg2, arg3) end
 function set_presentation_mode(arg1) end
 
 ---@param arg1 entity
+---@param arg2 integer
+function set_primitive_material(arg1, arg2) end
+
+---@param arg1 entity
 ---@param arg2 number
 function set_rotation(arg1, arg2) end
 
@@ -3567,6 +3578,7 @@ function sprite_component.new(...) end
 ---@field height number
 ---@field is_fixed boolean
 ---@field layer integer
+---@field material_id integer
 ---@field position vec2
 ---@field track_color color
 ---@field width number
@@ -3813,6 +3825,7 @@ function triangle_collider_component.new(...) end
 ---@field filled boolean
 ---@field is_fixed boolean
 ---@field layer integer
+---@field material_id integer
 ---@field p1 vec2
 ---@field p2 vec2
 ---@field p3 vec2

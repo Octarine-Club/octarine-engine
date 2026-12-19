@@ -31,7 +31,7 @@ class RenderTrianglePrimitiveSystem : public RenderPrimitiveBase {
     const float sortDepth = triangle.isFixed ? triangle.p1.y : maxY;
 
     auto& cmd = renderQueue_->EmplaceTriangle(static_cast<unsigned int>(std::max(0, triangle.layer)), sortDepth,
-                                              nullptr, triangle.blendMode);
+                                              nullptr, triangle.blendMode, /*clipId=*/0, triangle.materialId);
     cmd.p1 = {s1.x, s1.y};
     cmd.p2 = {s2.x, s2.y};
     cmd.p3 = {s3.x, s3.y};

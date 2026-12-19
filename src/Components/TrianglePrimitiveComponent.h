@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <glm/glm.hpp>
+#include <type_traits>
 
 #include "General/BlendMode.h"
 #include "General/Color.h"
@@ -18,6 +20,7 @@ struct TrianglePrimitiveComponent {
   bool isFixed{true};
   bool filled{true};
   octarine::BlendMode blendMode{octarine::BlendMode::Blend};
+  std::uint8_t materialId{0};
 
   explicit TrianglePrimitiveComponent(const glm::vec2 t_p1 = glm::vec2(0.0f, 0.0f),
                                       const glm::vec2 t_p2 = glm::vec2(0.0f, 0.0f),
@@ -35,3 +38,6 @@ struct TrianglePrimitiveComponent {
         isFixed(t_isFixed),
         filled(t_filled) {}
 };
+
+static_assert(std::is_trivially_copyable_v<TrianglePrimitiveComponent>);
+static_assert(sizeof(TrianglePrimitiveComponent) == 40);

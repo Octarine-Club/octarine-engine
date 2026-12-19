@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <glm/glm.hpp>
+#include <type_traits>
 
 #include "General/BlendMode.h"
 #include "General/Color.h"
@@ -16,6 +18,7 @@ struct LinePrimitiveComponent {
   octarine::Color color{Constants::kUint8Max, Constants::kUint8Max, Constants::kUint8Max, Constants::kUint8Max};
   bool isFixed{true};
   octarine::BlendMode blendMode{octarine::BlendMode::Blend};
+  std::uint8_t materialId{0};
 
   explicit LinePrimitiveComponent(const glm::vec2 t_start = glm::vec2(0.0f, 0.0f),
                                   const glm::vec2 t_end = glm::vec2(0.0f, 0.0f), const int t_layer = 0,
@@ -25,3 +28,6 @@ struct LinePrimitiveComponent {
                                   const bool t_isFixed = true)
       : start(t_start), end(t_end), layer(t_layer), thickness(t_thickness), color(t_color), isFixed(t_isFixed) {}
 };
+
+static_assert(std::is_trivially_copyable_v<LinePrimitiveComponent>);
+static_assert(sizeof(LinePrimitiveComponent) == 32);

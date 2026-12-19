@@ -130,6 +130,10 @@ int main() {
   Check(lua["game_window_height"].is<int>(), "game_window_height global installed");
   Check(lua["oct_startup_mode"].is<std::string>(), "oct_startup_mode global installed");
   Check(lua["oct_dev_mode"].is<bool>(), "oct_dev_mode global installed");
+  Check(IsFunction(lua, "set_sprite_material"), "set_sprite_material global installed");
+  Check(IsFunction(lua, "get_sprite_material"), "get_sprite_material global installed");
+  Check(IsFunction(lua, "set_primitive_material"), "set_primitive_material global installed");
+  Check(IsFunction(lua, "get_primitive_material"), "get_primitive_material global installed");
   Check(IsFunction(lua, "set_debug_gui"), "set_debug_gui global installed");
   Check(IsFunction(lua, "toggle_debug_gui"), "toggle_debug_gui global installed");
   Check(IsFunction(lua, "is_debug_gui_visible"), "is_debug_gui_visible global installed");
