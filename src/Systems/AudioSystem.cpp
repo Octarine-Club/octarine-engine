@@ -12,6 +12,18 @@
 #include "Game/GameConfig.h"
 #include "General/Logger.h"
 
+void AudioSystem::AudioSystemState::StopIfMatchingGeneration(const AudioTrackCache::Entry& entry) const {
+  if (!entry.track) return;
+  for (const TrackSlot& slot : track_pool) {
+    if (slot.track == entry.track) {
+      if (slot.generation == entry.generation) {
+        MIX_StopTrack(entry.track, 0);
+      }
+      break;
+    }
+  }
+}
+
 AudioSystem::AudioSystemState::~AudioSystemState() {
   for (TrackSlot& slot : track_pool) {
     if (slot.track) MIX_DestroyTrack(slot.track);
@@ -69,15 +81,8 @@ bool AudioSystem::Init(Registry* registry, const std::unique_ptr<EventBus>& even
   if (auto* trackCache = registry_->TryGet<AudioTrackCache>()) {
     std::weak_ptr<AudioSystemState> weakState = state_;
     trackCache->SetStopCallback([weakState](const AudioTrackCache::Entry& entry) {
-      const auto state = weakState.lock();
-      if (!state || !entry.track) return;
-      for (const TrackSlot& slot : state->track_pool) {
-        if (slot.track == entry.track) {
-          if (slot.generation == entry.generation) {
-            MIX_StopTrack(entry.track, 0);
-          }
-          break;
-        }
+      if (const auto state = weakState.lock()) {
+        state->StopIfMatchingGeneration(entry);
       }
     });
   }

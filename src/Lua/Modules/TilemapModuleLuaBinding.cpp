@@ -501,7 +501,10 @@ void BindStitchFunctions(sol::table& tm, LuaBindingContext& ctx) {
                                    const auto* sys = EnsureTilemap(ctx.GetRegistry());
                                    return sys != nullptr ? sys->GetChunkTemplateId(chunkX, chunkY) : std::string{};
                                  });
+}
 
+void BindMaterialFunctions(sol::table& tm, LuaBindingContext& ctx) {
+  using octarine::lua_schema::LuaSchemaRegistry;
   LuaSchemaRegistry::SetFunction(tm, "tilemap", "set_ysort_material", [&ctx](const int materialId) {
     if (auto* sys = EnsureTilemap(ctx.GetRegistry())) {
       sys->SetYSortMaterial(static_cast<std::uint8_t>(std::clamp(materialId, 0, 255)));
@@ -741,6 +744,7 @@ void LuaModuleBinding<TilemapModule>::install(sol::state& lua, LuaBindingContext
 
   BindLoadFunctions(tm, ctx);
   BindStitchFunctions(tm, ctx);
+  BindMaterialFunctions(tm, ctx);
   BindPropFunctions(tm, ctx);
   BindInspectionFunctions(tm, ctx);
   BindCollisionQueryFunctions(tm, ctx);

@@ -1,8 +1,13 @@
 #include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <glm/glm.hpp>
 #include <limits>
 #include <string>
+#include <vector>
 
+#include "AssetManager/AssetManager.h"
 #include "Audio/AudioGainRegistry.h"
 #include "Audio/AudioTrackCache.h"
 #include "Components/AudioActiveTag.h"
@@ -361,6 +366,90 @@ void TestAudioPlayEventPitchAndTrackPruning() {
 
     sysReg.ValidateInvariants();
     audioSystem.Shutdown();
+  }
+
+  // Live dummy-driver playback with a synthetic WAV clip exercises pitch sync, active sink stop,
+  // AudioGainRegistry voice counting/pruning, and AudioTrackCache stop callback generation matching.
+  {
+    const auto tempDir = std::filesystem::temp_directory_path() / "octarine_audio_dummy_wav_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    const auto wavPath = tempDir / "silence.wav";
+    {
+      constexpr std::uint32_t sampleRate = 22050;
+      constexpr std::uint32_t numSamples = sampleRate / 2;  // 0.5s
+      constexpr std::uint32_t dataBytes = numSamples * 2;
+      constexpr std::uint32_t riffSize = 36 + dataBytes;
+      std::ofstream out(wavPath, std::ios::binary);
+      auto writeU16 = [&](std::uint16_t v) { out.write(reinterpret_cast<const char*>(&v), 2); };
+      auto writeU32 = [&](std::uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); };
+      out.write("RIFF", 4);
+      writeU32(riffSize);
+      out.write("WAVEfmt ", 8);
+      writeU32(16);
+      writeU16(1);  // PCM
+      writeU16(1);  // mono
+      writeU32(sampleRate);
+      writeU32(sampleRate * 2);
+      writeU16(2);
+      writeU16(16);
+      out.write("data", 4);
+      writeU32(dataBytes);
+      std::vector<char> pcm(dataBytes, 0);
+      out.write(pcm.data(), static_cast<std::streamsize>(pcm.size()));
+    }
+
+    AudioSystem liveAudio;
+    Registry liveReg;
+    GameConfig liveCfg;
+    liveCfg.GetEngineOptions().audioEnabled = true;
+    liveReg.Set<GameConfig>(liveCfg);
+    liveReg.Set<AssetManager>(AssetManager{});
+    liveReg.Set<AudioTrackCache>(AudioTrackCache{});
+    liveReg.Set<octarine::AudioGainRegistry>(octarine::AudioGainRegistry{});
+    auto liveBus = std::make_unique<EventBus>();
+    const bool liveReady = SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy") && liveAudio.Init(&liveReg, liveBus);
+    Check(liveReady, "live dummy AudioSystem initializes");
+    if (liveReady) {
+      liveReg.Get<AssetManager>().AddAudioClip(liveAudio.Mixer(), "sfx_silence", wavPath.string());
+      Check(liveReg.Get<AssetManager>().GetAudioClip("sfx_silence") != nullptr, "synthetic WAV loaded");
+
+      // Fire-and-forget event with custom pitch and AudioGainRegistry voice tracking.
+      liveAudio.OnAudioPlay(AudioPlayEvent("sfx_silence", 0.75F, false, 1.25F));
+      liveAudio.OnAudioPlay(AudioPlayEvent("sfx_silence", 0.5F, false, std::numeric_limits<float>::quiet_NaN()));
+
+      // Looping entity source: spawn sink, update pitch/volume while playing, then stopRequested.
+      const Entity loopEnt = liveReg.CreateEntity();
+      liveReg.AddComponent(loopEnt, AudioSourceComponent("sfx_silence", 0.6F, 1.1F, true, true, false));
+      liveAudio(loopEnt, liveReg.GetComponent<AudioSourceComponent>(loopEnt));
+      liveAudio.GetCommandBuffer().Playback(&liveReg);
+      Check(liveReg.HasComponent<AudioSinkComponent>(loopEnt), "looping source spawns AudioSinkComponent");
+
+      // Second tick updates playing track gain and pitch (SyncPlayingTrackParams).
+      auto& loopSrc = liveReg.GetComponent<AudioSourceComponent>(loopEnt);
+      loopSrc.pitch = 1.5F;
+      loopSrc.volume = 0.8F;
+      liveAudio(loopEnt, loopSrc);
+
+      // Stop via stopRequested on active owned sink.
+      loopSrc.stopRequested = true;
+      liveAudio(loopEnt, loopSrc);
+      Check(liveReg.GetComponent<AudioSinkComponent>(loopEnt).finished, "active sink marked finished on stopRequested");
+
+      // Second looping emitter blammed while cached -> PruneDeadEntities invokes StopIfMatchingGeneration.
+      const Entity blamEnt = liveReg.CreateEntity();
+      liveReg.AddComponent(blamEnt, AudioSourceComponent("sfx_silence", 0.5F, 1.0F, true, true, false));
+      liveAudio(blamEnt, liveReg.GetComponent<AudioSourceComponent>(blamEnt));
+      liveAudio.GetCommandBuffer().Playback(&liveReg);
+      liveReg.BlamEntity(blamEnt);
+      liveReg.Get<AudioTrackCache>().PruneDeadEntities(liveReg);
+      Check(liveReg.Get<AudioTrackCache>().Lookup(blamEnt) == nullptr,
+            "PruneDeadEntities stops and forgets blammed live emitter");
+
+      liveAudio.Shutdown();
+    }
+    std::filesystem::remove_all(tempDir, ec);
   }
 }
 

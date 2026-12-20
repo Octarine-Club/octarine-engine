@@ -46,6 +46,8 @@ class AudioSystem {
     std::vector<TrackSlot> track_pool;
     int track_pool_max = 0;
 
+    void StopIfMatchingGeneration(const AudioTrackCache::Entry& entry) const;
+
     ~AudioSystemState();
   };
 

@@ -889,6 +889,24 @@ SDL_GPUSampler* MaterialRegistry::GetOrCreateSampler(const SDL_ScaleMode scaleMo
   return target;
 }
 
+namespace {
+
+SDL_Texture* ResolveExtraSamplerSdlTexture(AssetManager* assets, SDL_Texture* rawTexture,
+                                           const std::string& textureAssetId) {
+  if (rawTexture != nullptr) return rawTexture;
+  if (assets == nullptr) {
+    Logger::Warn("MaterialRegistry: cannot bind asset sampler texture(s) without an AssetManager.");
+    return nullptr;
+  }
+  SDL_Texture* sdlTex = assets->GetTexture(textureAssetId);
+  if (sdlTex == nullptr) {
+    Logger::Warn("MaterialRegistry: missing extra sampler texture '" + textureAssetId + "'");
+  }
+  return sdlTex;
+}
+
+}  // namespace
+
 bool MaterialRegistry::CollectExtraSamplerBindings(
     const MaterialSlot& slot, std::array<SDL_GPUTextureSamplerBinding, kMaxExtraSamplers>& bindings) {
   for (std::uint32_t i = 0; i < slot.extraSamplerCount; ++i) {
@@ -899,24 +917,14 @@ bool MaterialRegistry::CollectExtraSamplerBindings(
                    ").");
       return false;
     }
-    SDL_Texture* sdlTex = spec.rawTexture;
-    if (sdlTex == nullptr) {
-      if (assets_ == nullptr) {
-        Logger::Warn("MaterialRegistry: cannot bind asset sampler texture(s) without an AssetManager.");
-        return false;
-      }
-      sdlTex = assets_->GetTexture(spec.textureAssetId);
-      if (sdlTex == nullptr) {
-        Logger::Warn("MaterialRegistry: missing extra sampler texture '" + spec.textureAssetId + "'");
-        return false;
-      }
-    }
+    SDL_Texture* sdlTex = ResolveExtraSamplerSdlTexture(assets_, spec.rawTexture, spec.textureAssetId);
+    if (sdlTex == nullptr) return false;
     auto* gpuTex = static_cast<SDL_GPUTexture*>(
         SDL_GetPointerProperty(SDL_GetTextureProperties(sdlTex), SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, nullptr));
     SDL_GPUSampler* sampler = GetOrCreateSampler(spec.scaleMode);
     if (gpuTex == nullptr || sampler == nullptr) {
-      Logger::Warn("MaterialRegistry: failed to resolve GPU texture/sampler for '" +
-                   (spec.textureAssetId.empty() ? std::string("<raw>") : spec.textureAssetId) + "'");
+      const std::string label = spec.textureAssetId.empty() ? std::string("<raw>") : spec.textureAssetId;
+      Logger::Warn("MaterialRegistry: failed to resolve GPU texture/sampler for '" + label + "'");
       return false;
     }
     bindings[i].texture = gpuTex;

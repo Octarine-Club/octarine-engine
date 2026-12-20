@@ -1333,7 +1333,7 @@ void Renderer::DrawQueue(const RenderQueue& renderQueue, SDL_Renderer* renderer)
   };
 
   for (const RenderKey& key : renderQueue) {
-    const unsigned int keyLayer = static_cast<unsigned int>(key.sortKey >> 48U);
+    const auto keyLayer = static_cast<unsigned int>(key.sortKey >> 48U);
     if (const auto [doBloom, doWorld] = worldSplit.TakeReadyPasses(keyLayer); doBloom || doWorld) {
       flushAndSplitWorldPasses(doBloom, doWorld);
     }

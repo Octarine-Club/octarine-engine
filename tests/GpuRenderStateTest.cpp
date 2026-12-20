@@ -1247,6 +1247,24 @@ void TestLuaMaterialsExtendedParamsAndGuards() {
       1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
       1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
       1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16, 99)
+
+    materials.set_world_post_process(mat, 90)
+    wp_after_set = materials.get_world_post_process()
+    materials.set_world_post_process(0)
+    wp_after_clear = materials.get_world_post_process()
+
+    materials.set_bloom({
+      extract = mat,
+      blur_h = mat,
+      blur_v = mat,
+      composite = mat,
+      max_layer = 95,
+      scale = 0.25,
+      enabled = true
+    })
+    materials.set_bloom_enabled(false)
+    materials.set_bloom_enabled(true)
+    materials.set_bloom(nil)
   )LUA");
   Check(ok, "Lua extended materials script ran cleanly");
   CheckEq(lua["sup_headless"].get_or(true), false, "materials.is_supported() false when headless=true");
@@ -1271,6 +1289,8 @@ void TestLuaMaterialsExtendedParamsAndGuards() {
   CheckEq(lua["blk_bad_id"].get_or(true), false, "set_uniform_block rejects id 0");
   CheckEq(lua["blk_empty"].get_or(true), false, "set_uniform_block rejects empty args");
   CheckEq(lua["blk_over"].get_or(false), true, "set_uniform_block caps >64 floats cleanly");
+  CheckEq(lua["wp_after_set"].get_or(-1), lua["mat"].get_or(-2), "set_world_post_process / get_world_post_process");
+  CheckEq(lua["wp_after_clear"].get_or(-1), 0, "set_world_post_process(0) clears world post-process");
 
   std::filesystem::remove_all(tempDir, ec);
 }
@@ -1364,6 +1384,84 @@ void TestRendererBackendOptionsAndMainCli() {
   std::filesystem::remove_all(tempDir, ec);
 }
 
+void TestWorldPostBloomAndRawTextureHeadless() {
+  std::cout << "[MaterialRegistry & Renderer: headless world post-process, bloom config, raw textures, post passes]\n";
+  MaterialRegistry reg(nullptr, nullptr);
+  const auto sh = reg.LoadShader("headless_fx", "shaders/headless_fx");
+  const auto m1 = reg.CreateMaterial(sh);
+  const auto m2 = reg.CreateMaterial(sh);
+  const auto m3 = reg.CreateMaterial(sh);
+  const auto m4 = reg.CreateMaterial(sh);
+  Check(m1 != 0 && m2 != 0 && m3 != 0 && m4 != 0, "created 4 headless materials");
+
+  reg.SetWorldPostProcess(m1, 88U);
+  CheckEq(reg.GetWorldPostProcessMaterial(), m1, "GetWorldPostProcessMaterial returns m1");
+  CheckEq(reg.GetWorldPostProcessMaxLayer(), 88U, "GetWorldPostProcessMaxLayer returns 88");
+  Check(reg.DestroyMaterial(m1), "DestroyMaterial(m1) succeeds");
+  CheckEq(reg.GetWorldPostProcessMaterial(), MaterialRegistry::kDefaultMaterialId,
+          "destroying world post material resets world_post_material_id_");
+
+  const auto m1b = reg.CreateMaterial(sh);
+  auto* fakeTexA = reinterpret_cast<SDL_Texture*>(g_matTexA);
+  auto* fakeTexB = reinterpret_cast<SDL_Texture*>(g_matTexB);
+
+  Check(!reg.SetMaterialRawTexture(0, 0, fakeTexA), "SetMaterialRawTexture rejects id 0");
+  Check(!reg.SetMaterialRawTexture(m4, MaterialRegistry::kMaxExtraSamplers, fakeTexA),
+        "SetMaterialRawTexture rejects out-of-range slot");
+  Check(reg.SetMaterialRawTexture(m4, 0U, fakeTexA, SDL_SCALEMODE_LINEAR), "SetMaterialRawTexture binds fakeTexA");
+  Check(reg.SetMaterialRawTexture(m4, 0U, fakeTexA, SDL_SCALEMODE_LINEAR),
+        "SetMaterialRawTexture idempotent repeat succeeds");
+  Check(reg.SetMaterialRawTexture(m3, 1U, fakeTexB, SDL_SCALEMODE_NEAREST), "SetMaterialRawTexture binds fakeTexB");
+  Check(!reg.ClearMaterialTexture(0, 0), "ClearMaterialTexture rejects id 0");
+  Check(reg.ClearMaterialTexture(m3, 0U), "ClearMaterialTexture on empty slot is idempotent");
+  Check(reg.ClearMaterialTexture(m3, 1U), "ClearMaterialTexture clears bound raw slot");
+  Check(reg.SetMaterialRawTexture(m3, 0U, fakeTexB, SDL_SCALEMODE_LINEAR), "re-bind fakeTexB on m3");
+
+  MaterialRegistry::BloomConfig cfg{m1b, m2, m3, m4, 97U, 0.5F, true};
+  reg.SetBloomConfig(cfg);
+  Check(reg.IsBloomConfigured(), "IsBloomConfigured true when all 4 materials valid and enabled");
+  reg.SetBloomEnabled(false);
+  Check(!reg.IsBloomConfigured(), "IsBloomConfigured false after SetBloomEnabled(false)");
+  reg.SetBloomEnabled(true);
+  Check(reg.IsBloomConfigured(), "IsBloomConfigured true after SetBloomEnabled(true)");
+
+  // Switching compositeMat clears raw slot 0 on previous composite material.
+  Check(reg.SetMaterialRawTexture(m4, 0U, fakeTexA, SDL_SCALEMODE_LINEAR), "bind raw tex on composite m4");
+  cfg.compositeMat = m3;
+  reg.SetBloomConfig(cfg);
+
+  // InvalidateRawTexture clears matching textures across all active materials and ignores nullptr.
+  reg.InvalidateRawTexture(nullptr);
+  reg.InvalidateRawTexture(fakeTexB);
+  Check(reg.DestroyMaterial(m2), "destroying bloom blurH material resets bloom_config_");
+  Check(!reg.IsBloomConfigured(), "bloom_config_ cleared after destroying member material");
+
+  // Exercise Renderer::RunPostScenePasses with MaterialRegistry attached on software renderer.
+  if (SDL_Init(SDL_INIT_VIDEO)) {
+    SDL_Surface* surf = SDL_CreateSurface(32, 32, SDL_PIXELFORMAT_RGBA8888);
+    SDL_Renderer* swRen = (surf != nullptr) ? SDL_CreateSoftwareRenderer(surf) : nullptr;
+    if (swRen != nullptr) {
+      Renderer renderer;
+      renderer.SetMaterialRegistry(&reg);
+      Check(renderer.CreateScene(swRen, 32, 32), "software Renderer::CreateScene succeeds");
+      int passCount = 0;
+      renderer.AddPostScenePass([&](const Renderer::RenderPassContext&) { ++passCount; });
+      RenderQueue rq(8);
+      auto& sq = rq.EmplaceSquare(5U, 0.0f);
+      sq.destRect = {0.0f, 0.0f, 8.0f, 8.0f};
+      sq.color = {255, 0, 0, 255};
+      rq.Sort();
+      renderer.BeginScene(swRen);
+      renderer.DrawQueue(rq, swRen);
+      renderer.EndScene(swRen, false);
+      CheckEq(passCount, 1, "Renderer::RunPostScenePasses invokes callback and resets material");
+      renderer.DestroyScene();
+      SDL_DestroyRenderer(swRen);
+    }
+    if (surf != nullptr) SDL_DestroySurface(surf);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1381,6 +1479,7 @@ int main() {
   TestReflectionNamedParamsAndReloadPreservation();
   TestAllReflectionTypesAndMaterialRegistryEdgeCases();
   TestLuaMaterialsExtendedParamsAndGuards();
+  TestWorldPostBloomAndRawTextureHeadless();
   TestRendererBackendOptionsAndMainCli();
   return octarine::test::ReportSummary("OctarineGpuRenderStateTest");
 }

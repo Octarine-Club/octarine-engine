@@ -1004,31 +1004,35 @@ bool HasMaterialStyleSetting(const OxmlNode& node, const OssResolvedStyle& resol
   return resolved.Has(keyA) || node.HasAttr(keyA) || (keyB != nullptr && (resolved.Has(keyB) || node.HasAttr(keyB)));
 }
 
+std::string ResolveMaterialStyleAttr(const OxmlNode& node, const OssResolvedStyle& resolved, const char* keyA,
+                                     const char* keyB = nullptr) {
+  if (resolved.Has(keyA)) return resolved.Get(keyA);
+  if (keyB != nullptr && resolved.Has(keyB)) return resolved.Get(keyB);
+  if (node.HasAttr(keyA)) return node.GetAttr(keyA);
+  return keyB != nullptr ? node.GetAttr(keyB) : std::string{};
+}
+
+void ApplySurfaceMaterialId(Registry* r, Entity entity, const OxmlNode& node, const std::uint8_t matId) {
+  if (r->HasComponent<SpriteComponent>(entity)) {
+    r->GetComponent<SpriteComponent>(entity).materialId = matId;
+  }
+  if (r->HasComponent<SquarePrimitiveComponent>(entity)) {
+    r->GetComponent<SquarePrimitiveComponent>(entity).materialId = matId;
+  }
+  if (node.tag == "Label" && r->HasComponent<TextLabelComponent>(entity)) {
+    r->GetComponent<TextLabelComponent>(entity).materialId = matId;
+  }
+}
+
 void ApplyResolvedMaterialId(Registry* r, Entity entity, const OxmlNode& node, const OssResolvedStyle& resolved) {
   if (r == nullptr || !r->IsAlive(entity)) return;
-  const bool hasSurfMat = HasMaterialStyleSetting(node, resolved, "material-id", "material");
-  if (hasSurfMat) {
-    const std::string raw = resolved.Has("material-id")
-                                ? resolved.Get("material-id")
-                                : (resolved.Has("material") ? resolved.Get("material")
-                                                            : node.GetAttr("material-id", node.GetAttr("material")));
-    const std::uint8_t matId = ParseMaterialIdAttr(raw);
-    if (r->HasComponent<SpriteComponent>(entity)) {
-      r->GetComponent<SpriteComponent>(entity).materialId = matId;
-    }
-    if (r->HasComponent<SquarePrimitiveComponent>(entity)) {
-      r->GetComponent<SquarePrimitiveComponent>(entity).materialId = matId;
-    }
-    if (node.tag == "Label" && r->HasComponent<TextLabelComponent>(entity)) {
-      r->GetComponent<TextLabelComponent>(entity).materialId = matId;
-    }
+  if (HasMaterialStyleSetting(node, resolved, "material-id", "material")) {
+    const std::uint8_t matId = ParseMaterialIdAttr(ResolveMaterialStyleAttr(node, resolved, "material-id", "material"));
+    ApplySurfaceMaterialId(r, entity, node, matId);
   }
-  if (HasMaterialStyleSetting(node, resolved, "text-material-id")) {
-    const std::string rawTextMat =
-        resolved.Has("text-material-id") ? resolved.Get("text-material-id") : node.GetAttr("text-material-id");
-    if (r->HasComponent<TextLabelComponent>(entity)) {
-      r->GetComponent<TextLabelComponent>(entity).materialId = ParseMaterialIdAttr(rawTextMat);
-    }
+  if (HasMaterialStyleSetting(node, resolved, "text-material-id") && r->HasComponent<TextLabelComponent>(entity)) {
+    const std::string rawTextMat = ResolveMaterialStyleAttr(node, resolved, "text-material-id");
+    r->GetComponent<TextLabelComponent>(entity).materialId = ParseMaterialIdAttr(rawTextMat);
   }
 }
 
