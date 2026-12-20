@@ -25,6 +25,7 @@ set(OCTARINE_CORE_SOURCES
         General/FileWatcher.cpp
         General/LuaEscape.cpp
         General/PerformanceTracker.cpp
+        General/SaveEnvelope.cpp
         General/SystemMemory.cpp
         Debug/DebugMenuRegistry.cpp
         Debug/SystemProfilerTracker.cpp
@@ -48,7 +49,7 @@ target_link_libraries(octarine_core PUBLIC
         ${LUA_LIBRARIES}
         Threads::Threads
 )
-target_link_libraries(octarine_core PRIVATE spdlog::spdlog)
+target_link_libraries(octarine_core PRIVATE spdlog::spdlog ZLIB::ZLIB)
 
 # Compile defines shared by every layer (consumers inherit via PUBLIC).
 target_compile_definitions(octarine_core PUBLIC GLM_FORCE_INTRINSICS)

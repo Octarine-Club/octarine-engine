@@ -3617,6 +3617,11 @@ function stop_scene() end
 storage = {}
 
 ---@param arg1 string
+---@param arg2 string
+---@return boolean, string?
+function storage.copy_save(arg1, arg2) end
+
+---@param arg1 string
 ---@return boolean
 function storage.exists(arg1) end
 
@@ -3624,9 +3629,24 @@ function storage.exists(arg1) end
 ---@return table
 function storage.list(arg1) end
 
+---@param arg1? string
+---@param arg2? table
+---@return table
+function storage.list_saves(arg1, arg2) end
+
+---@param arg1 string
+---@param arg2? table
+---@return table?, table
+function storage.peek_save_meta(arg1, arg2) end
+
 ---@param arg1 string
 ---@return string?
 function storage.read(arg1) end
+
+---@param arg1 string
+---@param arg2? table
+---@return table?, table
+function storage.read_save(arg1, arg2) end
 
 ---@param arg1 string
 ---@return table?
@@ -3637,9 +3657,19 @@ function storage.read_table(arg1) end
 function storage.remove(arg1) end
 
 ---@param arg1 string
+---@return boolean
+function storage.remove_save(arg1) end
+
+---@param arg1 string
 ---@param arg2 string
 ---@return boolean
 function storage.write(arg1, arg2) end
+
+---@param arg1 string
+---@param arg2 table
+---@param arg3? table
+---@return boolean, string?
+function storage.write_save(arg1, arg2, arg3) end
 
 ---@param arg1 string
 ---@param arg2 table

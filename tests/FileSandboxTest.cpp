@@ -63,6 +63,7 @@ void TestResolve(const std::string& root) {
   Check(file_sandbox::Resolve(root, "../escape.txt").empty(), "Resolve rejects ../ escape");
   Check(file_sandbox::Resolve(root, "a/../../escape.txt").empty(), "Resolve rejects nested ../ escape");
   Check(file_sandbox::Resolve(root, (base / "abs.txt").string()).empty(), "Resolve rejects absolute paths");
+  Check(file_sandbox::Resolve(root, std::string("bad\0path", 8)).empty(), "Resolve rejects embedded NUL");
   Check(file_sandbox::Resolve("", "a.txt").empty(), "Resolve rejects an empty root");
 }
 
@@ -73,6 +74,72 @@ void TestWriteFileAtomic(const std::filesystem::path& root) {
   Check(!std::filesystem::exists(target.string() + ".tmp"), "WriteFileAtomic leaves no .tmp behind");
   Check(file_sandbox::WriteFileAtomic(target.string(), "second"), "WriteFileAtomic overwrites an existing file");
   Check(ReadAll(target) == "second", "WriteFileAtomic replaced the contents");
+}
+
+void TestBackupRotationQuarantineAndRemoval(const std::filesystem::path& root) {
+  // Single backup (maxBackups = 1)
+  const auto single = root / "single" / "profile.sav";
+  Check(file_sandbox::WriteFileAtomicWithBackup(single.string(), "v1", 1), "Write v1 (maxBackups=1)");
+  Check(!std::filesystem::exists(single.string() + ".bak"), "No .bak after initial write");
+  Check(file_sandbox::WriteFileAtomicWithBackup(single.string(), "v2", 1), "Write v2 (maxBackups=1)");
+  Check(ReadAll(single) == "v2", "Primary has v2");
+  Check(ReadAll(single.string() + ".bak") == "v1", ".bak has v1");
+  Check(file_sandbox::GetBackupPaths(single.string()).size() == 1, "GetBackupPaths finds 1 backup");
+
+  // Multi-backup rotation (maxBackups = 3)
+  const auto multi = root / "multi" / "slot.sav";
+  for (int i = 1; i <= 5; ++i) {
+    Check(file_sandbox::WriteFileAtomicWithBackup(multi.string(), "gen" + std::to_string(i), 3),
+          "Write gen" + std::to_string(i) + " (maxBackups=3)");
+  }
+  Check(ReadAll(multi) == "gen5", "Multi primary has gen5");
+  const auto multiBaks = file_sandbox::GetBackupPaths(multi.string());
+  Check(multiBaks.size() == 3, "Multi GetBackupPaths returns 3 backups");
+  Check(ReadAll(multi.string() + ".bak1") == "gen4", ".bak1 has gen4 (newest backup)");
+  Check(ReadAll(multi.string() + ".bak2") == "gen3", ".bak2 has gen3");
+  Check(ReadAll(multi.string() + ".bak3") == "gen2", ".bak3 has gen2 (oldest kept)");
+  Check(!std::filesystem::exists(multi.string() + ".bak4"), ".bak4 evicted");
+
+  // Transition 3 -> 1 -> 2 prunes stale backups cleanly
+  Check(file_sandbox::WriteFileAtomicWithBackup(multi.string(), "gen6", 1), "Write gen6 (maxBackups=1)");
+  Check(ReadAll(multi.string() + ".bak") == "gen5", ".bak has gen5 after 3->1 transition");
+  Check(!std::filesystem::exists(multi.string() + ".bak1"), "Stale .bak1 pruned after 3->1 transition");
+  Check(file_sandbox::GetBackupPaths(multi.string()).size() == 1, "GetBackupPaths returns 1 backup after 3->1");
+  Check(file_sandbox::WriteFileAtomicWithBackup(multi.string(), "gen7", 2), "Write gen7 (maxBackups=2)");
+  Check(file_sandbox::WriteFileAtomicWithBackup(multi.string(), "gen8", 2), "Write gen8 (maxBackups=2)");
+  Check(!std::filesystem::exists(multi.string() + ".bak"), "Stale .bak cleared after 1->2 transition");
+  const auto twoBaks = file_sandbox::GetBackupPaths(multi.string());
+  Check(twoBaks.size() == 2 && ReadAll(twoBaks[0]) == "gen7" && ReadAll(twoBaks[1]) == "gen6",
+        "1->2 transition keeps newest-first .bak1=gen7, .bak2=gen6");
+
+  // RemoveWithSidecars does not remove directories
+  const auto dirTarget = root / "not_a_file";
+  std::filesystem::create_directories(dirTarget);
+  Check(!file_sandbox::RemoveWithSidecars(dirTarget.string()), "RemoveWithSidecars skips directories");
+  Check(std::filesystem::exists(dirTarget), "Directory still exists");
+
+  // QuarantineCorruptFile never overwrites existing evidence within the same second
+  const std::string q1 = file_sandbox::QuarantineCorruptFile(single.string());
+  Check(!q1.empty() && std::filesystem::exists(q1), "QuarantineCorruptFile moved primary");
+  Check(!std::filesystem::exists(single), "Original primary removed after quarantine");
+  Check(file_sandbox::WriteFileAtomicWithBackup(single.string(), "corrupt2", 0), "Write second corrupt file");
+  const std::string q2 = file_sandbox::QuarantineCorruptFile(single.string());
+  Check(!q2.empty() && q2 != q1 && std::filesystem::exists(q2), "Second quarantine uses unique collision suffix");
+  Check(std::filesystem::exists(q1), "First quarantined file preserved");
+
+  // RemoveWithSidecars removes primary + .bak* + .tmp while preserving .corrupt.*
+  {
+    std::ofstream tmp(multi.string() + ".tmp", std::ios::binary);
+    tmp << "stale";
+  }
+  Check(file_sandbox::RemoveWithSidecars(multi.string()), "RemoveWithSidecars succeeds");
+  Check(!std::filesystem::exists(multi), "Primary removed");
+  Check(!std::filesystem::exists(multi.string() + ".bak1"), ".bak1 removed");
+  Check(!std::filesystem::exists(multi.string() + ".bak2"), ".bak2 removed");
+  Check(!std::filesystem::exists(multi.string() + ".bak3"), ".bak3 removed");
+  Check(!std::filesystem::exists(multi.string() + ".tmp"), ".tmp removed");
+  Check(!file_sandbox::RemoveWithSidecars(multi.string()), "Second RemoveWithSidecars returns false");
+  Check(!file_sandbox::WriteFileAtomicWithBackup("", "data", 1), "WriteFileAtomicWithBackup rejects empty path");
 }
 
 void TestStorageModule(LuaBindingContext& host, const std::filesystem::path& saveRoot) {
@@ -121,6 +188,7 @@ int main() {
   std::cout << "[file_sandbox helpers]\n";
   TestResolve(saveRoot.string());
   TestWriteFileAtomic(testRoot / "helper");
+  TestBackupRotationQuarantineAndRemoval(testRoot / "backups");
 
   std::cout << "[storage module]\n";
   FakeHost host(saveRoot.string(), projectRoot.string());

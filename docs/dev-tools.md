@@ -171,3 +171,9 @@ Available in non-shipped builds (live `--dev` sessions or via `--dev-listen` `Ev
 | `dev.delete_ui_preset(name, force?) -> bool` | Deletes a named preset from `.preview.lua` (preserving at least one preset). |
 | `dev.apply_ui_stress_preset(kind) -> bool` | Applies `"default"`, `"empty"`, or `"overflow"` stress seed data live. |
 | `dev.run_ui_matrix_json(out_dir, resolutions_csv?, presets_csv?) -> string` | Executes a `(preset x resolution)` sweep writing PNGs, `matrix_report.json`, and `index.html`. |
+
+---
+
+## 7. Offline Save Tool (`scripts/save_tool.py`)
+
+Use [`scripts/save_tool.py`](../scripts/save_tool.py) to inspect, verify, unpack, convert to JSON, pack, or patch `OCSV v1` (`.sav`) files offline without launching the engine (`inspect`, `verify`, `unpack`, `to-json`, `pack`, `get`, `set`). It honors `--key` or `OCTARINE_PACKAGE_KEY` (defaulting to the engine's dev key). See [`docs/save-system.md`](save-system.md#6-offline-save-inspection--editing-cli-scriptssave_toolpy) for usage examples.
