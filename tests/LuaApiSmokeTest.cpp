@@ -130,6 +130,34 @@ int main() {
   Check(lua["game_window_height"].is<int>(), "game_window_height global installed");
   Check(lua["oct_startup_mode"].is<std::string>(), "oct_startup_mode global installed");
   Check(lua["oct_dev_mode"].is<bool>(), "oct_dev_mode global installed");
+  Check(IsFunction(lua, "set_sprite_material"), "set_sprite_material global installed");
+  Check(IsFunction(lua, "get_sprite_material"), "get_sprite_material global installed");
+  Check(IsFunction(lua, "set_primitive_material"), "set_primitive_material global installed");
+  Check(IsFunction(lua, "get_primitive_material"), "get_primitive_material global installed");
+  Check(IsFunction(lua, "set_text_material"), "set_text_material global installed");
+  Check(IsFunction(lua, "get_text_material"), "get_text_material global installed");
+  Check(TableHasFunction(lua, "materials", "set_world_post_process"), "materials.set_world_post_process");
+  Check(TableHasFunction(lua, "materials", "set_bloom"), "materials.set_bloom");
+  Check(TableHasFunction(lua, "materials", "set_bloom_enabled"), "materials.set_bloom_enabled");
+  Check(TableHasFunction(lua, "tilemap", "set_ysort_material"), "tilemap.set_ysort_material");
+  Check(TableHasFunction(lua, "tilemap", "set_layer_material"), "tilemap.set_layer_material");
+  Check(IsFunction(lua, "set_debug_gui"), "set_debug_gui global installed");
+  Check(IsFunction(lua, "toggle_debug_gui"), "toggle_debug_gui global installed");
+  Check(IsFunction(lua, "is_debug_gui_visible"), "is_debug_gui_visible global installed");
+  Check(!lua["is_debug_gui_visible"].call<bool>(), "is_debug_gui_visible returns false before GameConfig is set");
+  if (game.GetRegistry()->TryGet<GameConfig>() == nullptr) {
+    game.GetRegistry()->Set<GameConfig>(GameConfig{});
+  }
+  Check(!lua["is_debug_gui_visible"].call<bool>(), "is_debug_gui_visible starts false");
+#ifdef OCTARINE_SHIPPED
+  lua["set_debug_gui"].call(true);
+  Check(!lua["is_debug_gui_visible"].call<bool>(), "is_debug_gui_visible stays false in shipped build");
+#else
+  lua["set_debug_gui"].call(true);
+  Check(lua["is_debug_gui_visible"].call<bool>(), "is_debug_gui_visible reflects set_debug_gui(true)");
+  lua["set_debug_gui"].call(false);
+  Check(!lua["is_debug_gui_visible"].call<bool>(), "is_debug_gui_visible reflects set_debug_gui(false)");
+#endif
 
   std::cout << "[file write surface] storage.*\n";
   for (const auto* fn : {"write", "read", "write_table", "read_table", "exists", "remove", "list"}) {

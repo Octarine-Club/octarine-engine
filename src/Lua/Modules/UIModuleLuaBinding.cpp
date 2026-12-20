@@ -267,6 +267,24 @@ float SetUiScale(Registry* r, const sol::optional<float>& scale) {
   return octarine::ui::ResolveUiScale(*cfg);
 }
 
+std::string GetUiScaleMode(const Registry* r) {
+  const auto* cfg = r != nullptr ? r->TryGet<GameConfig>() : nullptr;
+  const UiScaleMode mode = cfg != nullptr ? cfg->GetEngineOptions().uiScaleMode : UiScaleMode::Auto;
+  return std::string(UiScaleModeToString(mode));
+}
+
+bool SetUiScaleMode(Registry* r, const std::string_view modeStr) {
+  const auto parsed = ParseUiScaleMode(modeStr);
+  if (!parsed.has_value()) {
+    Logger::Warn("ui.set_scale_mode: unknown mode '" + std::string(modeStr) + "' (expected auto|integer|fractional)");
+    return false;
+  }
+  auto* cfg = r != nullptr ? r->TryGet<GameConfig>() : nullptr;
+  if (cfg == nullptr) return false;
+  cfg->GetEngineOptions().uiScaleMode = *parsed;
+  return true;
+}
+
 void SetUiNineSlice(Registry* registry, const Entity entity, const float left, const float top, const float right,
                     const float bottom) {
   if (registry == nullptr || !registry->IsAlive(entity)) return;
@@ -326,6 +344,9 @@ void LuaModuleBinding<UIModule>::install(sol::state& lua, LuaBindingContext& ctx
   LuaSchemaRegistry::SetFunction(ui, "ui", "set_scale", [&ctx](const sol::optional<float>& scale) {
     return SetUiScale(ctx.GetRegistry(), scale);
   });
+  LuaSchemaRegistry::SetFunction(ui, "ui", "get_scale_mode", [&ctx]() { return GetUiScaleMode(ctx.GetRegistry()); });
+  LuaSchemaRegistry::SetFunction(ui, "ui", "set_scale_mode",
+                                 [&ctx](const std::string& mode) { return SetUiScaleMode(ctx.GetRegistry(), mode); });
 
   if (Registry* r = ctx.GetRegistry(); r != nullptr) {
     auto& runtime = r->Set<UIRuntime>(UIRuntime(&lua, r, nullptr));

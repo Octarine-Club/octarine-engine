@@ -53,16 +53,17 @@ class DopplerSystem {
 
   static float ComputeRatio(const GlobalTransformComponent& transform, const RigidBodyComponent& rigidBody,
                             const AudioSourceComponent& source, const AudioListenerCache& cache) {
-    if (!source.doppler || !cache.valid) return 1.0f;
+    const float basePitch = std::isfinite(source.pitch) ? std::clamp(source.pitch, 0.25f, 4.0f) : 1.0f;
+    if (!source.doppler || !cache.valid) return basePitch;
 
     const float c = std::max(1.0f, cache.speedOfSound);
     const float factor = std::max(0.0f, cache.dopplerFactor);
-    if (factor <= 0.0f) return 1.0f;
+    if (factor <= 0.0f) return basePitch;
 
     const glm::vec2 rel = transform.position - cache.position;
     constexpr float kEpsilon = 1e-4f;
     const float distance = glm::length(rel);
-    if (distance <= kEpsilon) return 1.0f;
+    if (distance <= kEpsilon) return basePitch;
     const glm::vec2 dir = rel / distance;
 
     // Radial components: positive = receding from listener, negative = approaching.
@@ -74,7 +75,7 @@ class DopplerSystem {
     // exaggerated dopplerFactor doesn't yank a track into ultrasonic / DC territory.
     const float denom = std::max(c + vsRadial * factor, c * 0.01f);
     const float numer = c + vlRadial * factor;
-    return std::clamp(numer / denom, 0.25f, 4.0f);
+    return std::clamp(basePitch * (numer / denom), 0.25f, 4.0f);
   }
 
  private:

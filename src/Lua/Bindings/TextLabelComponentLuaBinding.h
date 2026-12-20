@@ -103,6 +103,7 @@ struct LuaBinding<TextLabelComponent> {
     TextLabelComponent lbl(offsetPosition, layer, text, fontId, color, isFixed, hAlign, vAlign);
     lbl.wrapWidth = SafeGetOptionalValue<int>(t, "wrap_width", 0);
     lbl.wrapToRect = SafeGetOptionalValue<bool>(t, "wrap", false);
+    lbl.materialId = static_cast<std::uint8_t>(std::clamp(SafeGetOptionalValue<int>(t, "material_id", 0), 0, 255));
     if (t["shadow"].is<bool>() && t["shadow"].get<bool>()) {
       lbl.shadowOffset = glm::vec2(1.0f, 1.0f);
     }
@@ -122,9 +123,14 @@ struct LuaBinding<TextLabelComponent> {
         "color", &TextLabelComponent::color, "layer", &TextLabelComponent::layer, "position",
         &TextLabelComponent::position, "is_fixed", &TextLabelComponent::isFixed, "h_align", &TextLabelComponent::hAlign,
         "v_align", &TextLabelComponent::vAlign, "wrap_width", &TextLabelComponent::wrapWidth, "wrap",
-        &TextLabelComponent::wrapToRect, "shadow_offset", &TextLabelComponent::shadowOffset, "shadow_color",
-        &TextLabelComponent::shadowColor, "outline_width", &TextLabelComponent::outlineWidth, "outline_thickness",
-        &TextLabelComponent::outlineWidth, "outline_color", &TextLabelComponent::outlineColor, "set_outline",
+        &TextLabelComponent::wrapToRect, "material_id",
+        sol::property([](const TextLabelComponent& lbl) { return static_cast<int>(lbl.materialId); },
+                      [](TextLabelComponent& lbl, const int id) {
+                        lbl.materialId = static_cast<std::uint8_t>(std::clamp(id, 0, 255));
+                      }),
+        "shadow_offset", &TextLabelComponent::shadowOffset, "shadow_color", &TextLabelComponent::shadowColor,
+        "outline_width", &TextLabelComponent::outlineWidth, "outline_thickness", &TextLabelComponent::outlineWidth,
+        "outline_color", &TextLabelComponent::outlineColor, "set_outline",
         [](TextLabelComponent& self, const sol::object& colorOrWidth, const sol::optional<float>& maybeWidth) {
           ApplyOutline(self, colorOrWidth, maybeWidth);
         });

@@ -8,6 +8,52 @@
 using octarine::test::Check;
 using octarine::test::CheckEq;
 
+namespace {
+void TestCustomMaterialHairlineTopology() {
+  RenderQueue queue(16);
+  constexpr uint8_t kMat = 5;
+  auto& sq = queue.EmplaceSquare(0, 0.0f, nullptr, octarine::BlendMode::Blend, 0, kMat);
+  sq.destRect = {0.0f, 0.0f, 16.0f, 16.0f};
+  sq.blendMode = SDL_BLENDMODE_BLEND;
+
+  auto& line = queue.EmplaceLine(0, 0.0f, nullptr, octarine::BlendMode::Blend, 0, kMat);
+  line.start = {0.0f, 0.0f};
+  line.end = {32.0f, 0.0f};
+  line.thickness = 1.0f;
+  line.blendMode = SDL_BLENDMODE_BLEND;
+
+  auto& circ = queue.EmplaceCircle(0, 0.0f, nullptr, octarine::BlendMode::Blend, 0, kMat);
+  circ.radiusX = 8.0f;
+  circ.radiusY = 8.0f;
+  circ.thickness = 1.0f;
+  circ.filled = false;
+  circ.blendMode = SDL_BLENDMODE_BLEND;
+
+  auto& tri = queue.EmplaceTriangle(0, 0.0f, nullptr, octarine::BlendMode::Blend, 0, kMat);
+  tri.p1 = {0.0f, 0.0f};
+  tri.p2 = {10.0f, 0.0f};
+  tri.p3 = {5.0f, 10.0f};
+  tri.thickness = 1.0f;
+  tri.filled = false;
+  tri.blendMode = SDL_BLENDMODE_BLEND;
+
+  auto& cap = queue.EmplaceCapsule(0, 0.0f, nullptr, octarine::BlendMode::Blend, 0, kMat);
+  cap.start = {0.0f, 0.0f};
+  cap.end = {20.0f, 0.0f};
+  cap.radius = 4.0f;
+  cap.thickness = 1.0f;
+  cap.filled = false;
+  cap.blendMode = SDL_BLENDMODE_BLEND;
+
+  queue.Sort();
+  const auto stats = AnalyzeRenderQueue(queue, 1.0f);
+  CheckEq(stats.commandCount, size_t{5}, "All 5 custom-material primitives analyzed");
+  CheckEq(stats.drawBatches, size_t{1}, "Custom-material hairlines emit triangles and coalesce with square in 1 batch");
+  CheckEq(stats.topologySwitches, size_t{0}, "Custom-material hairlines produce 0 topology switches");
+  Check(stats.totalIndices > 6, "Custom-material hairlines emit indexed triangle geometry");
+}
+}  // namespace
+
 int main() {
   // Test 1: Empty queue
   {
@@ -336,5 +382,6 @@ int main() {
     CheckEq(chunkStats.totalVertices, size_t{12}, "3 TileChunks contribute 12 total vertices");
   }
 
+  TestCustomMaterialHairlineTopology();
   return octarine::test::ReportSummary("RenderQueueStatsTest");
 }

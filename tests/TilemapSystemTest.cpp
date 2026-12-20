@@ -1851,6 +1851,109 @@ void TestExternalLdtklPakAndAtlasTilesetLifecycle() {
   SDL_Quit();
 }
 
+void TestTilemapMaterialLuaBindings() {
+  std::cout << "[tilemap] tilemap.set_ysort_material & tilemap.set_layer_material Lua bindings + RenderQueue\n";
+  Registry reg;
+  GameConfig cfg;
+  reg.Set<GameConfig>(cfg);
+  reg.Set<CameraComponent>(CameraComponent{octarine::Rect{0.0f, 0.0f, 1280.0f, 720.0f}, 1.0f});
+  auto& rq = reg.Set<RenderQueue>(RenderQueue(128));
+  auto& sys = reg.Set<TilemapSystem>(TilemapSystem());
+
+  TilemapData data;
+  data.sourceFormat = "procedural_cpp";
+  data.tileSize = 16;
+  data.chunkGridWidth = 2;
+  data.chunkGridHeight = 2;
+  TilesetDesc ts;
+  ts.assetId = "crypt";
+  ts.textureWidth = 16.0f;
+  ts.textureHeight = 16.0f;
+  ts.tileGridSize = 16;
+  data.tilesetAssets.emplace_back(ts.assetId, "");
+  ChunkTemplate tmpl;
+  tmpl.identifier = "Mat_0_0";
+  tmpl.tileSize = 16;
+  tmpl.gridWidth = 2;
+  tmpl.gridHeight = 2;
+  TileLayerMesh layer;
+  layer.layerName = "Ground_Base";
+  layer.tilesetAssetId = "crypt";
+  TilemapBuilder::ReserveLayerMesh(layer, 1u);
+  TilemapBuilder::AppendStaticTileQuad(layer, ts, TileQuadDesc{0.0f, 0.0f, 0.0f, 0.0f, 16.0f});
+  tmpl.staticLayers.push_back(std::move(layer));
+  TilemapBuilder::AppendYSortTile(tmpl.ysortTiles, ts, TileQuadDesc{0.0f, 0.0f, 0.0f, 0.0f, 16.0f});
+  data.templates.push_back(std::move(tmpl));
+  TilemapBuilder::FinalizeTilemapData(data);
+  sys.SetVariantGenerator([](TilemapData& d, const int32_t variantCount, const uint32_t /*seed*/) {
+    if (variantCount <= 1 || d.templates.empty()) return;
+    auto& vars = d.templateVariants[d.templates[0].identifier];
+    vars.clear();
+    for (int32_t i = 0; i < variantCount; ++i) {
+      ChunkTemplate copy = d.templates[0];
+      copy.identifier = d.templates[0].identifier + "_v" + std::to_string(i);
+      for (auto& l : copy.staticLayers) l.materialId = 0;
+      vars.push_back(std::move(copy));
+    }
+  });
+  TilemapLoadOptions loadOpts;
+  loadOpts.variantCount = 2;
+  Check(sys.LoadFromData(reg, std::move(data), loadOpts), "TilemapSystem LoadFromData succeeded for material test");
+
+  sol::state lua;
+  lua.open_libraries(sol::lib::base, sol::lib::table);
+  TestLuaBindingContext ctx(&reg);
+  LuaModuleBinding<TilemapModule>::install(lua, ctx);
+
+  Check(lua.safe_script(R"(
+    tilemap.set_ysort_material(31)
+    ys_got = tilemap.get_ysort_material()
+    layer_ok = tilemap.set_layer_material("Ground_Base", 17)
+    layer_got = tilemap.get_layer_material("Ground_Base")
+  )",
+                        sol::script_pass_on_error)
+            .valid(),
+        "tilemap material Lua script executed cleanly");
+  CheckEq(lua["ys_got"].get_or(-1), 31, "tilemap.get_ysort_material returns 31");
+  Check(lua["layer_ok"].get_or(false), "tilemap.set_layer_material matched Ground_Base");
+  CheckEq(lua["layer_got"].get_or(-1), 17, "tilemap.get_layer_material returns 17");
+
+  rq.Clear();
+  sys.Tick(&reg);
+  bool sawStatic17 = false;
+  bool sawYsort31 = false;
+  for (const auto& key : rq) {
+    if (key.type == TILE_CHUNK && key.materialId == 17) sawStatic17 = true;
+    if (key.type == SPRITE && key.materialId == 31) sawYsort31 = true;
+  }
+  Check(sawStatic17, "Static tile chunk emitted with materialId 17");
+  Check(sawYsort31, "YSort tile emitted with materialId 31");
+
+  sys.SetStitchMode(reg, StitchMode::ProceduralHash, 999u);
+  rq.Clear();
+  sys.Tick(&reg);
+  bool sawStatic17AfterSeedChange = false;
+  for (const auto& key : rq) {
+    if (key.type == TILE_CHUNK && key.materialId == 17) sawStatic17AfterSeedChange = true;
+  }
+  Check(sawStatic17AfterSeedChange, "Static layer material 17 survives SetStitchMode seed change on variants");
+
+  sys.ClearMaterials();
+  CheckEq(static_cast<int>(sys.GetYSortMaterial()), 0, "ClearMaterials resets ysort material to 0");
+  CheckEq(static_cast<int>(sys.GetStaticLayerMaterial("Ground_Base")), 0,
+          "ClearMaterials resets static layer material to 0");
+  rq.Clear();
+  sys.Tick(&reg);
+  bool sawNonZeroAfterClear = false;
+  for (const auto& key : rq) {
+    if ((key.type == TILE_CHUNK || key.type == SPRITE) && key.materialId != 0) {
+      sawNonZeroAfterClear = true;
+    }
+  }
+  Check(!sawNonZeroAfterClear, "Tilemap emits materialId 0 on static and ysort tiles after ClearMaterials");
+  reg.ValidateInvariants();
+}
+
 }  // namespace
 
 int main() {
@@ -1872,6 +1975,6 @@ int main() {
   TestCachedTemplateLookupAndOverrides();
   TestYSortTileFrustumCullingAndChunkBatching();
   TestExternalLdtklPakAndAtlasTilesetLifecycle();
-
+  TestTilemapMaterialLuaBindings();
   return octarine::test::ReportSummary("TilemapSystemTest");
 }

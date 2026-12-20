@@ -232,6 +232,7 @@ bool TilemapSystem::LoadFromDataInternal(Registry& registry, TilemapData data, c
   ++map_revision_;
   is_loaded_ = true;
   RebuildTemplateLookupCaches();
+  ApplyStaticLayerMaterials();
 
   EnsureTilesetTexturesLoaded(registry, preSlicedForAtlas);
   if (!previousAcquired.empty()) {
@@ -327,6 +328,7 @@ bool TilemapSystem::Reload(Registry& registry) {
   const bool preSlicedForAtlas = (assetManager != nullptr && parsed->sourceFormat == "ldtk");
   project_data_ = std::move(*parsed);
   RebuildTemplateLookupCaches();
+  ApplyStaticLayerMaterials();
   EnsureTilesetTexturesLoaded(registry, preSlicedForAtlas);
   if (!previousAcquired.empty()) {
     if (auto* am = registry.TryGet<AssetManager>()) {
@@ -375,6 +377,7 @@ void TilemapSystem::SetStitchMode(Registry& registry, const StitchMode mode, con
     RefreshTemplateTextureCache(registry.TryGet<AssetManager>());
   }
   RebuildTemplateLookupCaches();
+  ApplyStaticLayerMaterials();
   UpdateActiveWindow(registry, camera_chunk_x_, camera_chunk_y_);
 }
 
@@ -1128,6 +1131,60 @@ glm::vec2 TilemapSystem::ResolveAABB(const float worldX, const float worldY, con
   const uint8_t mask = collisionMask.value_or(default_solid_mask_);
   return ResolveAABBVsTilemap(worldX, worldY, width, height, project_data_.tileSize, mask,
                               [this](const int32_t gx, const int32_t gy) { return GetTileByGlobalCoord(gx, gy); });
+}
+
+template <typename Fn>
+void ForEachProjectTemplate(octarine::tilemap::TilemapData& data, Fn&& fn) {
+  for (auto& tmpl : data.templates) fn(tmpl);
+  for (auto& [_, vars] : data.templateVariants) {
+    for (auto& var : vars) fn(var);
+  }
+  fn(data.borderTemplate);
+}
+
+void TilemapSystem::ApplyStaticLayerMaterials() {
+  if (static_layer_materials_.empty()) return;
+  ForEachProjectTemplate(project_data_, [&](octarine::tilemap::ChunkTemplate& tmpl) {
+    for (auto& layer : tmpl.staticLayers) {
+      if (const auto it = static_layer_materials_.find(layer.layerName); it != static_layer_materials_.end()) {
+        layer.materialId = it->second;
+      }
+    }
+  });
+}
+
+bool TilemapSystem::SetStaticLayerMaterial(const std::string_view layerName, const std::uint8_t materialId) {
+  if (layerName.empty()) return false;
+  if (const auto it = static_layer_materials_.find(layerName); it != static_layer_materials_.end()) {
+    it->second = materialId;
+  } else {
+    static_layer_materials_.emplace(std::string(layerName), materialId);
+  }
+  bool matched = false;
+  ForEachProjectTemplate(project_data_, [&](octarine::tilemap::ChunkTemplate& tmpl) {
+    for (auto& layer : tmpl.staticLayers) {
+      if (layer.layerName == layerName) {
+        layer.materialId = materialId;
+        matched = true;
+      }
+    }
+  });
+  return matched;
+}
+
+std::uint8_t TilemapSystem::GetStaticLayerMaterial(const std::string_view layerName) const noexcept {
+  const auto it = static_layer_materials_.find(layerName);
+  return (it != static_layer_materials_.end()) ? it->second : 0U;
+}
+
+void TilemapSystem::ClearMaterials() noexcept {
+  ysort_material_id_ = 0U;
+  static_layer_materials_.clear();
+  ForEachProjectTemplate(project_data_, [](octarine::tilemap::ChunkTemplate& tmpl) {
+    for (auto& layer : tmpl.staticLayers) {
+      layer.materialId = 0U;
+    }
+  });
 }
 
 void TilemapRenderSystem::operator()(const ContextFacade& ctx) const {

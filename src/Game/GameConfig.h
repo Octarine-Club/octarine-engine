@@ -120,12 +120,14 @@ class GameConfig {
   void SetDefaultFullscreen(bool fullscreen);
   void SetDefaultPresentationMode(const std::string& presentationMode);
   void SetDefaultUiScale(float uiScale);
+  void SetDefaultUiScaleMode(const std::string& mode);
   void SetDefaultVSync(bool vsync);
   void SetWindowResizable(bool resizable);
   void SetFpsTarget(int fpsTarget);
   void SetHotReloadEnabled(bool enabled);
   void SetHotReloadPollSeconds(float seconds);
   void SetDebugOverlayBackgroundColor(const std::string& color);
+  void SetDebugOverlayToggleKey(const std::string& keyName);
   void SetAngleUnit(const std::string& unit);
   void SetRenderQueueCapacity(int capacity);
   void SetRendererBackend(const std::string& backend);

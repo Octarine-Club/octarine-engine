@@ -982,7 +982,59 @@ constexpr const char* kStyleAttrs[] = {
     "text-outline-color",
     "text-outline-width",
     "pointer-events",
+    "material-id",
+    "material",
+    "text-material-id",
 };
+
+std::uint8_t ParseMaterialIdAttr(std::string_view raw) noexcept {
+  const std::string_view trimmed = TrimSv(raw);
+  if (trimmed.empty() || trimmed == "nil" || trimmed == "false" || trimmed == "none") {
+    return 0;
+  }
+  float parsed = 0.0f;
+  if (!OssParser::ParseFloat(trimmed, parsed)) {
+    return 0;
+  }
+  return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(parsed)), 0, 255));
+}
+
+bool HasMaterialStyleSetting(const OxmlNode& node, const OssResolvedStyle& resolved, const char* keyA,
+                             const char* keyB = nullptr) {
+  return resolved.Has(keyA) || node.HasAttr(keyA) || (keyB != nullptr && (resolved.Has(keyB) || node.HasAttr(keyB)));
+}
+
+std::string ResolveMaterialStyleAttr(const OxmlNode& node, const OssResolvedStyle& resolved, const char* keyA,
+                                     const char* keyB = nullptr) {
+  if (resolved.Has(keyA)) return resolved.Get(keyA);
+  if (keyB != nullptr && resolved.Has(keyB)) return resolved.Get(keyB);
+  if (node.HasAttr(keyA)) return node.GetAttr(keyA);
+  return keyB != nullptr ? node.GetAttr(keyB) : std::string{};
+}
+
+void ApplySurfaceMaterialId(Registry* r, Entity entity, const OxmlNode& node, const std::uint8_t matId) {
+  if (r->HasComponent<SpriteComponent>(entity)) {
+    r->GetComponent<SpriteComponent>(entity).materialId = matId;
+  }
+  if (r->HasComponent<SquarePrimitiveComponent>(entity)) {
+    r->GetComponent<SquarePrimitiveComponent>(entity).materialId = matId;
+  }
+  if (node.tag == "Label" && r->HasComponent<TextLabelComponent>(entity)) {
+    r->GetComponent<TextLabelComponent>(entity).materialId = matId;
+  }
+}
+
+void ApplyResolvedMaterialId(Registry* r, Entity entity, const OxmlNode& node, const OssResolvedStyle& resolved) {
+  if (r == nullptr || !r->IsAlive(entity)) return;
+  if (HasMaterialStyleSetting(node, resolved, "material-id", "material")) {
+    const std::uint8_t matId = ParseMaterialIdAttr(ResolveMaterialStyleAttr(node, resolved, "material-id", "material"));
+    ApplySurfaceMaterialId(r, entity, node, matId);
+  }
+  if (HasMaterialStyleSetting(node, resolved, "text-material-id") && r->HasComponent<TextLabelComponent>(entity)) {
+    const std::string rawTextMat = ResolveMaterialStyleAttr(node, resolved, "text-material-id");
+    r->GetComponent<TextLabelComponent>(entity).materialId = ParseMaterialIdAttr(rawTextMat);
+  }
+}
 
 std::vector<std::string> ResolveNodeClasses(const OxmlNode& node, const sol::table& scope, sol::state& lua) {
   const std::string rawClass = node.GetAttr("class");
@@ -1228,16 +1280,19 @@ void ApplyButtonSounds(const OxmlNode& node, const OssResolvedStyle& resolved, U
   std::string hover = StripStyleQuotes(node.GetAttr("sound-hover", resolved.Get("sound-hover")));
   if (hover.empty()) hover = LookupStyleProp(resolved.hover, "sound-hover");
   if (hover.empty()) hover = LookupStyleProp(resolved.hover, "sound");
+  if (hover == "none") hover.clear();
 
   std::string click = StripStyleQuotes(node.GetAttr(
       "sound-click", node.GetAttr("sound-press", resolved.Get("sound-click", resolved.Get("sound-press")))));
   if (click.empty()) click = LookupStyleProp(resolved.press, "sound-click");
   if (click.empty()) click = LookupStyleProp(resolved.press, "sound-press");
   if (click.empty()) click = LookupStyleProp(resolved.press, "sound");
+  if (click == "none") click.clear();
 
   std::string focus = StripStyleQuotes(node.GetAttr("sound-focus", resolved.Get("sound-focus")));
   if (focus.empty()) focus = LookupStyleProp(resolved.focus, "sound-focus");
   if (focus.empty()) focus = LookupStyleProp(resolved.focus, "sound");
+  if (focus == "none") focus.clear();
 
   btn.hoverSound = std::move(hover);
   btn.clickSound = std::move(click);
@@ -1814,12 +1869,22 @@ void BindDisabledAttribute(const std::shared_ptr<UIViewInstance>& view, Entity e
   view->AddRefreshFn(applyDis, std::move(deps));
 }
 
-void BindSpriteAttribute(const std::shared_ptr<UIViewInstance>& view, Entity entity, const std::string& rawSprite,
-                         const sol::table& scope) {
+OxmlNode ShallowCopyNode(const OxmlNode& node) {
+  OxmlNode copy;
+  copy.tag = node.tag;
+  copy.attributes = node.attributes;
+  copy.innerText = node.innerText;
+  copy.line = node.line;
+  return copy;
+}
+
+void BindSpriteAttribute(const std::shared_ptr<UIViewInstance>& view, Entity entity, const OxmlNode& node,
+                         const std::string& rawSprite, const sol::table& scope) {
   std::unordered_set<std::string> deps;
   ExtractInterpolatedIdentifiers(rawSprite, deps);
   std::weak_ptr<UIViewInstance> weakView = view;
-  auto applySprite = [weakView, entity, rawSprite, scope]() {
+  OxmlNode shallowNode = ShallowCopyNode(node);
+  auto applySprite = [weakView, entity, shallowNode = std::move(shallowNode), rawSprite, scope]() {
     auto v = LockActiveView(weakView);
     if (!v) return;
     Registry* r = v->runtime->GetRegistry();
@@ -1835,6 +1900,11 @@ void BindSpriteAttribute(const std::shared_ptr<UIViewInstance>& view, Entity ent
       }
     } else if (!resolvedId.empty()) {
       r->AddComponent(entity, SpriteComponent(resolvedId, 0.0f, 0.0f, 0, true));
+      const auto classes = ResolveNodeClasses(shallowNode, scope, *v->runtime->GetLua());
+      const auto inlineProps = CollectInlineStyleProps(shallowNode, scope, *v->runtime->GetLua());
+      const OssResolvedStyle resolved =
+          v->stylesheet.Resolve(shallowNode.tag, classes, shallowNode.GetAttr("id"), inlineProps);
+      ApplyResolvedMaterialId(r, entity, shallowNode, resolved);
     }
   };
   applySprite();
@@ -1920,6 +1990,7 @@ void ApplyResolvedVisualUpdate(Registry* r, Entity entity, const OxmlNode& node,
       r->AddComponent(entity, resolved.BuildStyleStateComponent());
     }
   }
+  ApplyResolvedMaterialId(r, entity, node, resolved);
 }
 
 std::unordered_set<std::string> CollectDynamicStyleDeps(const OxmlNode& node) {
@@ -2024,7 +2095,7 @@ void RegisterAttributeBindings(const std::shared_ptr<UIViewInstance>& view, Enti
                  ? node.GetAttr("src")
                  : std::string());
   if (!spriteBindingAttr.empty()) {
-    BindSpriteAttribute(view, entity, spriteBindingAttr, scope);
+    BindSpriteAttribute(view, entity, node, spriteBindingAttr, scope);
   }
   BindDynamicStyleAttributes(view, entity, node, scope);
 }
@@ -2684,6 +2755,7 @@ Entity InstantiateNode(const std::shared_ptr<UIViewInstance>& view, const OxmlNo
 
   std::shared_ptr<RadioGroupState> currentRadioGroup = activeRadioGroup;
   ConfigureWidgetByTag(view, entity, node, resolved, scope, currentRadioGroup);
+  ApplyResolvedMaterialId(reg, entity, node, resolved);
 
   if (node.HasAttr("ref")) {
     view->refsTable.set(node.GetAttr("ref"), CreateRefHandle(view, entity));

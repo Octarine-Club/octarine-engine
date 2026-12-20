@@ -390,6 +390,16 @@ void TestGameConfigAndCompositeRect() {
         "DefaultPresentationMode integer_scale parsed");
   Check(cfg.GetEngineOptions().vsync, "DefaultVSync true parsed");
   Check(!cfg.GetEngineOptions().windowResizable, "WindowResizable false parsed");
+  Check(cfg.GetEngineOptions().debugOverlayToggleKey.empty(), "DebugOverlayToggleKey defaults to empty (unbound)");
+
+  GameConfig toggleCfg;
+  const std::unordered_map<std::string, std::string> withToggle = {
+      {"Title", "Toggle Test"},
+      {"StartupScript", "game.lua"},
+      {"DebugOverlayToggleKey", "`"},
+  };
+  Check(toggleCfg.LoadConfig(withToggle), "GameConfig::LoadConfig with DebugOverlayToggleKey succeeds");
+  Check(toggleCfg.GetEngineOptions().debugOverlayToggleKey == "`", "DebugOverlayToggleKey parses backtick");
 
   GameConfig fallbackCfg;
   const std::unordered_map<std::string, std::string> missingBase = {
@@ -804,6 +814,92 @@ void TestRuntimeWindowAndFrameLoopExpand() {
   std::filesystem::remove_all(tempRoot, ec);
 }
 
+void TestDebugOverlayToggleKeyInFrameLoop() {
+  std::cout << "[runtime-frameloop] DebugOverlayToggleKey toggles showDebugGUI in dev mode\n";
+  const auto tempRoot = std::filesystem::temp_directory_path() / "octarine_frameloop_debug_toggle_test";
+  const auto projDir = tempRoot / "proj";
+  const auto saveDir = tempRoot / "save";
+  std::error_code ec;
+  std::filesystem::remove_all(tempRoot, ec);
+  std::filesystem::create_directories(projDir, ec);
+  std::filesystem::create_directories(saveDir, ec);
+
+  {
+    std::ofstream cfgOut(projDir / "config.ini");
+    cfgOut << "Title = Debug Toggle Test\n"
+           << "StartupScript = main.lua\n"
+           << "DebugOverlayToggleKey = F1\n"
+           << "FpsTarget = 0\n";
+    std::ofstream luaOut(projDir / "main.lua");
+    luaOut << "-- minimal startup script for debug toggle test\n";
+  }
+
+  SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+  SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+  SetProcessEnvVar("OCTARINE_SAVE_PATH", saveDir.string().c_str());
+
+  auto pushKeyDown = [](const SDL_Keycode key, const SDL_Scancode scancode, const bool repeat = false,
+                        const SDL_Keymod mod = SDL_KMOD_NONE) {
+    SDL_Event ev{};
+    ev.type = SDL_EVENT_KEY_DOWN;
+    ev.key.key = key;
+    ev.key.scancode = scancode;
+    ev.key.repeat = repeat;
+    ev.key.mod = mod;
+    SDL_PushEvent(&ev);
+  };
+
+  {
+    Game game;
+    game.SetDevMode(true);
+    const bool initOk = game.Initialize(projDir.string());
+    Check(initOk, "Game::Initialize succeeds for debug overlay toggle test");
+    if (initOk) {
+      auto& opts = game.GetRegistry()->Get<GameConfig>().GetEngineOptions();
+      opts.showDebugGUI = false;
+
+      // Repeat and chord-modified key presses must not toggle.
+      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1, true, SDL_KMOD_NONE);
+      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1, false, SDL_KMOD_CTRL);
+      pushKeyDown(SDLK_A, SDL_SCANCODE_A, false, SDL_KMOD_NONE);
+      game.Step(1.0F / 60.0F);
+      Check(!opts.showDebugGUI, "repeat, chord-modified, and non-matching keys do not toggle debug GUI");
+
+      // Valid toggle key opens overlay, second press closes it and returns focus.
+      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1);
+      game.Step(1.0F / 60.0F);
+#if defined(OCTARINE_WITH_IMGUI) && !defined(OCTARINE_SHIPPED)
+      Check(opts.showDebugGUI, "DebugOverlayToggleKey opens debug GUI in dev mode");
+      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1);
+      game.Step(1.0F / 60.0F);
+      Check(!opts.showDebugGUI, "second DebugOverlayToggleKey press closes debug GUI");
+#endif
+
+      // Unrecognized and empty toggle key names disable toggling cleanly.
+      opts.debugOverlayToggleKey = "NotARealKeyName";
+      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1);
+      game.Step(1.0F / 60.0F);
+      Check(!opts.showDebugGUI, "unrecognized DebugOverlayToggleKey does not toggle");
+
+      opts.debugOverlayToggleKey.clear();
+      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1);
+      game.Step(1.0F / 60.0F);
+      Check(!opts.showDebugGUI, "empty DebugOverlayToggleKey does not toggle");
+
+      // Non-dev, non-ui-preview mode ignores toggle key (exercises IsUiPreviewMode()).
+      opts.debugOverlayToggleKey = "F1";
+      game.SetDevMode(false);
+      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1);
+      game.Step(1.0F / 60.0F);
+      Check(!opts.showDebugGUI, "non-dev mode ignores DebugOverlayToggleKey");
+    }
+    game.Destroy();
+  }
+
+  SetProcessEnvVar("OCTARINE_SAVE_PATH", nullptr);
+  std::filesystem::remove_all(tempRoot, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -820,6 +916,7 @@ int main() {
   TestSoftwareRendererSceneTarget();
   TestLuaCameraAndExpandResize();
   TestRuntimeWindowAndFrameLoopExpand();
+  TestDebugOverlayToggleKeyInFrameLoop();
 
   if (g_failures == 0) {
     std::cout << "\nUserSettings test: PASS\n";

@@ -106,6 +106,126 @@ void TestUIPrimitiveRendering() {
   CheckEq(it->payload.line.start.y, 40.0f, "UI line horizontal divider y = center.y");
 }
 
+void TestWorldPrimitiveMaterialIdForwarding() {
+  std::cout << "[primitive] world primitive render systems forward materialId into RenderQueue\n";
+  Registry registry;
+  registry.Set<GameConfig>(GameConfig{});
+  registry.Get<GameConfig>().windowWidth = 800;
+  registry.Get<GameConfig>().windowHeight = 600;
+  registry.Set<CameraComponent>(CameraComponent{});
+  registry.Set<RenderQueue>(RenderQueue(32));
+  registry.Get<RenderQueue>().SetLayerMaterial(2, 9);
+
+  GlobalTransformComponent transform;
+  transform.position = {100.0f, 100.0f};
+  transform.scale = {1.0f, 1.0f};
+
+  RenderPrimitiveSystem sqSys;
+  sqSys.Prepare(&registry);
+  SquarePrimitiveComponent sq(glm::vec2(0.0f, 0.0f), 2, 20.0f, 20.0f);
+  sq.materialId = 11;
+  sqSys(sq, transform);
+
+  SquarePrimitiveComponent sqInherited(glm::vec2(0.0f, 0.0f), 2, 20.0f, 20.0f);
+  sqInherited.materialId = 0;  // Inherits layer 2 default material (9)
+  sqSys(sqInherited, transform);
+
+  RenderCirclePrimitiveSystem circSys;
+  circSys.Prepare(&registry);
+  CirclePrimitiveComponent circ(glm::vec2(0.0f, 0.0f), 2, 12.0f);
+  circ.materialId = 12;
+  circSys(circ, transform);
+
+  RenderLinePrimitiveSystem lineSys;
+  lineSys.Prepare(&registry);
+  LinePrimitiveComponent line(glm::vec2(0.0f, 0.0f), glm::vec2(25.0f, 0.0f), 2, 2.0f);
+  line.materialId = 13;
+  lineSys(line, transform);
+
+  RenderTrianglePrimitiveSystem triSys;
+  triSys.Prepare(&registry);
+  TrianglePrimitiveComponent tri(glm::vec2(0.0f, 0.0f), glm::vec2(10.0f, 0.0f), glm::vec2(5.0f, 10.0f), 2);
+  tri.materialId = 14;
+  triSys(tri, transform);
+
+  RenderCapsulePrimitiveSystem capSys;
+  capSys.Prepare(&registry);
+  CapsulePrimitiveComponent cap(glm::vec2(0.0f, 0.0f), glm::vec2(20.0f, 0.0f), 2, 6.0f);
+  cap.materialId = 15;
+  capSys(cap, transform);
+
+  const auto& queue = registry.Get<RenderQueue>();
+  CheckEq(queue.Size(), static_cast<size_t>(6), "all 6 world primitive commands emplaced");
+  auto it = queue.begin();
+  CheckEq(static_cast<int>((it++)->materialId), 11, "world square forwards explicit materialId");
+  CheckEq(static_cast<int>((it++)->materialId), 9, "world square materialId=0 inherits layer default material");
+  CheckEq(static_cast<int>((it++)->materialId), 12, "world circle forwards explicit materialId");
+  CheckEq(static_cast<int>((it++)->materialId), 13, "world line forwards explicit materialId");
+  CheckEq(static_cast<int>((it++)->materialId), 14, "world triangle forwards explicit materialId");
+  CheckEq(static_cast<int>((it++)->materialId), 15, "world capsule forwards explicit materialId");
+  registry.ValidateInvariants();
+}
+
+void TestUIPrimitiveMaterialIdForwarding() {
+  std::cout << "[primitive] UI primitive render system forwards materialId into RenderQueue\n";
+  Registry registry;
+  registry.Set<RenderQueue>(RenderQueue(64));
+  registry.RegisterBulkSystem(RenderUIPrimitiveSystem());
+
+  const UIRectComponent rect(10.0f, 20.0f, 110.0f, 60.0f, 3);
+
+  // Rectangular UI square with track + fill + 4 border edges (6 commands)
+  SquarePrimitiveComponent sq;
+  sq.fillRatio = 0.5f;
+  sq.trackColor = {20, 20, 20, 255};
+  sq.borderThickness = 2.0f;
+  sq.borderColor = {255, 255, 255, 255};
+  sq.materialId = 21;
+  registry.CreateEntityWithBundle(rect, sq);
+
+  // Pill/rounded UI square with track + fill + border (3 capsule commands)
+  SquarePrimitiveComponent pill;
+  pill.fillRatio = 0.5f;
+  pill.cornerRadius = 20.0f;
+  pill.trackColor = {20, 20, 20, 255};
+  pill.borderThickness = 2.0f;
+  pill.borderColor = {255, 255, 255, 255};
+  pill.materialId = 22;
+  registry.CreateEntityWithBundle(rect, pill);
+
+  CirclePrimitiveComponent circ;
+  circ.materialId = 23;
+  registry.CreateEntityWithBundle(rect, circ);
+
+  CapsulePrimitiveComponent cap;
+  cap.materialId = 24;
+  registry.CreateEntityWithBundle(rect, cap);
+
+  TrianglePrimitiveComponent tri;
+  tri.materialId = 25;
+  registry.CreateEntityWithBundle(rect, tri);
+
+  LinePrimitiveComponent line;
+  line.materialId = 26;
+  registry.CreateEntityWithBundle(rect, line);
+
+  registry.Update(0.016f);
+
+  const auto& queue = registry.Get<RenderQueue>();
+  CheckEq(queue.Size(), static_cast<size_t>(13), "UI primitives emitted 6 rect + 3 pill + 4 shapes = 13 commands");
+  std::array<size_t, 256> matCounts{};
+  for (const auto& key : queue) {
+    ++matCounts[key.materialId];
+  }
+  CheckEq(matCounts[21], static_cast<size_t>(6), "UI square track/fill/4-edge-border all carry materialId=21");
+  CheckEq(matCounts[22], static_cast<size_t>(3), "UI rounded pill track/fill/border all carry materialId=22");
+  CheckEq(matCounts[23], static_cast<size_t>(1), "UI circle carries materialId=23");
+  CheckEq(matCounts[24], static_cast<size_t>(1), "UI capsule carries materialId=24");
+  CheckEq(matCounts[25], static_cast<size_t>(1), "UI triangle carries materialId=25");
+  CheckEq(matCounts[26], static_cast<size_t>(1), "UI line carries materialId=26");
+  registry.ValidateInvariants();
+}
+
 void TestSoftwareRendererGeometryBatching() {
   std::cout << "[renderer_batch] GeometryBatcher & DrawStateCache via software SDL_Renderer\n";
   SDL_Surface* surface = SDL_CreateSurface(320, 240, SDL_PIXELFORMAT_RGBA32);
@@ -1175,6 +1295,8 @@ int main() {
   }
 
   TestUIPrimitiveRendering();
+  TestWorldPrimitiveMaterialIdForwarding();
+  TestUIPrimitiveMaterialIdForwarding();
   TestSoftwareRendererGeometryBatching();
   TestRenderSpriteSystem();
   TestClaimSlotOverflowAndThreadSafeClipRects();

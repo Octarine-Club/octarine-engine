@@ -526,6 +526,46 @@ int LuaGetPostProcess(LuaBindingContext& ctx) {
   return 0;
 }
 
+void LuaSetWorldPostProcess(LuaBindingContext& ctx, const int materialId, const sol::optional<int>& maxLayerOpt) {
+  if (auto* matReg = EnsureMaterialRegistry(ctx)) {
+    const int maxLayer = std::max(0, maxLayerOpt.value_or(97));
+    matReg->SetWorldPostProcess(ClampMaterialId(materialId), static_cast<unsigned int>(maxLayer));
+  }
+}
+
+int LuaGetWorldPostProcess(LuaBindingContext& ctx) {
+  if (const auto* matReg = EnsureMaterialRegistry(ctx)) {
+    return static_cast<int>(matReg->GetWorldPostProcessMaterial());
+  }
+  return 0;
+}
+
+void LuaSetBloom(LuaBindingContext& ctx, const sol::object& optsObj) {
+  auto* matReg = EnsureMaterialRegistry(ctx);
+  if (matReg == nullptr) return;
+  if (!optsObj.is<sol::table>()) {
+    matReg->SetBloomConfig(MaterialRegistry::BloomConfig{});
+    return;
+  }
+  const sol::table t = optsObj.as<sol::table>();
+  MaterialRegistry::BloomConfig cfg{};
+  cfg.extractMat = ClampMaterialId(t.get_or("extract", 0));
+  cfg.blurHMat = ClampMaterialId(t.get_or("blur_h", 0));
+  cfg.blurVMat = ClampMaterialId(t.get_or("blur_v", 0));
+  cfg.compositeMat = ClampMaterialId(t.get_or("composite", 0));
+  cfg.maxWorldLayer = static_cast<unsigned int>(std::max(0, t.get_or("max_layer", 97)));
+  const float rawScale = t.get_or("scale", 0.5F);
+  cfg.resolutionScale = std::isfinite(rawScale) ? std::clamp(rawScale, 0.125F, 1.0F) : 0.5F;
+  cfg.enabled = t.get_or("enabled", true);
+  matReg->SetBloomConfig(cfg);
+}
+
+void LuaSetBloomEnabled(LuaBindingContext& ctx, const bool enabled) {
+  if (auto* matReg = EnsureMaterialRegistry(ctx)) {
+    matReg->SetBloomEnabled(enabled);
+  }
+}
+
 void BindLayerAndPostProcessFunctions(sol::table& matTbl, LuaBindingContext& ctx) {
   LuaSchemaRegistry::SetFunction(
       matTbl, "materials", "set_layer_material",
@@ -535,6 +575,16 @@ void BindLayerAndPostProcessFunctions(sol::table& matTbl, LuaBindingContext& ctx
   LuaSchemaRegistry::SetFunction(matTbl, "materials", "set_post_process",
                                  [&ctx](const int materialId) { LuaSetPostProcess(ctx, materialId); });
   LuaSchemaRegistry::SetFunction(matTbl, "materials", "get_post_process", [&ctx]() { return LuaGetPostProcess(ctx); });
+  LuaSchemaRegistry::SetFunction(matTbl, "materials", "set_world_post_process",
+                                 [&ctx](const int materialId, const sol::optional<int>& maxLayerOpt) {
+                                   LuaSetWorldPostProcess(ctx, materialId, maxLayerOpt);
+                                 });
+  LuaSchemaRegistry::SetFunction(matTbl, "materials", "get_world_post_process",
+                                 [&ctx]() { return LuaGetWorldPostProcess(ctx); });
+  LuaSchemaRegistry::SetFunction(matTbl, "materials", "set_bloom",
+                                 [&ctx](const sol::object& optsObj) { LuaSetBloom(ctx, optsObj); });
+  LuaSchemaRegistry::SetFunction(matTbl, "materials", "set_bloom_enabled",
+                                 [&ctx](const bool enabled) { LuaSetBloomEnabled(ctx, enabled); });
 }
 
 }  // namespace

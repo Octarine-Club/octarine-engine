@@ -19,7 +19,15 @@
 
 #include "AssetManager/AssetCatalog.h"
 #include "AssetManager/AssetManager.h"
+#include "Components/CameraComponents.h"
+#include "Components/CapsulePrimitiveComponent.h"
+#include "Components/CirclePrimitiveComponent.h"
+#include "Components/GlobalTransformComponent.h"
+#include "Components/LinePrimitiveComponent.h"
 #include "Components/SpriteComponent.h"
+#include "Components/SquarePrimitiveComponent.h"
+#include "Components/TrianglePrimitiveComponent.h"
+#include "Components/UIRectComponent.h"
 #include "ECS/Registry.h"
 #include "Engine/EngineBootstrap.h"
 #include "Game/EngineContext.h"
@@ -34,6 +42,12 @@
 #include "Renderer/RenderQueue.h"
 #include "Renderer/RenderQueueStats.h"
 #include "Renderer/Renderer.h"
+#include "Systems/RenderCapsulePrimitiveSystem.h"
+#include "Systems/RenderCirclePrimitiveSystem.h"
+#include "Systems/RenderLinePrimitiveSystem.h"
+#include "Systems/RenderPrimitiveSystem.h"
+#include "Systems/RenderTrianglePrimitiveSystem.h"
+#include "Systems/RenderUIPrimitiveSystem.h"
 #include "Systems/ScriptSystem.h"
 #include "TestHarness.h"
 
@@ -399,6 +413,415 @@ void TestLuaMaterialsAndSpriteMaterialBindings() {
   CheckEq(lua["layer3_after_clear"].get_or(-1), 0, "materials.clear resets layer materials to 0");
   reg->ValidateInvariants();
   Check(true, "Registry invariants hold after Lua material & sprite mutations");
+}
+
+void TestLuaPrimitiveMaterialBindings() {
+  std::cout << "[Lua: primitive components material_id and set_primitive_material / get_primitive_material]\n";
+  Game game;
+  auto* reg = game.GetRegistry();
+  reg->Set<GameConfig>(GameConfig{});
+  reg->Set<EngineContext>(EngineContext{});
+  sol::state& lua = game.GetLua();
+  engine_bootstrap::InstallLuaLibraries(lua);
+  engine_bootstrap::InstallCoreSingletons(*reg, reg->Get<EngineContext>(), 640, 360, true, &lua);
+  RegisterAllLuaBindings();
+  ScriptSystem scriptSystem;
+  scriptSystem.CreateLuaBindings(lua);
+  RegisterAllLuaModules(lua, game);
+
+  const bool luaOk = RunLua(lua, R"LUA(
+    ent_sq = load_entity({ components = { square = { width = 10, height = 10, material_id = 5 } } })
+    ent_circ = load_entity({ components = { circle = { radius = 8, material_id = 6 } } })
+    ent_line = load_entity({ components = { line = { start = { x = 0, y = 0 }, ["end"] = { x = 5, y = 5 }, material_id = 7 } } })
+    ent_tri = load_entity({ components = { triangle = { p1 = { x = 0, y = 0 }, p2 = { x = 4, y = 0 }, p3 = { x = 2, y = 4 }, material_id = 300 } } })
+    ent_cap = load_entity({ components = { capsule = { start = { x = 0, y = 0 }, ["end"] = { x = 4, y = 0 }, radius = 2, material_id = -5 } } })
+    ent_sq_default = load_entity({ components = { square = { width = 4, height = 4 } } })
+    ent_none = load_entity({ components = { position = { x = 1, y = 2 } } })
+
+    -- Dynamic registry.add_* + registry.try_get_* parity
+    ent_dyn = load_entity({ components = { position = { x = 0, y = 0 } } })
+    dyn_sq = registry.add_square(ent_dyn, { width = 8, height = 8, material_id = 14 })
+    dyn_sq_mat = registry.try_get_square(ent_dyn).material_id
+    ent_dyn_def = load_entity({ components = { position = { x = 0, y = 0 } } })
+    registry.add_circle(ent_dyn_def)
+    dyn_circ_def = registry.try_get_circle(ent_dyn_def).material_id
+
+    sq_mat_init = get_primitive_material(ent_sq)
+    circ_mat_init = get_primitive_material(ent_circ)
+    line_mat_init = get_primitive_material(ent_line)
+    tri_mat_init = get_primitive_material(ent_tri)
+    cap_mat_init = get_primitive_material(ent_cap)
+    sq_def_init = get_primitive_material(ent_sq_default)
+    none_mat = get_primitive_material(ent_none)
+
+    registry.get_square(ent_sq).material_id = 42
+    registry.get_circle(ent_circ).material_id = 999
+    registry.get_line(ent_line).material_id = -9
+    registry.get_triangle(ent_tri).material_id = 17
+    registry.get_capsule(ent_cap).material_id = 23
+
+    sq_mat_prop = registry.get_square(ent_sq).material_id
+    circ_mat_prop = registry.get_circle(ent_circ).material_id
+    line_mat_prop = registry.get_line(ent_line).material_id
+    tri_mat_prop = registry.get_triangle(ent_tri).material_id
+    cap_mat_prop = registry.get_capsule(ent_cap).material_id
+
+    set_primitive_material(ent_sq, 44)
+    set_primitive_material(ent_circ, 55)
+    set_primitive_material(ent_line, 66)
+    set_primitive_material(ent_tri, 500)
+    set_primitive_material(ent_cap, -12)
+    set_primitive_material(ent_none, 10)
+
+    ent_multi = load_entity({ components = { square = { width = 4, height = 4 }, circle = { radius = 2 } } })
+    set_primitive_material(ent_multi, 33)
+    multi_sq_mat = registry.get_square(ent_multi).material_id
+    multi_circ_mat = registry.get_circle(ent_multi).material_id
+
+    sq_mat_fn = get_primitive_material(ent_sq)
+    circ_mat_fn = get_primitive_material(ent_circ)
+    line_mat_fn = get_primitive_material(ent_line)
+    tri_mat_fn = get_primitive_material(ent_tri)
+    cap_mat_fn = get_primitive_material(ent_cap)
+    none_mat_after = get_primitive_material(ent_none)
+
+    ent_txt = load_entity({ components = { text_label = { text = "Hello", font_id = "f", material_id = 27 } } })
+    txt_mat_init = get_text_material(ent_txt)
+    set_text_material(ent_txt, 38)
+    txt_mat_fn = get_text_material(ent_txt)
+    registry.get_text_label(ent_txt).material_id = 49
+    txt_mat_prop = registry.get_text_label(ent_txt).material_id
+    registry.get_text_label(ent_txt).material_id = 300
+    txt_mat_high = registry.get_text_label(ent_txt).material_id
+    registry.get_text_label(ent_txt).material_id = -5
+    txt_mat_low = registry.get_text_label(ent_txt).material_id
+
+    materials.set_bloom({ extract = 1, blur_h = 2, blur_v = 3, composite = 4, scale = 0/0, enabled = true })
+  )LUA");
+  Check(luaOk, "Lua primitive material bindings script executed cleanly");
+  if (!luaOk) return;
+  CheckEq(lua["txt_mat_init"].get_or(-1), 27, "text_label fromLua parses material_id");
+  CheckEq(lua["txt_mat_fn"].get_or(-1), 38, "set_text_material updates text_label");
+  CheckEq(lua["txt_mat_prop"].get_or(-1), 49, "text_label_component.material_id read/write");
+  CheckEq(lua["txt_mat_high"].get_or(-1), 255, "text_label_component.material_id clamps >255 to 255");
+  CheckEq(lua["txt_mat_low"].get_or(-1), 0, "text_label_component.material_id clamps <0 to 0");
+  if (const auto* matReg = reg->TryGet<MaterialRegistry>()) {
+    Check(std::abs(matReg->GetBloomConfig().resolutionScale - 0.5F) < 1e-6F,
+          "materials.set_bloom falls back to 0.5 on non-finite NaN scale");
+  }
+
+  CheckEq(lua["sq_mat_init"].get_or(-1), 5, "square fromLua parses material_id");
+  CheckEq(lua["circ_mat_init"].get_or(-1), 6, "circle fromLua parses material_id");
+  CheckEq(lua["line_mat_init"].get_or(-1), 7, "line fromLua parses material_id");
+  CheckEq(lua["tri_mat_init"].get_or(-1), 255, "triangle fromLua clamps material_id >255 to 255");
+  CheckEq(lua["cap_mat_init"].get_or(-1), 0, "capsule fromLua clamps material_id <0 to 0");
+  CheckEq(lua["sq_def_init"].get_or(-1), 0, "square fromLua defaults material_id to 0");
+  CheckEq(lua["dyn_sq_mat"].get_or(-1), 14, "registry.add_square parses material_id");
+  CheckEq(lua["dyn_circ_def"].get_or(-1), 0, "registry.add_circle defaults material_id to 0");
+  CheckEq(lua["none_mat"].get_or(-1), 0, "get_primitive_material returns 0 on entity without primitive");
+  CheckEq(lua["sq_mat_prop"].get_or(-1), 42, "square_primitive_component.material_id read/write");
+  CheckEq(lua["circ_mat_prop"].get_or(-1), 255, "circle_primitive_component.material_id clamps >255");
+  CheckEq(lua["line_mat_prop"].get_or(-1), 0, "line_primitive_component.material_id clamps <0");
+  CheckEq(lua["tri_mat_prop"].get_or(-1), 17, "triangle_primitive_component.material_id read/write");
+  CheckEq(lua["cap_mat_prop"].get_or(-1), 23, "capsule_primitive_component.material_id read/write");
+  CheckEq(lua["sq_mat_fn"].get_or(-1), 44, "set_primitive_material updates square");
+  CheckEq(lua["circ_mat_fn"].get_or(-1), 55, "set_primitive_material updates circle");
+  CheckEq(lua["line_mat_fn"].get_or(-1), 66, "set_primitive_material updates line");
+  CheckEq(lua["tri_mat_fn"].get_or(-1), 255, "set_primitive_material clamps >255 on triangle");
+  CheckEq(lua["cap_mat_fn"].get_or(-1), 0, "set_primitive_material clamps <0 on capsule");
+  CheckEq(lua["none_mat_after"].get_or(-1), 0, "set_primitive_material is safe no-op on non-primitive entity");
+  CheckEq(lua["multi_sq_mat"].get_or(-1), 33, "set_primitive_material updates square on multi-primitive entity");
+  CheckEq(lua["multi_circ_mat"].get_or(-1), 33, "set_primitive_material updates circle on multi-primitive entity");
+
+  const Entity deadEnt = reg->CreateEntity();
+  reg->AddComponent(deadEnt, SquarePrimitiveComponent{});
+  reg->BlamEntity(deadEnt);
+  lua["dead_prim"] = deadEnt;
+  Check(RunLua(lua, "set_primitive_material(dead_prim, 19); dead_prim_mat = get_primitive_material(dead_prim)"),
+        "set_primitive_material / get_primitive_material on dead entity runs cleanly");
+  CheckEq(lua["dead_prim_mat"].get_or(-1), 0, "get_primitive_material returns 0 for dead entity");
+  reg->ValidateInvariants();
+}
+
+void EmitLiveGpuTestPrimitives(Registry& reg, const std::uint8_t matId) {
+  GlobalTransformComponent tf;
+  tf.scale = {1.0f, 1.0f};
+
+  RenderPrimitiveSystem sqSys;
+  sqSys.Prepare(&reg);
+  SquarePrimitiveComponent sq({0.0f, 0.0f}, 1, 24.0f, 24.0f);
+  sq.materialId = matId;
+  tf.position = {4.0f, 4.0f};
+  sqSys(sq, tf);
+
+  RenderCirclePrimitiveSystem circSys;
+  circSys.Prepare(&reg);
+  CirclePrimitiveComponent circ({0.0f, 0.0f}, 1, 12.0f);
+  circ.materialId = matId;
+  tf.position = {48.0f, 16.0f};
+  circSys(circ, tf);
+
+  RenderLinePrimitiveSystem lineSys;
+  lineSys.Prepare(&reg);
+  LinePrimitiveComponent line({0.0f, 0.0f}, {24.0f, 0.0f}, 1, 1.0f);
+  line.materialId = matId;
+  tf.position = {68.0f, 16.5f};  // 1px quad spans y=[16.0, 17.0], covering pixel center y=16.5
+  lineSys(line, tf);
+
+  RenderTrianglePrimitiveSystem triSys;
+  triSys.Prepare(&reg);
+  TrianglePrimitiveComponent tri({12.0f, 0.0f}, {0.0f, 24.0f}, {24.0f, 24.0f}, 1);
+  tri.materialId = matId;
+  tf.position = {100.0f, 4.0f};
+  triSys(tri, tf);
+
+  RenderCapsulePrimitiveSystem capSys;
+  capSys.Prepare(&reg);
+  CapsulePrimitiveComponent cap({0.0f, 0.0f}, {16.0f, 0.0f}, 1, 8.0f);
+  cap.materialId = matId;
+  tf.position = {140.0f, 16.0f};
+  capSys(cap, tf);
+
+  // Row 2: rotated world square, outlined world circle, UI square (track/fill/border) & UI pill.
+  GlobalTransformComponent rotTf;
+  rotTf.position = {56.0f, 36.0f};
+  rotTf.pivot = {10.0f, 10.0f};
+  rotTf.rotation = 0.785398f;  // 45 deg
+  rotTf.scale = {1.0f, 1.0f};
+  SquarePrimitiveComponent rotSq({0.0f, 0.0f}, 1, 20.0f, 20.0f);
+  rotSq.materialId = matId;
+  sqSys(rotSq, rotTf);
+
+  CirclePrimitiveComponent outCirc({0.0f, 0.0f}, 1, 10.0f, {255, 255, 255, 255}, true, false, 2.0f);
+  outCirc.materialId = matId;
+  tf.position = {100.0f, 46.0f};
+  circSys(outCirc, tf);
+
+  reg.RegisterBulkSystem(RenderUIPrimitiveSystem());
+  SquarePrimitiveComponent uiSq;
+  uiSq.fillRatio = 0.5f;
+  uiSq.trackColor = {200, 200, 200, 255};
+  uiSq.borderThickness = 2.0f;
+  uiSq.borderColor = {255, 255, 255, 255};
+  uiSq.materialId = matId;
+  reg.CreateEntityWithBundle(UIRectComponent(4.0f, 36.0f, 44.0f, 56.0f, 2), uiSq);
+
+  SquarePrimitiveComponent uiPill;
+  uiPill.cornerRadius = 10.0f;
+  uiPill.materialId = matId;
+  reg.CreateEntityWithBundle(UIRectComponent(124.0f, 36.0f, 176.0f, 56.0f, 2), uiPill);
+  reg.Update(0.016f);
+}
+
+void CheckGpuShadedPixel(SDL_Surface* surf, const int x, const int y, const std::string& label) {
+  Uint8 r = 0;
+  Uint8 g = 0;
+  Uint8 b = 0;
+  Uint8 a = 0;
+  Check(SDL_ReadSurfacePixel(surf, x, y, &r, &g, &b, &a), label + " pixel readback succeeded");
+  // Shader writes (uv.x, uv.y, white_tex.r, 1.0) so B>=250 proves white_texture_ + custom shader ran.
+  Check(b >= 250 && a >= 250, label + " executed custom GPU fragment shader with white_texture_ bound");
+}
+
+void TestLiveGpuPrimitivesCustomMaterial() {
+  if (!SDL_Init(SDL_INIT_VIDEO)) {
+    std::cout << "[GPU live primitives: SKIPPED (SDL_INIT_VIDEO unavailable)]\n";
+    return;
+  }
+  SDL_Window* win = SDL_CreateWindow("OctarineGpuPrimTest", 192, 64, SDL_WINDOW_HIDDEN);
+  SDL_Renderer* gpuRen = (win != nullptr) ? SDL_CreateRenderer(win, "gpu") : nullptr;
+  SDL_GPUDevice* dev = (gpuRen != nullptr) ? SDL_GetGPURendererDevice(gpuRen) : nullptr;
+  if (dev == nullptr || (SDL_GetGPUShaderFormats(dev) & SDL_GPU_SHADERFORMAT_MSL) == 0U) {
+    std::cout << "[GPU live primitives: SKIPPED (SDL3 GPU Metal renderer unavailable)]\n";
+    if (gpuRen != nullptr) SDL_DestroyRenderer(gpuRen);
+    if (win != nullptr) SDL_DestroyWindow(win);
+    return;
+  }
+  std::cout << "[GPU live primitives: real Metal SDL_GPURenderState draw + pixel readback on all 5 primitives]\n";
+
+  const auto tempDir = std::filesystem::temp_directory_path() / "octarine_live_gpu_prim_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tempDir, ec);
+  std::filesystem::create_directories(tempDir / "shaders", ec);
+  {
+    std::ofstream out(tempDir / "shaders" / "uv_probe.frag.msl", std::ios::binary);
+    out << "#include <metal_stdlib>\nusing namespace metal;\n"
+        << "struct main0_out { float4 color [[color(0)]]; };\n"
+        << "struct main0_in { float4 input_color [[user(locn0)]]; float2 input_uv [[user(locn1)]]; };\n"
+        << "fragment main0_out main0(main0_in in [[stage_in]], texture2d<float> u_tex [[texture(0)]], "
+        << "sampler u_smplr [[sampler(0)]]) {\n"
+        << "  main0_out o = {};\n"
+        << "  float4 t = u_tex.sample(u_smplr, in.input_uv);\n"
+        << "  o.color = float4(in.input_uv.x, in.input_uv.y, t.r, 1.0);\n"
+        << "  return o;\n}\n";
+  }
+
+  MaterialRegistry matReg(gpuRen, nullptr);
+  Check(matReg.IsGpuSupported(), "live Metal SDL_Renderer reports IsGpuSupported() == true");
+  ShaderLoadOptions opts;
+  opts.path = (tempDir / "shaders" / "uv_probe.frag.msl").string();
+  opts.numSamplers = 1;
+  opts.numUniformBuffers = 0;
+  const auto sh = matReg.LoadShader("uv_probe", opts);
+  const auto mat = matReg.CreateMaterial(sh);
+  Check(sh != 0 && mat != 0, "live GPU shader loaded and material created");
+
+  Renderer renderer;
+  renderer.SetMaterialRegistry(&matReg);
+  Check(renderer.CreateScene(gpuRen, 192, 64), "live GPU Renderer::CreateScene succeeded");
+
+  Registry reg;
+  reg.Set<GameConfig>(GameConfig{});
+  reg.Get<GameConfig>().windowWidth = 192;
+  reg.Get<GameConfig>().windowHeight = 64;
+  reg.Set<CameraComponent>(CameraComponent{});
+  reg.Set<RenderQueue>(RenderQueue(64));
+  EmitLiveGpuTestPrimitives(reg, mat);
+
+  auto& rq = reg.Get<RenderQueue>();
+  rq.Sort();
+  renderer.BeginScene(gpuRen);
+  renderer.DrawQueue(rq, gpuRen);
+  SDL_Surface* surf = SDL_RenderReadPixels(gpuRen, nullptr);
+  renderer.EndScene(gpuRen, false);
+  Check(surf != nullptr, "live GPU SDL_RenderReadPixels succeeded");
+  if (surf != nullptr) {
+    CheckGpuShadedPixel(surf, 16, 16, "live GPU world square");
+    CheckGpuShadedPixel(surf, 48, 16, "live GPU world circle");
+    CheckGpuShadedPixel(surf, 80, 16, "live GPU world hairline line");
+    CheckGpuShadedPixel(surf, 112, 18, "live GPU world triangle");
+    CheckGpuShadedPixel(surf, 148, 16, "live GPU world capsule");
+    CheckGpuShadedPixel(surf, 14, 46, "live GPU UI square fill");
+    CheckGpuShadedPixel(surf, 34, 46, "live GPU UI square track");
+    CheckGpuShadedPixel(surf, 66, 46, "live GPU rotated world square");
+    CheckGpuShadedPixel(surf, 110, 46, "live GPU outlined world circle");
+    CheckGpuShadedPixel(surf, 150, 46, "live GPU UI rounded pill");
+    // Verify UV gradient across world square (x=8 near left edge vs x=24 near right edge).
+    Uint8 rLeft = 0;
+    Uint8 rRight = 0;
+    Uint8 unused = 0;
+    SDL_ReadSurfacePixel(surf, 8, 16, &rLeft, &unused, &unused, &unused);
+    SDL_ReadSurfacePixel(surf, 24, 16, &rRight, &unused, &unused, &unused);
+    Check(rRight > rLeft + 100, "live GPU world square UV.x increases left-to-right");
+    SDL_DestroySurface(surf);
+  }
+
+  reg.ValidateInvariants();
+
+  renderer.DestroyScene();
+  matReg.Shutdown();
+  SDL_DestroyRenderer(gpuRen);
+  SDL_DestroyWindow(win);
+  std::filesystem::remove_all(tempDir, ec);
+}
+
+void TestLiveGpuWorldPostSplitBloomAndRawTexture() {
+  if (!SDL_Init(SDL_INIT_VIDEO)) return;
+  SDL_Window* win = SDL_CreateWindow("OctarineGpuPostSplitTest", 128, 64, SDL_WINDOW_HIDDEN);
+  SDL_Renderer* gpuRen = (win != nullptr) ? SDL_CreateRenderer(win, "gpu") : nullptr;
+  SDL_GPUDevice* dev = (gpuRen != nullptr) ? SDL_GetGPURendererDevice(gpuRen) : nullptr;
+  if (dev == nullptr || (SDL_GetGPUShaderFormats(dev) & SDL_GPU_SHADERFORMAT_MSL) == 0U) {
+    if (gpuRen != nullptr) SDL_DestroyRenderer(gpuRen);
+    if (win != nullptr) SDL_DestroyWindow(win);
+    return;
+  }
+  std::cout << "[GPU live world-vs-HUD split + half-res bloom + raw texture sampler]\n";
+
+  const auto tempDir = std::filesystem::temp_directory_path() / "octarine_live_gpu_split_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tempDir, ec);
+  std::filesystem::create_directories(tempDir / "shaders", ec);
+  auto writeMsl = [&](const char* name, const char* body) {
+    std::ofstream out(tempDir / "shaders" / name, std::ios::binary);
+    out << body;
+  };
+  writeMsl("copy.frag.msl",
+           "#include <metal_stdlib>\nusing namespace metal;\n"
+           "struct main0_out { float4 color [[color(0)]]; };\n"
+           "struct main0_in { float4 c [[user(locn0)]]; float2 uv [[user(locn1)]]; };\n"
+           "fragment main0_out main0(main0_in in [[stage_in]], texture2d<float> t [[texture(0)]], "
+           "sampler s [[sampler(0)]]) {\n"
+           "  main0_out o = {}; o.color = t.sample(s, in.uv); return o;\n}\n");
+  writeMsl("world_blue.frag.msl",
+           "#include <metal_stdlib>\nusing namespace metal;\n"
+           "struct main0_out { float4 color [[color(0)]]; };\n"
+           "struct main0_in { float4 c [[user(locn0)]]; float2 uv [[user(locn1)]]; };\n"
+           "fragment main0_out main0(main0_in in [[stage_in]], texture2d<float> t [[texture(0)]], "
+           "sampler s [[sampler(0)]]) {\n"
+           "  float4 p = t.sample(s, in.uv);\n"
+           "  main0_out o = {}; o.color = float4(p.r, p.g, 1.0, 1.0); return o;\n}\n");
+  writeMsl("bloom_comp.frag.msl",
+           "#include <metal_stdlib>\nusing namespace metal;\n"
+           "struct main0_out { float4 color [[color(0)]]; };\n"
+           "struct main0_in { float4 c [[user(locn0)]]; float2 uv [[user(locn1)]]; };\n"
+           "fragment main0_out main0(main0_in in [[stage_in]], texture2d<float> t0 [[texture(0)]], "
+           "sampler s0 [[sampler(0)]], texture2d<float> t1 [[texture(1)]], sampler s1 [[sampler(1)]]) {\n"
+           "  float4 a = t0.sample(s0, in.uv); float4 b = t1.sample(s1, in.uv);\n"
+           "  main0_out o = {}; o.color = float4(max(a.r, b.g * 0.75), max(a.g, b.g), a.b, 1.0); return o;\n}\n");
+
+  MaterialRegistry matReg(gpuRen, nullptr);
+  auto loadMsl = [&](const char* id, const char* file, const std::uint32_t samplers) {
+    ShaderLoadOptions opts;
+    opts.path = (tempDir / "shaders" / file).string();
+    opts.numSamplers = samplers;
+    opts.numUniformBuffers = 0;
+    return matReg.CreateMaterial(matReg.LoadShader(id, opts));
+  };
+  const auto mCopy = loadMsl("copy", "copy.frag.msl", 1);
+  const auto mComp = loadMsl("comp", "bloom_comp.frag.msl", 2);
+  const auto mWorld = loadMsl("world_blue", "world_blue.frag.msl", 1);
+  Check(mCopy != 0 && mComp != 0 && mWorld != 0, "live GPU world split shaders created");
+
+  matReg.SetBloomConfig(MaterialRegistry::BloomConfig{mCopy, mCopy, mCopy, mComp, 97U, 0.5F, true});
+  matReg.SetWorldPostProcess(mWorld, 97U);
+
+  Renderer renderer;
+  renderer.SetMaterialRegistry(&matReg);
+  Check(renderer.CreateScene(gpuRen, 128, 64), "Renderer::CreateScene succeeded");
+
+  RenderQueue rq(32);
+  auto& preLine = rq.EmplaceLine(4U, 0.0f);
+  preLine.start = {8.0f, 4.0f};
+  preLine.end = {32.0f, 4.0f};
+  preLine.thickness = 1.0f;
+  preLine.color = {0, 0, 0, 255};
+  auto& worldCmd = rq.EmplaceSquare(5U, 0.0f);
+  worldCmd.destRect = {8.0f, 16.0f, 24.0f, 24.0f};
+  worldCmd.color = {0, 255, 0, 255};
+  auto& hudCmd = rq.EmplaceSquare(100U, 0.0f);
+  hudCmd.destRect = {80.0f, 16.0f, 24.0f, 24.0f};
+  hudCmd.color = {255, 255, 0, 255};
+  auto& postLine = rq.EmplaceLine(101U, 0.0f);
+  postLine.start = {80.0f, 20.0f};
+  postLine.end = {104.0f, 20.0f};
+  postLine.thickness = 1.0f;
+  postLine.color = {0, 0, 0, 255};
+  rq.Sort();
+
+  renderer.BeginScene(gpuRen);
+  renderer.DrawQueue(rq, gpuRen);
+  SDL_Surface* surf = SDL_RenderReadPixels(gpuRen, nullptr);
+  renderer.EndScene(gpuRen, false);
+  Check(surf != nullptr, "live GPU world-split SDL_RenderReadPixels succeeded");
+  if (surf != nullptr) {
+    Uint8 wr = 0, wg = 0, wb = 0, wa = 0;
+    Uint8 hr = 0, hg = 0, hb = 0, ha = 0;
+    Uint8 lr = 0, lg = 0, lb = 0, la = 0;
+    SDL_ReadSurfacePixel(surf, 20, 28, &wr, &wg, &wb, &wa);
+    SDL_ReadSurfacePixel(surf, 92, 28, &hr, &hg, &hb, &ha);
+    SDL_ReadSurfacePixel(surf, 92, 20, &lr, &lg, &lb, &la);
+    Check(wr >= 170 && wg >= 245 && wb >= 250,
+          "World layer 5 received half-res bloom (raw texture R boost from bloom G) and world post-pass");
+    Check(hr >= 250 && hg >= 250 && hb <= 10, "HUD layer 100 stayed crisp yellow, isolated from world post/bloom");
+    Check(lr <= 5 && lg <= 5 && lb <= 5, "Post-split HUD hairline preserved exact draw color after world post-process");
+    SDL_DestroySurface(surf);
+  }
+
+  renderer.DestroyScene();
+  matReg.Shutdown();
+  SDL_DestroyRenderer(gpuRen);
+  SDL_DestroyWindow(win);
+  std::filesystem::remove_all(tempDir, ec);
 }
 
 void TestAssetCatalogShaderExtensionsAndBareFallback() {
@@ -824,6 +1247,24 @@ void TestLuaMaterialsExtendedParamsAndGuards() {
       1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
       1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
       1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16, 99)
+
+    materials.set_world_post_process(mat, 90)
+    wp_after_set = materials.get_world_post_process()
+    materials.set_world_post_process(0)
+    wp_after_clear = materials.get_world_post_process()
+
+    materials.set_bloom({
+      extract = mat,
+      blur_h = mat,
+      blur_v = mat,
+      composite = mat,
+      max_layer = 95,
+      scale = 0.25,
+      enabled = true
+    })
+    materials.set_bloom_enabled(false)
+    materials.set_bloom_enabled(true)
+    materials.set_bloom(nil)
   )LUA");
   Check(ok, "Lua extended materials script ran cleanly");
   CheckEq(lua["sup_headless"].get_or(true), false, "materials.is_supported() false when headless=true");
@@ -848,6 +1289,8 @@ void TestLuaMaterialsExtendedParamsAndGuards() {
   CheckEq(lua["blk_bad_id"].get_or(true), false, "set_uniform_block rejects id 0");
   CheckEq(lua["blk_empty"].get_or(true), false, "set_uniform_block rejects empty args");
   CheckEq(lua["blk_over"].get_or(false), true, "set_uniform_block caps >64 floats cleanly");
+  CheckEq(lua["wp_after_set"].get_or(-1), lua["mat"].get_or(-2), "set_world_post_process / get_world_post_process");
+  CheckEq(lua["wp_after_clear"].get_or(-1), 0, "set_world_post_process(0) clears world post-process");
 
   std::filesystem::remove_all(tempDir, ec);
 }
@@ -941,6 +1384,84 @@ void TestRendererBackendOptionsAndMainCli() {
   std::filesystem::remove_all(tempDir, ec);
 }
 
+void TestWorldPostBloomAndRawTextureHeadless() {
+  std::cout << "[MaterialRegistry & Renderer: headless world post-process, bloom config, raw textures, post passes]\n";
+  MaterialRegistry reg(nullptr, nullptr);
+  const auto sh = reg.LoadShader("headless_fx", "shaders/headless_fx");
+  const auto m1 = reg.CreateMaterial(sh);
+  const auto m2 = reg.CreateMaterial(sh);
+  const auto m3 = reg.CreateMaterial(sh);
+  const auto m4 = reg.CreateMaterial(sh);
+  Check(m1 != 0 && m2 != 0 && m3 != 0 && m4 != 0, "created 4 headless materials");
+
+  reg.SetWorldPostProcess(m1, 88U);
+  CheckEq(reg.GetWorldPostProcessMaterial(), m1, "GetWorldPostProcessMaterial returns m1");
+  CheckEq(reg.GetWorldPostProcessMaxLayer(), 88U, "GetWorldPostProcessMaxLayer returns 88");
+  Check(reg.DestroyMaterial(m1), "DestroyMaterial(m1) succeeds");
+  CheckEq(reg.GetWorldPostProcessMaterial(), MaterialRegistry::kDefaultMaterialId,
+          "destroying world post material resets world_post_material_id_");
+
+  const auto m1b = reg.CreateMaterial(sh);
+  auto* fakeTexA = reinterpret_cast<SDL_Texture*>(g_matTexA);
+  auto* fakeTexB = reinterpret_cast<SDL_Texture*>(g_matTexB);
+
+  Check(!reg.SetMaterialRawTexture(0, 0, fakeTexA), "SetMaterialRawTexture rejects id 0");
+  Check(!reg.SetMaterialRawTexture(m4, MaterialRegistry::kMaxExtraSamplers, fakeTexA),
+        "SetMaterialRawTexture rejects out-of-range slot");
+  Check(reg.SetMaterialRawTexture(m4, 0U, fakeTexA, SDL_SCALEMODE_LINEAR), "SetMaterialRawTexture binds fakeTexA");
+  Check(reg.SetMaterialRawTexture(m4, 0U, fakeTexA, SDL_SCALEMODE_LINEAR),
+        "SetMaterialRawTexture idempotent repeat succeeds");
+  Check(reg.SetMaterialRawTexture(m3, 1U, fakeTexB, SDL_SCALEMODE_NEAREST), "SetMaterialRawTexture binds fakeTexB");
+  Check(!reg.ClearMaterialTexture(0, 0), "ClearMaterialTexture rejects id 0");
+  Check(reg.ClearMaterialTexture(m3, 0U), "ClearMaterialTexture on empty slot is idempotent");
+  Check(reg.ClearMaterialTexture(m3, 1U), "ClearMaterialTexture clears bound raw slot");
+  Check(reg.SetMaterialRawTexture(m3, 0U, fakeTexB, SDL_SCALEMODE_LINEAR), "re-bind fakeTexB on m3");
+
+  MaterialRegistry::BloomConfig cfg{m1b, m2, m3, m4, 97U, 0.5F, true};
+  reg.SetBloomConfig(cfg);
+  Check(reg.IsBloomConfigured(), "IsBloomConfigured true when all 4 materials valid and enabled");
+  reg.SetBloomEnabled(false);
+  Check(!reg.IsBloomConfigured(), "IsBloomConfigured false after SetBloomEnabled(false)");
+  reg.SetBloomEnabled(true);
+  Check(reg.IsBloomConfigured(), "IsBloomConfigured true after SetBloomEnabled(true)");
+
+  // Switching compositeMat clears raw slot 0 on previous composite material.
+  Check(reg.SetMaterialRawTexture(m4, 0U, fakeTexA, SDL_SCALEMODE_LINEAR), "bind raw tex on composite m4");
+  cfg.compositeMat = m3;
+  reg.SetBloomConfig(cfg);
+
+  // InvalidateRawTexture clears matching textures across all active materials and ignores nullptr.
+  reg.InvalidateRawTexture(nullptr);
+  reg.InvalidateRawTexture(fakeTexB);
+  Check(reg.DestroyMaterial(m2), "destroying bloom blurH material resets bloom_config_");
+  Check(!reg.IsBloomConfigured(), "bloom_config_ cleared after destroying member material");
+
+  // Exercise Renderer::RunPostScenePasses with MaterialRegistry attached on software renderer.
+  if (SDL_Init(SDL_INIT_VIDEO)) {
+    SDL_Surface* surf = SDL_CreateSurface(32, 32, SDL_PIXELFORMAT_RGBA8888);
+    SDL_Renderer* swRen = (surf != nullptr) ? SDL_CreateSoftwareRenderer(surf) : nullptr;
+    if (swRen != nullptr) {
+      Renderer renderer;
+      renderer.SetMaterialRegistry(&reg);
+      Check(renderer.CreateScene(swRen, 32, 32), "software Renderer::CreateScene succeeds");
+      int passCount = 0;
+      renderer.AddPostScenePass([&](const Renderer::RenderPassContext&) { ++passCount; });
+      RenderQueue rq(8);
+      auto& sq = rq.EmplaceSquare(5U, 0.0f);
+      sq.destRect = {0.0f, 0.0f, 8.0f, 8.0f};
+      sq.color = {255, 0, 0, 255};
+      rq.Sort();
+      renderer.BeginScene(swRen);
+      renderer.DrawQueue(rq, swRen);
+      renderer.EndScene(swRen, false);
+      CheckEq(passCount, 1, "Renderer::RunPostScenePasses invokes callback and resets material");
+      renderer.DestroyScene();
+      SDL_DestroyRenderer(swRen);
+    }
+    if (surf != nullptr) SDL_DestroySurface(surf);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -950,11 +1471,15 @@ int main() {
   TestSoftwareFallbackAndBindResetSafety();
   TestRenderKeyMaterialSortingAndBatchingInvariants();
   TestLuaMaterialsAndSpriteMaterialBindings();
+  TestLuaPrimitiveMaterialBindings();
+  TestLiveGpuPrimitivesCustomMaterial();
+  TestLiveGpuWorldPostSplitBloomAndRawTexture();
   TestAssetCatalogShaderExtensionsAndBareFallback();
   TestUntexturedPrimitivesWithCustomMaterialOnSoftware();
   TestReflectionNamedParamsAndReloadPreservation();
   TestAllReflectionTypesAndMaterialRegistryEdgeCases();
   TestLuaMaterialsExtendedParamsAndGuards();
+  TestWorldPostBloomAndRawTextureHeadless();
   TestRendererBackendOptionsAndMainCli();
   return octarine::test::ReportSummary("OctarineGpuRenderStateTest");
 }

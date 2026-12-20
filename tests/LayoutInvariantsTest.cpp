@@ -4,16 +4,21 @@
 
 #include "Components/AudioActiveTag.h"
 #include "Components/BoxColliderComponent.h"
+#include "Components/CapsulePrimitiveComponent.h"
 #include "Components/ChunkResidentComponent.h"
 #include "Components/CircleColliderComponent.h"
+#include "Components/CirclePrimitiveComponent.h"
 #include "Components/EntityMaskComponent.h"
 #include "Components/GlobalTransformComponent.h"
 #include "Components/LifetimeComponent.h"
+#include "Components/LinePrimitiveComponent.h"
 #include "Components/PivotComponent.h"
 #include "Components/PositionComponent.h"
 #include "Components/RigidBodyComponent.h"
 #include "Components/RotationComponent.h"
 #include "Components/ScaleComponent.h"
+#include "Components/SquarePrimitiveComponent.h"
+#include "Components/TrianglePrimitiveComponent.h"
 #include "ECS/Component.h"
 #include "ECS/Entity.h"
 #include "Renderer/RenderKey.h"
@@ -66,6 +71,28 @@ static_assert(std::is_trivially_copyable_v<AudioActiveTag>, "AudioActiveTag must
 static_assert(std::is_standard_layout_v<Entity>, "Entity must be standard layout");
 static_assert(std::is_trivially_copyable_v<Entity>, "Entity must be trivially copyable");
 
+static_assert(std::is_standard_layout_v<SquarePrimitiveComponent>, "SquarePrimitiveComponent must be standard layout");
+static_assert(std::is_trivially_copyable_v<SquarePrimitiveComponent>,
+              "SquarePrimitiveComponent must be trivially copyable");
+
+static_assert(std::is_standard_layout_v<CirclePrimitiveComponent>, "CirclePrimitiveComponent must be standard layout");
+static_assert(std::is_trivially_copyable_v<CirclePrimitiveComponent>,
+              "CirclePrimitiveComponent must be trivially copyable");
+
+static_assert(std::is_standard_layout_v<LinePrimitiveComponent>, "LinePrimitiveComponent must be standard layout");
+static_assert(std::is_trivially_copyable_v<LinePrimitiveComponent>,
+              "LinePrimitiveComponent must be trivially copyable");
+
+static_assert(std::is_standard_layout_v<TrianglePrimitiveComponent>,
+              "TrianglePrimitiveComponent must be standard layout");
+static_assert(std::is_trivially_copyable_v<TrianglePrimitiveComponent>,
+              "TrianglePrimitiveComponent must be trivially copyable");
+
+static_assert(std::is_standard_layout_v<CapsulePrimitiveComponent>,
+              "CapsulePrimitiveComponent must be standard layout");
+static_assert(std::is_trivially_copyable_v<CapsulePrimitiveComponent>,
+              "CapsulePrimitiveComponent must be trivially copyable");
+
 // ============================================================================
 // Compile-time Size Invariants
 // ============================================================================
@@ -90,6 +117,11 @@ static_assert(sizeof(CircleColliderComponent) == 24,
               "CircleColliderComponent size lock: 24 bytes (aligned to 8 bytes)");
 #endif
 static_assert(sizeof(Entity) == 8, "Entity size lock: uint64_t handle (8 bytes)");
+static_assert(sizeof(SquarePrimitiveComponent) == 48, "SquarePrimitiveComponent size lock: 48 bytes");
+static_assert(sizeof(CirclePrimitiveComponent) == 28, "CirclePrimitiveComponent size lock: 28 bytes");
+static_assert(sizeof(LinePrimitiveComponent) == 32, "LinePrimitiveComponent size lock: 32 bytes");
+static_assert(sizeof(TrianglePrimitiveComponent) == 40, "TrianglePrimitiveComponent size lock: 40 bytes");
+static_assert(sizeof(CapsulePrimitiveComponent) == 40, "CapsulePrimitiveComponent size lock: 40 bytes");
 
 // ============================================================================
 // Chunk & Cache Line Alignment Invariants

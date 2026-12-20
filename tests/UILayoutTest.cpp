@@ -840,9 +840,10 @@ void TestQ1DebugWireframeAndAudioHooks() {
   const char* xml = R"(
     <OXML>
       <Canvas width="800px" height="600px" base-layer="2">
-        <Row width="300px" height="100px" gap="10">
+        <Row width="420px" height="100px" gap="10">
           <Button ref="btn1" text="One" width="120px" height="40px" sound-focus="sfx_focus_attr" />
           <Button ref="btn2" text="Two" width="120px" height="40px" />
+          <Button ref="btnSilent" class="btn-silent" text="Mute" width="120px" height="40px" sound-hover="none" />
         </Row>
       </Canvas>
     </OXML>
@@ -859,6 +860,9 @@ void TestQ1DebugWireframeAndAudioHooks() {
           }
           Button:focus {
             sound: "sfx_focus_oss";
+          }
+          .btn-silent {
+            sound-click: none;
           }
         ]]
       }
@@ -924,6 +928,30 @@ void TestQ1DebugWireframeAndAudioHooks() {
   if (audioListener.clips.size() >= 4) {
     CheckEq(audioListener.clips[3], std::string("sfx_focus_oss"), "btn2 focus sound resolved from Button:focus rule");
   }
+
+  // Verify sound-click: none and sound-hover="none" suppress Button click/hover audio without polluting audioIds.
+  lua.script("q1_silent_ent = q1_view.refs.btnSilent.entity");
+  const Entity silentEnt = lua.get<Entity>("q1_silent_ent");
+  const auto& silentBtn = registry.GetComponent<UIButtonComponent>(silentEnt);
+  Check(silentBtn.clickSound.empty(), "sound-click: none clears clickSound");
+  Check(silentBtn.hoverSound.empty(), "sound-hover=\"none\" clears hoverSound");
+  const size_t beforeSilentCount = audioListener.clips.size();
+  SDL_MouseButtonEvent silentClick{};
+  silentClick.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+  silentClick.button = 1;
+  silentClick.x = 300.0f;
+  silentClick.y = 20.0f;
+  eventBus->EmitEvent<MouseInputEvent>(silentClick);
+  // First click moves focus from btn2 -> btnSilent (emitting only Button:focus sound, no click/hover sound).
+  CheckEq(audioListener.clips.size(), beforeSilentCount + 1,
+          "First click on .btn-silent emits only focus sound (no hover/click)");
+  if (!audioListener.clips.empty()) {
+    CheckEq(audioListener.clips.back(), std::string("sfx_focus_oss"),
+            "First click on .btn-silent only emitted Button:focus sound");
+  }
+  eventBus->EmitEvent<MouseInputEvent>(silentClick);
+  CheckEq(audioListener.clips.size(), beforeSilentCount + 1,
+          "Second click on focused .btn-silent emits no AudioPlayEvent");
 
   lua.script("q1_view:unmount()");
 }
@@ -2221,8 +2249,91 @@ void TestUiScaleResolution() {
     local combined = ui.set_scale(1.25)
     assert(math.abs(combined - 1.875) < 0.001, "ui.set_scale(1.25) returns 1.875")
     assert(math.abs(ui.get_scale() - 1.875) < 0.001, "ui.get_scale reflects updated scale")
+    assert(ui.get_scale_mode() == "auto", "ui.get_scale_mode defaults to auto")
+    assert(ui.set_scale_mode("integer") == true, "ui.set_scale_mode accepts integer")
+    assert(ui.get_scale_mode() == "integer", "ui.get_scale_mode reads integer")
+    assert(math.abs(ui.get_auto_scale() - 1.0) < 0.001, "ui.get_auto_scale floors 1.5 -> 1.0 in integer mode")
+    assert(ui.set_scale_mode("fractional") == true, "ui.set_scale_mode accepts fractional")
+    assert(math.abs(ui.get_auto_scale() - 1.5) < 0.001, "ui.get_auto_scale restores 1.5 in fractional mode")
+    assert(ui.set_scale_mode("bogus") == false, "ui.set_scale_mode rejects invalid mode")
+    assert(ui.get_scale_mode() == "fractional", "invalid ui.set_scale_mode leaves mode unchanged")
   )");
-  Check(res.valid(), "Lua ui.get_scale / ui.get_auto_scale / ui.set_scale work cleanly");
+  Check(res.valid(), "Lua ui.get_scale / ui.get_auto_scale / ui.set_scale / scale_mode work cleanly");
+  luaReg.ValidateInvariants();
+
+  Registry emptyReg;
+  TestUiBindingContext emptyCtx(&emptyReg);
+  sol::state emptyLua;
+  emptyLua.open_libraries(sol::lib::base);
+  LuaModuleBinding<UIModule>::install(emptyLua, emptyCtx);
+  const auto emptyRes = emptyLua.safe_script(R"(
+    assert(ui.set_scale_mode("integer") == false, "ui.set_scale_mode returns false without GameConfig")
+  )");
+  Check(emptyRes.valid(), "Lua ui.set_scale_mode returns false when GameConfig is absent");
+  emptyReg.ValidateInvariants();
+}
+
+void TestUiScaleModePolicy() {
+  std::cout << "[ui-scale] UiScaleMode policy across presentation modes and config parsing\n";
+  {
+    GameConfig expandCfg;
+    expandCfg.SetBaseWidth(1280);
+    expandCfg.SetBaseHeight(720);
+    expandCfg.GetEngineOptions().presentationMode = PresentationMode::Expand;
+    Check(expandCfg.GetEngineOptions().uiScaleMode == UiScaleMode::Auto, "Default uiScaleMode is Auto");
+
+    expandCfg.windowWidth = 1920;
+    expandCfg.windowHeight = 1080;
+    CheckEq(octarine::ui::ResolveAutoUiScale(expandCfg), 1.0f,
+            "Expand + Auto floors 1080p (1.5) to 1.0 for crisp integer HUD");
+    expandCfg.GetEngineOptions().uiScale = 1.25f;
+    CheckEq(octarine::ui::ResolveUiScale(expandCfg), 1.25f,
+            "Expand + Auto still honors manual uiScale multiplier (1.25)");
+    expandCfg.GetEngineOptions().uiScale = 1.0f;
+
+    expandCfg.windowWidth = 1512;
+    expandCfg.windowHeight = 982;
+    CheckEq(octarine::ui::ResolveAutoUiScale(expandCfg), 1.0f,
+            "Expand + Auto floors Retina logical 1512x982 (1.181) to 1.0 (2x physical)");
+
+    expandCfg.windowWidth = 2560;
+    expandCfg.windowHeight = 1440;
+    CheckEq(octarine::ui::ResolveAutoUiScale(expandCfg), 2.0f, "Expand + Auto resolves simulated 2560x1440 to 2.0");
+
+    expandCfg.windowWidth = 800;
+    expandCfg.windowHeight = 600;
+    Check(std::abs(octarine::ui::ResolveAutoUiScale(expandCfg) - 0.625f) < 0.001f,
+          "Expand + Auto preserves smooth downscale < 1.0 (800/1280 = 0.625)");
+
+    expandCfg.windowWidth = 1920;
+    expandCfg.windowHeight = 1080;
+    expandCfg.GetEngineOptions().uiScaleMode = UiScaleMode::Fractional;
+    CheckEq(octarine::ui::ResolveAutoUiScale(expandCfg), 1.5f, "Expand + Fractional preserves 1.5 at 1080p");
+
+    GameConfig letterboxCfg;
+    letterboxCfg.SetBaseWidth(640);
+    letterboxCfg.SetBaseHeight(360);
+    letterboxCfg.windowWidth = 960;
+    letterboxCfg.windowHeight = 540;
+    letterboxCfg.GetEngineOptions().presentationMode = PresentationMode::Letterbox;
+    letterboxCfg.GetEngineOptions().uiScaleMode = UiScaleMode::Integer;
+    CheckEq(octarine::ui::ResolveAutoUiScale(letterboxCfg), 1.0f,
+            "Letterbox + Integer floors 960x540 over 640x360 to 1.0");
+
+    GameConfig modeCfg;
+    Check(modeCfg.LoadConfig({{"Title", "ModeTest"}, {"StartupScript", "main.lua"}, {"DefaultUIScaleMode", "integer"}}),
+          "LoadConfig parses DefaultUIScaleMode=integer");
+    Check(modeCfg.GetEngineOptions().uiScaleMode == UiScaleMode::Integer,
+          "DefaultUIScaleMode=integer stored in EngineOptions");
+    Check(modeCfg.LoadConfig({{"Title", "ModeTest"}, {"StartupScript", "main.lua"}, {"UIScaleMode", "fractional"}}),
+          "LoadConfig parses UIScaleMode=fractional alias");
+    Check(modeCfg.GetEngineOptions().uiScaleMode == UiScaleMode::Fractional,
+          "UIScaleMode=fractional alias stored in EngineOptions");
+    Check(modeCfg.LoadConfig({{"Title", "ModeTest"}, {"StartupScript", "main.lua"}, {"DefaultUIScaleMode", "invalid"}}),
+          "Invalid DefaultUIScaleMode warns cleanly without failing LoadConfig");
+    Check(modeCfg.GetEngineOptions().uiScaleMode == UiScaleMode::Fractional,
+          "Invalid DefaultUIScaleMode preserves existing uiScaleMode");
+  }
 }
 
 void TestUiLayoutDynamicScalingAndReversibleResize() {
@@ -2293,8 +2404,8 @@ void TestUiLayoutDynamicScalingAndReversibleResize() {
   CheckEq(reReverted.Width(), 200.0f, "Resize back to 640x360 reverts explicit canvas width to 200");
 }
 
-void TestNineSliceUiScaleIntegerBorders() {
-  std::cout << "[ui-scale] 9-slice integer border scaling and UI primitive border thickness\n";
+void TestNineSliceUiScaleBorders() {
+  std::cout << "[ui-scale] 9-slice border scaling and UI primitive border thickness\n";
   RenderQueue rq(32);
   const UIRectComponent rect(0.0f, 0.0f, 120.0f, 60.0f, 1);
   const SpriteComponent sprite("panel", 48.0f, 48.0f, 0);
@@ -2305,10 +2416,76 @@ void TestNineSliceUiScaleIntegerBorders() {
   CheckEq(rq.Size(), static_cast<size_t>(9), "EmitNineSlice at uiScale=1.5 emits 9 SpriteCommands");
   if (!rq.IsEmpty()) {
     const auto& tl = rq.begin()->payload.sprite;
-    CheckEq(tl.destW, 16.0f, "9-slice corner destW rounds 1.5 -> 2x border (8*2=16)");
-    CheckEq(tl.destH, 16.0f, "9-slice corner destH rounds 1.5 -> 2x border (8*2=16)");
+    CheckEq(tl.destW, 12.0f, "9-slice corner destW scales consistently with uiScale (8*1.5=12)");
+    CheckEq(tl.destH, 12.0f, "9-slice corner destH scales consistently with uiScale (8*1.5=12)");
     CheckEq(tl.srcRect.w, 8.0f, "9-slice corner srcRect.w stays in unscaled texels (8)");
     CheckEq(tl.srcRect.h, 8.0f, "9-slice corner srcRect.h stays in unscaled texels (8)");
+  }
+
+  // Non-squeezed fractional uiScale (e.g., 1.18125f) must not drop source texels from border slices
+  {
+    RenderQueue rqFrac(16);
+    const UIRectComponent barRect(0.0f, 0.0f, 120.0f, 19.0f, 1);
+    const SpriteComponent barSprite("bar_track", 64.0f, 16.0f, 0);
+    const UINineSliceComponent barNine(8.0f, 4.0f, 8.0f, 4.0f);
+    const SDL_FRect barAtlas{0.0f, 0.0f, 64.0f, 16.0f};
+    RenderUISpriteSystem::EmitNineSlice(rqFrac, barRect, barSprite, barNine, nullptr, barAtlas, {255, 255, 255, 255},
+                                        1.18125f);
+    CheckEq(rqFrac.Size(), static_cast<size_t>(9), "EmitNineSlice at uiScale=1.18125 emits 9 SpriteCommands");
+    if (rqFrac.Size() == 9) {
+      const auto& tl = rqFrac.begin()->payload.sprite;
+      CheckEq(tl.destW, 9.0f, "9-slice corner destW rounds 8*1.18125=9.45 -> 9");
+      CheckEq(tl.destH, 5.0f, "9-slice corner destH rounds 4*1.18125=4.725 -> 5");
+      CheckEq(tl.srcRect.w, 8.0f, "Non-squeezed fractional 9-slice preserves full srcRect.w (8)");
+      CheckEq(tl.srcRect.h, 4.0f, "Non-squeezed fractional 9-slice preserves full srcRect.h (4)");
+    }
+  }
+
+  // Integer 2.0x scale produces exact 2x borders
+  {
+    RenderQueue rq2x(16);
+    RenderUISpriteSystem::EmitNineSlice(rq2x, rect, sprite, nine, nullptr, atlasOffset, {255, 255, 255, 255}, 2.0f);
+    if (!rq2x.IsEmpty()) {
+      const auto& tl = rq2x.begin()->payload.sprite;
+      CheckEq(tl.destW, 16.0f, "9-slice corner destW at 2.0x is 16");
+      CheckEq(tl.destH, 16.0f, "9-slice corner destH at 2.0x is 16");
+      CheckEq(tl.srcRect.w, 8.0f, "9-slice corner srcRect.w at 2.0x stays 8");
+      CheckEq(tl.srcRect.h, 8.0f, "9-slice corner srcRect.h at 2.0x stays 8");
+    }
+  }
+
+  // Composite XP-bar alignment at uiScale=1.5: 64x16 (slice 8,4,8,4) in dstH=24 matches 18x16 sibling at 27x24
+  {
+    RenderQueue rqBar(16);
+    const UIRectComponent xpRect(0.0f, 0.0f, 96.0f, 24.0f, 1);
+    const SpriteComponent xpSprite("xp_track", 64.0f, 16.0f, 0);
+    const UINineSliceComponent xpNine(8.0f, 4.0f, 8.0f, 4.0f);
+    const SDL_FRect xpAtlas{0.0f, 0.0f, 64.0f, 16.0f};
+    RenderUISpriteSystem::EmitNineSlice(rqBar, xpRect, xpSprite, xpNine, nullptr, xpAtlas, {255, 255, 255, 255}, 1.5f);
+    if (rqBar.Size() == 9) {
+      const auto& top = rqBar.begin()->payload.sprite;
+      const auto& mid = (rqBar.begin() + 4)->payload.sprite;
+      const auto& bot = (rqBar.begin() + 8)->payload.sprite;
+      CheckEq(top.destH, 6.0f, "XP bar top slice scales 4 * 1.5 = 6");
+      CheckEq(mid.destH, 12.0f, "XP bar middle slice fills 24 - 6 - 6 = 12");
+      CheckEq(bot.destH, 6.0f, "XP bar bottom slice scales 4 * 1.5 = 6");
+    }
+  }
+
+  // Squeezed 9-slice trims source texels proportionally when destSlice < desiredDest
+  {
+    RenderQueue rqSqueezed(16);
+    const UIRectComponent tightRect(0.0f, 0.0f, 16.0f, 16.0f, 1);
+    RenderUISpriteSystem::EmitNineSlice(rqSqueezed, tightRect, sprite, nine, nullptr, atlasOffset, {255, 255, 255, 255},
+                                        2.0f);
+    CheckEq(rqSqueezed.Size(), static_cast<size_t>(4), "Squeezed 9-slice at 16x16 emits 4 corner SpriteCommands");
+    if (rqSqueezed.Size() == 4) {
+      const auto& tl = rqSqueezed.begin()->payload.sprite;
+      CheckEq(tl.destW, 8.0f, "Squeezed 9-slice corner destW clamps to half width (8)");
+      CheckEq(tl.destH, 8.0f, "Squeezed 9-slice corner destH clamps to half height (8)");
+      CheckEq(tl.srcRect.w, 4.0f, "Squeezed 9-slice trims srcRect.w proportionally (8 / 2.0 = 4)");
+      CheckEq(tl.srcRect.h, 4.0f, "Squeezed 9-slice trims srcRect.h proportionally (8 / 2.0 = 4)");
+    }
   }
 
   CheckEq(octarine::ui::SnapUiThickness(1.0f, 1.5f), 2.0f, "SnapUiThickness rounds 1.0 * 1.5 to 2");
@@ -4625,6 +4802,69 @@ void TestBatchDUIRuntimeLifecycleExprAndSelectiveRefresh() {
   CheckEq(lua["change_hits"].get<int>(), 1, "Toggle change listener stops after first listener unmounts view");
 }
 
+void TestDeclarativeOxmlMaterialIdBindings() {
+  std::cout << "[ui-materials] OXML/OSS declarative material-id, material, text-material-id, and reactive reset\n";
+  Registry registry;
+  registry.Set<GameConfig>(GameConfig{});
+  registry.Set<RenderQueue>(RenderQueue(64));
+  registry.RegisterBulkSystem(UILayoutSystem());
+
+  sol::state lua;
+  lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::string, sol::lib::table);
+  UIRuntime uiRuntime(&lua, &registry, nullptr);
+  sol::table uiTbl = lua.create_table();
+  uiRuntime.InstallLuaFunctions(uiTbl);
+  lua["ui"] = uiTbl;
+
+  const auto scriptRes = lua.safe_script(R"(
+    mat_state = ui.observable({ card_mat = 12, lbl_mat = 19, img_mat = 23 })
+    mat_view = ui.mount([[
+      <OXML>
+        <Canvas width="400" height="300">
+          <Panel ref="oss_p" style="background-color: #222233; material-id: 9;" width="60" height="40" />
+          <Button ref="btn" text="Go" material-id="{card_mat}" text-material-id="{lbl_mat}" width="80" height="30" />
+          <Label ref="lbl" text="Title" material-id="{lbl_mat}" />
+          <Image ref="img" sprite="icon_a" material-id="{img_mat}" width="24" height="24" />
+        </Canvas>
+      </OXML>
+    ]], { context = mat_state })
+  )",
+                                         sol::script_pass_on_error);
+  Check(scriptRes.valid() && lua["mat_view"].is<sol::table>(), "declarative material-id mount script succeeded");
+  if (!scriptRes.valid() || !lua["mat_view"].is<sol::table>()) return;
+
+  auto getEnt = [&](const char* refName) { return lua["mat_view"]["refs"][refName]["entity"].get<Entity>(); };
+  const Entity ossP = getEnt("oss_p");
+  const Entity btn = getEnt("btn");
+  const Entity lbl = getEnt("lbl");
+  const Entity img = getEnt("img");
+
+  CheckEq(registry.GetComponent<SquarePrimitiveComponent>(ossP).materialId, static_cast<uint8_t>(9),
+          ".oss material-id applies to Panel SquarePrimitiveComponent");
+  CheckEq(registry.GetComponent<SquarePrimitiveComponent>(btn).materialId, static_cast<uint8_t>(12),
+          "dynamic material-id applies to Button SquarePrimitiveComponent");
+  CheckEq(registry.GetComponent<TextLabelComponent>(btn).materialId, static_cast<uint8_t>(19),
+          "dynamic text-material-id applies to Button TextLabelComponent");
+  CheckEq(registry.GetComponent<TextLabelComponent>(lbl).materialId, static_cast<uint8_t>(19),
+          "dynamic material-id applies to Label TextLabelComponent");
+  CheckEq(registry.GetComponent<SpriteComponent>(img).materialId, static_cast<uint8_t>(23),
+          "dynamic material-id applies to Image SpriteComponent");
+
+  Check(lua.safe_script("mat_state.card_mat = 0; mat_state.lbl_mat = 300; mat_state.img_mat = nil",
+                        sol::script_pass_on_error)
+            .valid(),
+        "observable material-id update executed");
+  CheckEq(registry.GetComponent<SquarePrimitiveComponent>(btn).materialId, static_cast<uint8_t>(0),
+          "Button material-id resets cleanly to 0");
+  CheckEq(registry.GetComponent<TextLabelComponent>(btn).materialId, static_cast<uint8_t>(255),
+          "Button text-material-id clamps >255 to 255");
+  CheckEq(registry.GetComponent<SpriteComponent>(img).materialId, static_cast<uint8_t>(0),
+          "Image material-id resets cleanly to 0 on nil");
+  Check(lua.safe_script("mat_view:unmount()", sol::script_pass_on_error).valid(),
+        "declarative material-id view unmounts cleanly");
+  registry.ValidateInvariants();
+}
+
 }  // namespace
 
 int main() {
@@ -4650,8 +4890,9 @@ int main() {
   TestLuaFocusApiAnalogSliderAndScrollFallback();
   TestPixelSnappingNineSliceClampAndSharpText();
   TestUiScaleResolution();
+  TestUiScaleModePolicy();
   TestUiLayoutDynamicScalingAndReversibleResize();
-  TestNineSliceUiScaleIntegerBorders();
+  TestNineSliceUiScaleBorders();
   TestRenderTextUiScaleNoDoubleWrapAndWorldUnscaled();
   TestFontStoreAndMeasureCacheLru();
   TestGlyphAtlasIntegerScaleAndRenderTextTwoLevelCache();
@@ -4677,5 +4918,6 @@ int main() {
 #endif
   TestImageSrcAndProgressBarFillColorAliases();
   TestBatchDUIRuntimeLifecycleExprAndSelectiveRefresh();
+  TestDeclarativeOxmlMaterialIdBindings();
   return octarine::test::ReportSummary("UILayoutTest");
 }

@@ -29,7 +29,7 @@ class RenderLinePrimitiveSystem : public RenderPrimitiveBase {
     const float sortDepth = line.isFixed ? line.start.y : maxY;
 
     auto& cmd = renderQueue_->EmplaceLine(static_cast<unsigned int>(std::max(0, line.layer)), sortDepth, nullptr,
-                                          line.blendMode);
+                                          line.blendMode, /*clipId=*/0, line.materialId);
     cmd.start = {s1.x, s1.y};
     cmd.end = {s2.x, s2.y};
     cmd.thickness = ToScreenLength(line.thickness, line.isFixed);

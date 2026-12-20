@@ -67,6 +67,16 @@ class FrameLoop {
   void SyncSceneTargetAndScale(GameConfig& config);
   void HandleWindowEvent(const SDL_Event& event);
   void HandleGamepadEvent(const SDL_Event& event);
+#if defined(OCTARINE_WITH_IMGUI) && !defined(OCTARINE_SHIPPED)
+  struct CachedToggleKey {
+    std::string name{};
+    SDL_Keycode key = SDLK_UNKNOWN;
+    SDL_Scancode scancode = SDL_SCANCODE_UNKNOWN;
+    bool resolved = false;
+  };
+  bool MatchesDebugToggleKey(const SDL_KeyboardEvent& key, const std::string& keyName);
+  bool TryToggleDebugGui(const SDL_KeyboardEvent& key);
+#endif
   void UpdateViewportInfo(bool showDebugGUI);
   void CheckHeadlessCapture();
   void SyncAudioGain(const EngineOptions& options);
@@ -97,6 +107,9 @@ class FrameLoop {
   std::string matrix_resolutions_csv_{};
   std::string matrix_presets_csv_{};
   bool force_capture_render_ = false;
+#endif
+#if defined(OCTARINE_WITH_IMGUI) && !defined(OCTARINE_SHIPPED)
+  CachedToggleKey debug_toggle_key_cache_{};
 #endif
   long capture_frame_ = kDefaultCaptureFrame;
   long frame_index_ = 0;

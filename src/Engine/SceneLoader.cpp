@@ -306,6 +306,7 @@ void SceneLoader::clearSceneEntities() {
   }
   if (auto* tilemap = registry_->TryGet<TilemapSystem>()) {
     tilemap->Unload(*registry_);
+    tilemap->ClearMaterials();
     tilemap->ClearPropSpawner();
   }
   if (auto* debugReg = registry_->TryGet<octarine::debug::DebugMenuRegistry>()) {

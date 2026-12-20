@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
 #include <sol/sol.hpp>
 #include <string>
 #include <string_view>
@@ -25,6 +27,7 @@ struct LuaBinding<CirclePrimitiveComponent> {
     const auto filled = SafeGetOptionalValue<bool>(t, "filled", true);
     CirclePrimitiveComponent circle(position, layer, radius, color, fixed, filled, thickness);
     circle.blendMode = octarine::BlendModeFromString(SafeGetOptionalValue<std::string>(t, "blend_mode", "blend"));
+    circle.materialId = static_cast<std::uint8_t>(std::clamp(SafeGetOptionalValue<int>(t, "material_id", 0), 0, 255));
     return circle;
   }
 
@@ -37,6 +40,11 @@ struct LuaBinding<CirclePrimitiveComponent> {
         sol::property([](const CirclePrimitiveComponent& c) { return octarine::ToString(c.blendMode); },
                       [](CirclePrimitiveComponent& c, const std::string_view mode) {
                         c.blendMode = octarine::BlendModeFromString(mode, c.blendMode);
+                      }),
+        "material_id",
+        sol::property([](const CirclePrimitiveComponent& c) { return static_cast<int>(c.materialId); },
+                      [](CirclePrimitiveComponent& c, const int id) {
+                        c.materialId = static_cast<std::uint8_t>(std::clamp(id, 0, 255));
                       }));
   }
 };

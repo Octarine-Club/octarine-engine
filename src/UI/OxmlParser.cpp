@@ -320,11 +320,16 @@ bool ExtractHeaderNode(const OxmlNode& node, OxmlDocument& doc, std::string& out
   return true;
 }
 
-void AddUniqueRef(std::vector<std::string>& vec, std::string_view rawVal) {
+std::string_view NormalizeStaticRef(std::string_view rawVal) {
   std::string_view v = TrimView(rawVal);
   if (v.size() >= 2 && ((v.front() == '"' && v.back() == '"') || (v.front() == '\'' && v.back() == '\''))) {
     v = TrimView(v.substr(1, v.size() - 2));
   }
+  return v;
+}
+
+void AddUniqueRef(std::vector<std::string>& vec, std::string_view rawVal) {
+  const std::string_view v = NormalizeStaticRef(rawVal);
   if (v.empty() || OxmlParser::ContainsBinding(v)) {
     return;
   }
@@ -343,10 +348,14 @@ void WalkStaticNodeRefs(const OxmlNode& node, OxmlAssetRefs& refs) {
     AddUniqueRef(refs.spriteIds, node.GetAttr("src"));
   }
   AddUniqueRef(refs.fontIds, node.GetAttr("font"));
-  AddUniqueRef(refs.audioIds, node.GetAttr("sound-hover"));
-  AddUniqueRef(refs.audioIds, node.GetAttr("sound-click"));
-  AddUniqueRef(refs.audioIds, node.GetAttr("sound-press"));
-  AddUniqueRef(refs.audioIds, node.GetAttr("sound-focus"));
+  auto addSoundRef = [&](const std::string& val) {
+    const std::string_view normalized = NormalizeStaticRef(val);
+    if (normalized != "none") AddUniqueRef(refs.audioIds, normalized);
+  };
+  addSoundRef(node.GetAttr("sound-hover"));
+  addSoundRef(node.GetAttr("sound-click"));
+  addSoundRef(node.GetAttr("sound-press"));
+  addSoundRef(node.GetAttr("sound-focus"));
   for (const auto& child : node.children) {
     WalkStaticNodeRefs(child, refs);
   }

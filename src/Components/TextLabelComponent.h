@@ -28,6 +28,7 @@ struct TextLabelComponent {
   TextAlign hAlign = TextAlign::Start;
   TextAlign vAlign = TextAlign::Start;
   bool wrapToRect = false;
+  std::uint8_t materialId = 0;
 
   explicit TextLabelComponent(const glm::vec2 t_position = glm::vec2(0, 0), const int t_layer = 0,
                               std::string t_text = "", std::string t_fontId = "",

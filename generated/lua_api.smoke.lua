@@ -1568,6 +1568,7 @@ function audio_listener_component.new(...) end
 ---@field pitch number
 ---@field play_on_spawn boolean
 ---@field spatial boolean
+---@field stop_requested boolean
 ---@field volume number
 audio_source_component = {}
 
@@ -1616,6 +1617,7 @@ function capsule_collider_component.new(...) end
 ---@field filled boolean
 ---@field is_fixed boolean
 ---@field layer integer
+---@field material_id integer
 ---@field radius number
 ---@field start vec2
 ---@field thickness number
@@ -1651,6 +1653,7 @@ function circle_collider_component.new(...) end
 ---@field filled boolean
 ---@field is_fixed boolean
 ---@field layer integer
+---@field material_id integer
 ---@field position vec2
 ---@field radius number
 ---@field thickness number
@@ -1967,6 +1970,10 @@ function get_position_xy(arg1) end
 ---@return string
 function get_presentation_mode() end
 
+---@param arg1 entity
+---@return integer
+function get_primitive_material(arg1) end
+
 ---@return integer
 function get_sim_substeps() end
 
@@ -1987,6 +1994,10 @@ function get_system_time() end
 ---@param arg1 entity
 ---@return string
 function get_text_label_font(arg1) end
+
+---@param arg1 entity
+---@return integer
+function get_text_material(arg1) end
 
 ---@return string
 function get_texture_scale_mode() end
@@ -2190,6 +2201,9 @@ function input.unbind_key(arg1, arg2) end
 function is_audio_muted() end
 
 ---@return boolean
+function is_debug_gui_visible() end
+
+---@return boolean
 function is_deterministic() end
 
 ---@return boolean
@@ -2243,6 +2257,7 @@ function line_collider_component.new(...) end
 ---@field end vec2
 ---@field is_fixed boolean
 ---@field layer integer
+---@field material_id integer
 ---@field start vec2
 ---@field thickness number
 line_primitive_component = {}
@@ -2307,6 +2322,9 @@ function materials.get_layer_material(arg1) end
 ---@return integer
 function materials.get_post_process() end
 
+---@return integer
+function materials.get_world_post_process() end
+
 ---@return boolean
 function materials.is_supported() end
 
@@ -2319,6 +2337,12 @@ function materials.load_shader(arg1, arg2, arg3) end
 ---@param arg1 any
 ---@return boolean
 function materials.reload_shader(arg1) end
+
+---@param arg1 any
+function materials.set_bloom(arg1) end
+
+---@param arg1 boolean
+function materials.set_bloom_enabled(arg1) end
 
 ---@param arg1 integer
 ---@param arg2 integer
@@ -2386,6 +2410,10 @@ function materials.set_uniform_vec2(arg1, arg2, arg3, arg4) end
 ---@return boolean
 function materials.set_uniform_vec4(arg1, arg2, arg3, arg4, arg5, arg6) end
 
+---@param arg1 integer
+---@param arg2? integer
+function materials.set_world_post_process(arg1, arg2) end
+
 
 ---@class name_component
 ---@field name string
@@ -2420,7 +2448,8 @@ function pivot_component.new(...) end
 
 ---@param arg1 string
 ---@param arg2? number
-function play_sound(arg1, arg2) end
+---@param arg3? number
+function play_sound(arg1, arg2, arg3) end
 
 ---@class position_component
 ---@field value vec2
@@ -3426,6 +3455,10 @@ function set_position(arg1, arg2, arg3) end
 function set_presentation_mode(arg1) end
 
 ---@param arg1 entity
+---@param arg2 integer
+function set_primitive_material(arg1, arg2) end
+
+---@param arg1 entity
 ---@param arg2 number
 function set_rotation(arg1, arg2) end
 
@@ -3460,6 +3493,10 @@ function set_sprite_world_size(arg1, arg2, arg3) end
 ---@param arg1 entity
 ---@param arg2 string
 function set_text_label_font(arg1, arg2) end
+
+---@param arg1 entity
+---@param arg2 integer
+function set_text_material(arg1, arg2) end
 
 ---@param arg1 string
 ---@return boolean
@@ -3564,6 +3601,7 @@ function sprite_component.new(...) end
 ---@field height number
 ---@field is_fixed boolean
 ---@field layer integer
+---@field material_id integer
 ---@field position vec2
 ---@field track_color color
 ---@field width number
@@ -3615,6 +3653,7 @@ function storage.write_table(arg1, arg2) end
 ---@field h_align integer
 ---@field is_fixed boolean
 ---@field layer integer
+---@field material_id integer
 ---@field outline_color color
 ---@field outline_thickness number
 ---@field outline_width number
@@ -3687,6 +3726,10 @@ function tilemap.get_chunk_template_id(arg1, arg2) end
 ---@return integer, integer
 function tilemap.get_default_masks() end
 
+---@param arg1 string
+---@return integer
+function tilemap.get_layer_material(arg1) end
+
 ---@return integer
 function tilemap.get_seed() end
 
@@ -3700,6 +3743,9 @@ function tilemap.get_templates() end
 ---@param arg2 number
 ---@return integer
 function tilemap.get_tile_at(arg1, arg2) end
+
+---@return integer
+function tilemap.get_ysort_material() end
 
 ---@return boolean
 function tilemap.is_loaded() end
@@ -3776,6 +3822,11 @@ function tilemap.set_debug_overlay(arg1, arg2) end
 ---@param arg2 integer
 function tilemap.set_default_masks(arg1, arg2) end
 
+---@param arg1 string
+---@param arg2 integer
+---@return boolean
+function tilemap.set_layer_material(arg1, arg2) end
+
 ---@param arg1 any
 function tilemap.set_prop_spawner(arg1) end
 
@@ -3786,6 +3837,9 @@ function tilemap.set_stitch_mode(arg1, arg2) end
 ---@param arg1 integer
 ---@param arg2 integer
 function tilemap.set_window_radii(arg1, arg2) end
+
+---@param arg1 integer
+function tilemap.set_ysort_material(arg1) end
 
 function tilemap.unload() end
 
@@ -3810,6 +3864,7 @@ function triangle_collider_component.new(...) end
 ---@field filled boolean
 ---@field is_fixed boolean
 ---@field layer integer
+---@field material_id integer
 ---@field p1 vec2
 ---@field p2 vec2
 ---@field p3 vec2
@@ -3860,6 +3915,9 @@ function ui.get_focused() end
 ---@return number
 function ui.get_scale() end
 
+---@return string
+function ui.get_scale_mode() end
+
 ---@param arg1 any
 ---@param arg2? table
 ---@return any
@@ -3884,6 +3942,10 @@ function ui.scroll(arg1, arg2) end
 ---@param arg1? number
 ---@return number
 function ui.set_scale(arg1) end
+
+---@param arg1 string
+---@return boolean
+function ui.set_scale_mode(arg1) end
 
 ---@param arg1 entity
 ---@param arg2 integer

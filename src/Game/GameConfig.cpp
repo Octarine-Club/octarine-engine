@@ -130,6 +130,8 @@ bool GameConfig::LoadConfig(const std::unordered_map<std::string, std::string>& 
   success &= SetValue(settings, "DefaultWindowMode", &GameConfig::SetDefaultWindowMode, false);
   success &= SetValue(settings, "DefaultPresentationMode", &GameConfig::SetDefaultPresentationMode, false);
   success &= SetValue(settings, "DefaultUIScale", &GameConfig::SetDefaultUiScale, false);
+  success &= SetValue(settings, "UIScaleMode", &GameConfig::SetDefaultUiScaleMode, false);
+  success &= SetValue(settings, "DefaultUIScaleMode", &GameConfig::SetDefaultUiScaleMode, false);
   success &= SetValue(settings, "VSync", &GameConfig::SetDefaultVSync, false);
   success &= SetValue(settings, "DefaultVSync", &GameConfig::SetDefaultVSync, false);
   success &= SetValue(settings, "Resizable", &GameConfig::SetWindowResizable, false);
@@ -138,6 +140,7 @@ bool GameConfig::LoadConfig(const std::unordered_map<std::string, std::string>& 
   success &= SetValue(settings, "HotReload", &GameConfig::SetHotReloadEnabled, false);
   success &= SetValue(settings, "HotReloadPollSeconds", &GameConfig::SetHotReloadPollSeconds, false);
   success &= SetValue(settings, "DebugOverlayBackgroundColor", &GameConfig::SetDebugOverlayBackgroundColor, false);
+  success &= SetValue(settings, "DebugOverlayToggleKey", &GameConfig::SetDebugOverlayToggleKey, false);
   success &= SetValue(settings, "AngleUnit", &GameConfig::SetAngleUnit, false);
   success &= SetValue(settings, "RenderQueueCapacity", &GameConfig::SetRenderQueueCapacity, false);
   success &= SetValue(settings, "RendererBackend", &GameConfig::SetRendererBackend, false);
@@ -283,6 +286,15 @@ void GameConfig::SetDefaultUiScale(const float uiScale) {
   Logger::Info("Default UI scale set to: " + std::to_string(engine_options_.uiScale));
 }
 
+void GameConfig::SetDefaultUiScaleMode(const std::string& mode) {
+  if (const auto parsed = ParseUiScaleMode(mode)) {
+    engine_options_.uiScaleMode = *parsed;
+    Logger::Info("Default UI scale mode set to: " + std::string(UiScaleModeToString(*parsed)));
+  } else {
+    Logger::Warn("Unknown DefaultUIScaleMode '" + mode + "' (expected auto|integer|fractional); keeping current.");
+  }
+}
+
 void GameConfig::SetDefaultVSync(const bool vsync) {
   engine_options_.vsync = vsync;
   Logger::Info(std::string("Default VSync ") + (vsync ? "enabled" : "disabled"));
@@ -338,6 +350,15 @@ void GameConfig::SetDebugOverlayBackgroundColor(const std::string& colorStr) {
     Logger::Warn("Invalid format for DebugOverlayBackgroundColor '" + colorStr +
                  "' (expected R,G,B[,A]); keeping current.");
   }
+}
+
+void GameConfig::SetDebugOverlayToggleKey(const std::string& keyName) {
+  engine_options_.debugOverlayToggleKey = keyName;
+#if defined(OCTARINE_WITH_IMGUI) && !defined(OCTARINE_SHIPPED)
+  if (!keyName.empty()) {
+    Logger::Info("Debug overlay toggle key: " + keyName);
+  }
+#endif
 }
 
 void GameConfig::SetHotReloadPollSeconds(const float seconds) {

@@ -14,6 +14,7 @@
 
 #include "AssetManager/AssetHotReload.h"
 #include "AssetManager/AssetManager.h"
+#include "Audio/AudioTrackCache.h"
 #include "Components/ViewportInfo.h"
 #include "ECS/Registry.h"
 #include "Engine/EngineRuntime.h"
@@ -261,6 +262,47 @@ void FrameLoop::Begin() {
   }
 }
 
+#if defined(OCTARINE_WITH_IMGUI) && !defined(OCTARINE_SHIPPED)
+bool FrameLoop::MatchesDebugToggleKey(const SDL_KeyboardEvent& key, const std::string& keyName) {
+  auto& cache = debug_toggle_key_cache_;
+  if (!cache.resolved || cache.name != keyName) {
+    cache.name = keyName;
+    cache.key = SDL_GetKeyFromName(cache.name.c_str());
+    cache.scancode = SDL_GetScancodeFromName(cache.name.c_str());
+    cache.resolved = true;
+    if (cache.key == SDLK_UNKNOWN && cache.scancode == SDL_SCANCODE_UNKNOWN) {
+      Logger::Warn("Unrecognized DebugOverlayToggleKey '" + cache.name + "'; debug overlay toggle is disabled.");
+    }
+  }
+  return (cache.key != SDLK_UNKNOWN && key.key == cache.key) ||
+         (cache.scancode != SDL_SCANCODE_UNKNOWN && key.scancode == cache.scancode);
+}
+
+bool FrameLoop::TryToggleDebugGui(const SDL_KeyboardEvent& key) {
+  constexpr auto kChordMods = static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI);
+  if (key.repeat || (key.mod & kChordMods) != 0 || game_ == nullptr || registry_ == nullptr) {
+    return false;
+  }
+  if (!game_->IsDevMode() && !game_->IsUiPreviewMode()) {
+    return false;
+  }
+  auto& opts = registry_->Get<GameConfig>().GetEngineOptions();
+  // Only suppress on WantTextInput while ImGui is visible; NewFrame() is skipped while hidden,
+  // so a stale WantTextInput flag must not block re-opening the overlay.
+  if (opts.debugOverlayToggleKey.empty() || (opts.showDebugGUI && ImGui::GetIO().WantTextInput)) {
+    return false;
+  }
+  if (!MatchesDebugToggleKey(key, opts.debugOverlayToggleKey)) {
+    return false;
+  }
+  opts.showDebugGUI = !opts.showDebugGUI;
+  if (!opts.showDebugGUI) {
+    game_->ReturnFocusToGame();
+  }
+  return true;
+}
+#endif
+
 void FrameLoop::ProcessInput() {
   PROFILE_NAMED_SCOPE("Game::ProcessInput");
   SDL_Event event;
@@ -290,6 +332,12 @@ void FrameLoop::ProcessInput() {
       }
 
       case SDL_EVENT_KEY_DOWN:
+#if defined(OCTARINE_WITH_IMGUI) && !defined(OCTARINE_SHIPPED)
+        if (TryToggleDebugGui(event.key)) {
+          break;
+        }
+        [[fallthrough]];
+#endif
       case SDL_EVENT_KEY_UP: {
         KeyInputEvent keyInputEvent = GetKeyInputEvent(&event.key);
         event_bus_->EmitEvent<KeyInputEvent>(keyInputEvent);
@@ -542,6 +590,12 @@ float ComputeStepDt(const float deltaTime, const EngineOptions& options, const i
   if (subSteps > 1) return kDefaultFixedStepDt;
   return deltaTime * options.timeScale;
 }
+
+void PruneDeadAudioTracks(Registry* registry) {
+  if (auto* trackCache = registry->TryGet<AudioTrackCache>()) {
+    trackCache->PruneDeadEntities(*registry);
+  }
+}
 }  // namespace
 
 int FrameLoop::ExecuteSimulationSteps(const float deltaTime, EngineOptions& options, InputSystem* inputSystem) {
@@ -571,6 +625,7 @@ int FrameLoop::ExecuteSimulationSteps(const float deltaTime, EngineOptions& opti
     renderQueue.Clear();
     MaybeSyncPreviewBackdrop(registry_);
     registry_->Update(stepDt);
+    PruneDeadAudioTracks(registry_);
     ++stepsExecuted;
     // Edge-triggered input (pressed/released, wheel) must be observed by exactly one sim step,
     // otherwise a single key press would re-fire on every sub-step of a fast-forwarded frame.

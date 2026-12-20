@@ -206,7 +206,8 @@ class RenderUIPrimitiveSystem {
 
     if (scaledCorner > 0.0f && r >= fullH * 0.45f) {
       const auto resolved = octarine::ui::ResolveCapsule(rect, {0.0f, 0.0f}, {0.0f, 0.0f}, r);
-      auto& capCmd = renderQueue.EmplaceCapsule(layer, rect.top, nullptr, square.blendMode, rect.clipId);
+      auto& capCmd =
+          renderQueue.EmplaceCapsule(layer, rect.top, nullptr, square.blendMode, rect.clipId, square.materialId);
       capCmd.start = {resolved.start.x, resolved.start.y};
       capCmd.end = {resolved.end.x, resolved.end.y};
       capCmd.radius = resolved.radius;
@@ -217,7 +218,7 @@ class RenderUIPrimitiveSystem {
       return;
     }
 
-    auto& cmd = renderQueue.EmplaceSquare(layer, rect.top, nullptr, square.blendMode, rect.clipId);
+    auto& cmd = renderQueue.EmplaceSquare(layer, rect.top, nullptr, square.blendMode, rect.clipId, square.materialId);
     cmd.destRect = {rect.left, rect.top, fullW, fullH};
     cmd.color = tcol;
     cmd.rotation = 0.0f;
@@ -241,7 +242,8 @@ class RenderUIPrimitiveSystem {
       UIRectComponent fillRect = rect;
       fillRect.right = rect.left + fillW;
       const auto resolved = octarine::ui::ResolveCapsule(fillRect, {0.0f, 0.0f}, {0.0f, 0.0f}, r);
-      auto& capCmd = renderQueue.EmplaceCapsule(layer, depth, nullptr, square.blendMode, rect.clipId);
+      auto& capCmd =
+          renderQueue.EmplaceCapsule(layer, depth, nullptr, square.blendMode, rect.clipId, square.materialId);
       capCmd.start = {resolved.start.x, resolved.start.y};
       capCmd.end = {resolved.end.x, resolved.end.y};
       capCmd.radius = resolved.radius;
@@ -254,7 +256,7 @@ class RenderUIPrimitiveSystem {
 
     const float snappedFillW =
         (ratio >= 1.0f) ? fullW : ((fullW >= 1.0f) ? std::max(1.0f, std::floor(fillW + 0.5f)) : fillW);
-    auto& cmd = renderQueue.EmplaceSquare(layer, depth, nullptr, square.blendMode, rect.clipId);
+    auto& cmd = renderQueue.EmplaceSquare(layer, depth, nullptr, square.blendMode, rect.clipId, square.materialId);
     cmd.destRect = {rect.left, rect.top, snappedFillW, fullH};
     cmd.color = SDL_Color{activeColor.r, activeColor.g, activeColor.b, activeColor.a};
     cmd.rotation = 0.0f;
@@ -278,7 +280,8 @@ class RenderUIPrimitiveSystem {
     if (scaledCorner >= fullH * 0.45f && fullH > 0.0f) {
       const float r = std::min(scaledCorner, std::min(fullW, fullH) * 0.5f);
       const auto resolved = octarine::ui::ResolveCapsule(rect, {0.0f, 0.0f}, {0.0f, 0.0f}, r);
-      auto& capCmd = renderQueue.EmplaceCapsule(layer, rect.top + 0.01f, nullptr, square.blendMode, rect.clipId);
+      auto& capCmd = renderQueue.EmplaceCapsule(layer, rect.top + 0.01f, nullptr, square.blendMode, rect.clipId,
+                                                square.materialId);
       capCmd.start = {resolved.start.x, resolved.start.y};
       capCmd.end = {resolved.end.x, resolved.end.y};
       capCmd.radius = resolved.radius;
@@ -292,7 +295,8 @@ class RenderUIPrimitiveSystem {
     // 4 crisp edge rectangles (top, bottom, left, right) drawn on top of the fill
     auto emitEdge = [&](const float x, const float y, const float w, const float h) {
       if (w <= 0.0f || h <= 0.0f) return;
-      auto& ecmd = renderQueue.EmplaceSquare(layer, rect.top + 0.01f, nullptr, square.blendMode, rect.clipId);
+      auto& ecmd =
+          renderQueue.EmplaceSquare(layer, rect.top + 0.01f, nullptr, square.blendMode, rect.clipId, square.materialId);
       ecmd.destRect = {x, y, w, h};
       ecmd.color = bcol;
       ecmd.rotation = 0.0f;
@@ -311,7 +315,7 @@ class RenderUIPrimitiveSystem {
     if (!rect.visible) return;
     const auto resolved = octarine::ui::ResolveCircle(rect, circle.position, circle.radius, uiScale);
     auto& cmd = renderQueue.EmplaceCircle(static_cast<unsigned int>(std::max(0, rect.layer)), rect.top, nullptr,
-                                          circle.blendMode, rect.clipId);
+                                          circle.blendMode, rect.clipId, circle.materialId);
     cmd.center = {resolved.center.x, resolved.center.y};
     cmd.radiusX = resolved.radiusX;
     cmd.radiusY = resolved.radiusY;
@@ -335,7 +339,7 @@ class RenderUIPrimitiveSystem {
     const auto resolved =
         octarine::ui::ResolveCapsule(effectiveRect, capsule.start, capsule.end, capsule.radius, uiScale);
     auto& cmd = renderQueue.EmplaceCapsule(static_cast<unsigned int>(std::max(0, rect.layer)), rect.top, nullptr,
-                                           capsule.blendMode, rect.clipId);
+                                           capsule.blendMode, rect.clipId, capsule.materialId);
     cmd.start = {resolved.start.x, resolved.start.y};
     cmd.end = {resolved.end.x, resolved.end.y};
     cmd.radius = resolved.radius;
@@ -351,7 +355,7 @@ class RenderUIPrimitiveSystem {
     if (!rect.visible) return;
     const auto resolved = octarine::ui::ResolveTriangle(rect, triangle.p1, triangle.p2, triangle.p3, uiScale);
     auto& cmd = renderQueue.EmplaceTriangle(static_cast<unsigned int>(std::max(0, rect.layer)), rect.top, nullptr,
-                                            triangle.blendMode, rect.clipId);
+                                            triangle.blendMode, rect.clipId, triangle.materialId);
     cmd.p1 = {resolved.p1.x, resolved.p1.y};
     cmd.p2 = {resolved.p2.x, resolved.p2.y};
     cmd.p3 = {resolved.p3.x, resolved.p3.y};
@@ -366,7 +370,7 @@ class RenderUIPrimitiveSystem {
     if (!rect.visible) return;
     const auto resolved = octarine::ui::ResolveLine(rect, line.start, line.end, uiScale);
     auto& cmd = renderQueue.EmplaceLine(static_cast<unsigned int>(std::max(0, rect.layer)), rect.top, nullptr,
-                                        line.blendMode, rect.clipId);
+                                        line.blendMode, rect.clipId, line.materialId);
     cmd.start = {resolved.start.x, resolved.start.y};
     cmd.end = {resolved.end.x, resolved.end.y};
     cmd.thickness = octarine::ui::SnapUiThickness(line.thickness, uiScale);

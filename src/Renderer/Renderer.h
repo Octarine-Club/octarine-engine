@@ -143,11 +143,23 @@ class Renderer {
 
  private:
   bool EnsurePostSceneTexture(SDL_Renderer* sdlRenderer) const;
+  bool EnsureBloomTargets(SDL_Renderer* sdlRenderer, float resolutionScale) const;
+  void DestroyBloomTargets() const noexcept;
+  void RunBloomPass(SDL_Renderer* sdlRenderer) const;
+  void RunWorldPostPasses(SDL_Renderer* sdlRenderer, bool runBloom, bool runWorldPost) const;
+  void RunPostScenePasses(SDL_Renderer* sdlRenderer) const;
   SDL_Texture* EnsureWhiteTexture(SDL_Renderer* sdlRenderer) const;
 
   SDL_Texture* scene_texture_ = nullptr;
   mutable SDL_Texture* post_scene_texture_ = nullptr;
+  mutable SDL_Texture* bloom_tex_a_ = nullptr;
+  mutable SDL_Texture* bloom_tex_b_ = nullptr;
+  mutable SDL_GPUDevice* bloom_gpu_device_ = nullptr;
+  mutable SDL_GPUTexture* bloom_gpu_tex_a_ = nullptr;
+  mutable SDL_GPUTexture* bloom_gpu_tex_b_ = nullptr;
   mutable SDL_Texture* white_texture_ = nullptr;
+  mutable int bloom_width_ = 0;
+  mutable int bloom_height_ = 0;
   MaterialRegistry* material_registry_ = nullptr;
   mutable std::vector<SDL_Vertex> batch_verts_;
   mutable std::vector<int> batch_indices_;

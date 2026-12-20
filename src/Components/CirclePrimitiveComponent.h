@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <glm/glm.hpp>
+#include <type_traits>
 
 #include "General/BlendMode.h"
 #include "General/Color.h"
@@ -17,6 +19,7 @@ struct CirclePrimitiveComponent {
   bool isFixed{true};
   bool filled{true};
   octarine::BlendMode blendMode{octarine::BlendMode::Blend};
+  std::uint8_t materialId{0};
 
   explicit CirclePrimitiveComponent(const glm::vec2 t_position = glm::vec2(0.0f, 0.0f), const int t_layer = 0,
                                     const float t_radius = 0.0f,
@@ -32,3 +35,6 @@ struct CirclePrimitiveComponent {
         isFixed(t_isFixed),
         filled(t_filled) {}
 };
+
+static_assert(std::is_trivially_copyable_v<CirclePrimitiveComponent>);
+static_assert(sizeof(CirclePrimitiveComponent) == 28);

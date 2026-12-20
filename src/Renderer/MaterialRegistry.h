@@ -93,9 +93,40 @@ class MaterialRegistry {
   void SetPostProcessMaterial(MaterialId id) noexcept { post_process_material_id_ = id; }
   [[nodiscard]] MaterialId GetPostProcessMaterial() const noexcept { return post_process_material_id_; }
 
+  // World-only post-process pass executed inside Renderer::DrawQueue right before the first
+  // render command whose layer exceeds `maxWorldLayer` (leaving HUD/UI layers untouched).
+  void SetWorldPostProcess(MaterialId id, unsigned int maxWorldLayer = 97U) noexcept {
+    world_post_material_id_ = id;
+    world_post_max_layer_ = maxWorldLayer;
+  }
+  [[nodiscard]] MaterialId GetWorldPostProcessMaterial() const noexcept { return world_post_material_id_; }
+  [[nodiscard]] unsigned int GetWorldPostProcessMaxLayer() const noexcept { return world_post_max_layer_; }
+
+  struct BloomConfig {
+    MaterialId extractMat = kDefaultMaterialId;
+    MaterialId blurHMat = kDefaultMaterialId;
+    MaterialId blurVMat = kDefaultMaterialId;
+    MaterialId compositeMat = kDefaultMaterialId;
+    unsigned int maxWorldLayer = 97U;
+    float resolutionScale = 0.5F;
+    bool enabled = false;
+  };
+  void SetBloomConfig(const BloomConfig& cfg) noexcept;
+  void SetBloomEnabled(bool enabled) noexcept;
+  [[nodiscard]] const BloomConfig& GetBloomConfig() const noexcept { return bloom_config_; }
+  [[nodiscard]] bool IsBloomConfigured() const noexcept {
+    return bloom_config_.enabled && bloom_config_.extractMat != kDefaultMaterialId &&
+           bloom_config_.blurHMat != kDefaultMaterialId && bloom_config_.blurVMat != kDefaultMaterialId &&
+           bloom_config_.compositeMat != kDefaultMaterialId;
+  }
+
   // Binds an extra sampler texture at extraSlotIndex (0..3 -> shader sampler slot 1..4).
   bool SetMaterialTexture(MaterialId id, std::uint32_t extraSlotIndex, const std::string& textureAssetId,
                           SDL_ScaleMode scaleMode = SDL_SCALEMODE_NEAREST);
+  bool SetMaterialRawTexture(MaterialId id, std::uint32_t extraSlotIndex, SDL_Texture* rawTexture,
+                             SDL_ScaleMode scaleMode = SDL_SCALEMODE_LINEAR) noexcept;
+  bool ClearMaterialTexture(MaterialId id, std::uint32_t extraSlotIndex) noexcept;
+  void InvalidateRawTexture(SDL_Texture* rawTexture) noexcept;
 
   // Zero-allocation uniform writers into the 256-byte inline uniform buffer (slot 0).
   bool SetUniformFloat(MaterialId id, std::uint32_t byteOffset, float v0) noexcept;
@@ -143,6 +174,7 @@ class MaterialRegistry {
 
   struct ExtraSamplerBindingSpec {
     std::string textureAssetId{};
+    SDL_Texture* rawTexture = nullptr;
     SDL_ScaleMode scaleMode = SDL_SCALEMODE_NEAREST;
     bool active = false;
   };
@@ -158,6 +190,7 @@ class MaterialRegistry {
     bool inUse = false;
     bool stateDirty = true;
     bool uniformDirty = false;
+    bool hasAssetSampler = false;
   };
 
   ShaderHandle RegisterShaderEntry(const std::string& shaderId, ShaderLoadOptions effectiveOpts,
@@ -176,6 +209,7 @@ class MaterialRegistry {
   void SwapReloadedGpuShader(ShaderHandle shader, ShaderEntry& entry, SDL_GPUShader* newGpuShader) noexcept;
   bool CollectExtraSamplerBindings(const MaterialSlot& slot,
                                    std::array<SDL_GPUTextureSamplerBinding, kMaxExtraSamplers>& bindings);
+  void ClearRawTextureSlotIfSet(MaterialId id, std::uint32_t extraSlotIndex) noexcept;
   void ReleaseMaterialGpuState(MaterialSlot& slot) noexcept;
   bool RebuildMaterialGpuState(SDL_Renderer* renderer, MaterialSlot& slot);
   SDL_GPUSampler* GetOrCreateSampler(SDL_ScaleMode scaleMode);
@@ -191,4 +225,7 @@ class MaterialRegistry {
   std::array<MaterialSlot, kMaxMaterials> materials_{};
   MaterialId active_material_id_ = kDefaultMaterialId;
   MaterialId post_process_material_id_ = kDefaultMaterialId;
+  MaterialId world_post_material_id_ = kDefaultMaterialId;
+  unsigned int world_post_max_layer_ = 97U;
+  BloomConfig bloom_config_{};
 };

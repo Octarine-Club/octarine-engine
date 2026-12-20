@@ -359,7 +359,9 @@ class RenderTextSystem {
     EmitLabelDecorations(renderQueue, text, activeTextColor, cachedTex, renderLayer, sortY, x, y, w, h, scale,
                          labelScale, hasUiRect, pixelSharp && effectivelyFixed, clipId);
 
-    auto& cmd = renderQueue.EmplaceText(static_cast<unsigned int>(renderLayer), sortY, cachedTex, clipId);
+    // Apply custom materialId only to the foreground glyph pass so shadows and outlines retain crisp dark contrast.
+    auto& cmd =
+        renderQueue.EmplaceText(static_cast<unsigned int>(renderLayer), sortY, cachedTex, clipId, text.materialId);
     cmd.destRect = {x, y, w, h};
     cmd.texture = cachedTex;
     cmd.colorMod = SDL_Color{activeTextColor.r, activeTextColor.g, activeTextColor.b, activeTextColor.a};

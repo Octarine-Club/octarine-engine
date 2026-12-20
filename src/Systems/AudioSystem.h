@@ -46,6 +46,8 @@ class AudioSystem {
     std::vector<TrackSlot> track_pool;
     int track_pool_max = 0;
 
+    void StopIfMatchingGeneration(const AudioTrackCache::Entry& entry) const;
+
     ~AudioSystemState();
   };
 
@@ -60,6 +62,10 @@ class AudioSystem {
   // resume-from-cull), cache the MIX_Track* in AudioTrackCache, and attach a POD AudioSinkComponent.
   // Split from operator() so each stays a single, readable responsibility.
   void SpawnSinkForSource(Entity entity, AudioSourceComponent& source);
+
+  // Handles an explicit stopRequested flag on an AudioSourceComponent (cancelling pre-sink
+  // playback or halting an active sink and honoring despawnOnFinish).
+  void HandleStopRequest(Entity entity, AudioSourceComponent& source);
 
   // True if the cached (track, generation) pair still matches the pool slot — guards against
   // a pool slot being reissued to a different emitter after a track stops.

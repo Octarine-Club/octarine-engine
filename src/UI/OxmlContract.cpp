@@ -568,6 +568,7 @@ bool TryInspectCommonControlAttr(ContractBuilder& builder, const std::string& at
 
 std::string InferBuiltInAttrHint(const OxmlNode& node, const std::string& attr) {
   if (attr == "sprite" || attr == "icon" || (node.tag == "Image" && attr == "src")) return "sprite";
+  if (attr == "material-id" || attr == "material" || attr == "text-material-id") return "material";
   if (IsColorAttrName(attr)) return "color";
   return "";
 }
@@ -599,6 +600,10 @@ void InspectSingleBuiltInAttr(ContractBuilder& builder, const OxmlNode& node, co
   }
   if (node.tag == "Slider" && attr == "value") {
     InspectSliderValueAttr(builder, node, val, scope);
+    return;
+  }
+  if (attr == "material-id" || attr == "material" || attr == "text-material-id") {
+    RecordInterpolatedBindings(builder, val, scope, ContractFieldType::Number, "material", false, node.line);
     return;
   }
   RecordInterpolatedBindings(builder, val, scope, ContractFieldType::String, InferBuiltInAttrHint(node, attr), false,

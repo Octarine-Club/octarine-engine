@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
 #include <sol/sol.hpp>
 #include <string>
 #include <string_view>
@@ -33,6 +35,7 @@ struct LuaBinding<SquarePrimitiveComponent> {
     }
     square.cornerRadius = SafeGetOptionalValue<float>(t, "corner_radius", 0.0f);
     square.fillRatio = SafeGetOptionalValue<float>(t, "fill_ratio", 1.0f);
+    square.materialId = static_cast<std::uint8_t>(std::clamp(SafeGetOptionalValue<int>(t, "material_id", 0), 0, 255));
     return square;
   }
 
@@ -48,6 +51,11 @@ struct LuaBinding<SquarePrimitiveComponent> {
         sol::property([](const SquarePrimitiveComponent& s) { return octarine::ToString(s.blendMode); },
                       [](SquarePrimitiveComponent& s, const std::string_view mode) {
                         s.blendMode = octarine::BlendModeFromString(mode, s.blendMode);
+                      }),
+        "material_id",
+        sol::property([](const SquarePrimitiveComponent& s) { return static_cast<int>(s.materialId); },
+                      [](SquarePrimitiveComponent& s, const int id) {
+                        s.materialId = static_cast<std::uint8_t>(std::clamp(id, 0, 255));
                       }));
   }
 };
