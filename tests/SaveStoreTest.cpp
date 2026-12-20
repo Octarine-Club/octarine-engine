@@ -616,6 +616,9 @@ void TestSchemaVersionGuard(const std::filesystem::path& root) {
   const auto codecStillStrict = store.ReadSaveTyped<BoundedSave>("slots/bounded_v5.csav", {.quiet = true});
   Check(!codecStillStrict.ok && codecStillStrict.error == SaveErrorCode::UnsupportedVersion,
         "Codec kSchemaVersion=4 is not relaxed by looser SaveStoreDefaults::maxSchemaVersion=10");
+  const auto quietTraversal = store.ReadSave("../escape.sav", {.quiet = true});
+  Check(!quietTraversal.ok && quietTraversal.error == SaveErrorCode::InvalidPath,
+        "Quiet ReadSave rejects path traversal with InvalidPath");
   store.Defaults() = SaveStoreDefaults{};
 }
 

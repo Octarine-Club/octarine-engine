@@ -462,14 +462,21 @@ SaveWriteResult SaveStore::MakeEncodeFailure(const std::string& relativePath, co
   return SaveWriteResult{false, SaveErrorCode::InvalidFormat, msg};
 }
 
-std::string SaveStore::ResolvePath(const std::string& relativePath, const char* opLabel) const {
+std::string SaveStore::ResolvePath(const std::string& relativePath, const char* opLabel, bool quiet) const {
+  auto logFail = [quiet](const std::string& msg) {
+    if (quiet) {
+      Logger::Warn(msg);
+    } else {
+      Logger::Error(msg);
+    }
+  };
   if (rootPath_.empty()) {
-    Logger::Error(std::string("SaveStore::") + opLabel + ": no save-data root available");
+    logFail(std::string("SaveStore::") + opLabel + ": no save-data root available");
     return {};
   }
   std::string fullPath = file_sandbox::Resolve(rootPath_, relativePath);
   if (fullPath.empty()) {
-    Logger::Error(std::string("SaveStore::") + opLabel + ": path rejected: " + relativePath);
+    logFail(std::string("SaveStore::") + opLabel + ": path rejected: " + relativePath);
   }
   return fullPath;
 }
@@ -562,7 +569,7 @@ SaveReadResult SaveStore::ReadSave(const std::string& relativePath, const SaveRe
 
 SaveReadResult SaveStore::ReadSaveWithDecoder(const std::string& relativePath, const SaveReadOptions& opts,
                                               const DecodeCallback& decodeFn) const {
-  const std::string fullPath = ResolvePath(relativePath, "ReadSave");
+  const std::string fullPath = ResolvePath(relativePath, "ReadSave", opts.quiet);
   if (fullPath.empty()) {
     SaveReadResult res;
     res.ok = false;

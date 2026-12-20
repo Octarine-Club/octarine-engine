@@ -295,7 +295,8 @@ class SaveStore {
   [[nodiscard]] const SaveStoreDefaults& Defaults() const noexcept { return defaults_; }
   [[nodiscard]] SaveStoreDefaults& Defaults() noexcept { return defaults_; }
 
-  [[nodiscard]] std::string ResolvePath(const std::string& relativePath, const char* opLabel = "save") const;
+  [[nodiscard]] std::string ResolvePath(const std::string& relativePath, const char* opLabel = "save",
+                                        bool quiet = false) const;
 
   // Low-level sandboxed raw file primitives
   [[nodiscard]] bool WriteRaw(const std::string& relativePath, std::string_view contents) const;
