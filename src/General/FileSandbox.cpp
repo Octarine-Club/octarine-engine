@@ -20,6 +20,7 @@
 
 #ifdef _WIN32
 #include <io.h>
+#include <share.h>
 #include <sys/stat.h>
 #else
 #include <unistd.h>
@@ -76,8 +77,11 @@ bool FsyncPosixFd(int fd, const std::filesystem::path& tempPath, const char* opL
 
 int OpenTempFd(const std::filesystem::path& tempPath, const char* opLabel) {
 #ifdef _WIN32
-  const int fd =
-      ::_wopen(tempPath.wstring().c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE);
+  int fd = -1;
+  if (::_wsopen_s(&fd, tempPath.wstring().c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY, _SH_DENYNO,
+                  _S_IREAD | _S_IWRITE) != 0) {
+    fd = -1;
+  }
 #else
   const int fd = ::open(tempPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
 #endif
