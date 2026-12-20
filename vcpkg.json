@@ -82,6 +82,9 @@
     {
       "name": "spdlog",
       "version>=": "1.15.3"
+    },
+    {
+      "name": "zlib"
     }
   ],
   "overrides": [

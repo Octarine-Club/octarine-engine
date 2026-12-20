@@ -18,6 +18,7 @@ Octarine Engine is a lightweight, high-performance 2D game engine built with C++
 - [Making Games](docs/making-games.md) — project structure, `config.ini`, assets, Lua scripting, and native C++ modules
 - [Quickstart](docs/QUICKSTART.md) — clone, build, test, and verify engine changes
 - [Lua Scripting](docs/lua-scripting.md) — script callbacks, component proxies, globals, `storage`, and `settings`
+- [Save System](docs/save-system.md) - pure-C++ `SaveStore` + `SaveSerializer<T>`, Lua `storage.*_save`, `OCSV v1`, and `scripts/save_tool.py`
 - [ECS Architecture](docs/ecs-architecture.md) and [ECS Components](docs/ecs-components.md) — 16 KB SoA chunks, DAG scheduling, and all 39 components
 - [Systems](docs/systems.md) and [Events](docs/events.md) — execution order, collision shapes, and `EventBus`
 - [Scenes](docs/scenes.md) and [Input & Controllers](docs/input-and-controllers.md) — scene switching, action bindings, and gamepad support

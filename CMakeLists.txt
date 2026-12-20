@@ -203,6 +203,7 @@ find_package(Lua REQUIRED)
 find_package(sol2 CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(Threads REQUIRED)
+find_package(ZLIB REQUIRED)
 
 if (OCTARINE_WITH_IMGUI)
     find_package(imgui CONFIG REQUIRED)

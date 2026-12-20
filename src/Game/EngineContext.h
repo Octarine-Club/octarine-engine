@@ -18,8 +18,9 @@ class GameConfig;
 class MaterialRegistry;
 struct PerformanceStats;
 namespace octarine {
+class SaveStore;
 struct UserSettings;
-}
+}  // namespace octarine
 
 struct EngineContext {
   SDL_Renderer* sdlRenderer = nullptr;
@@ -30,6 +31,7 @@ struct EngineContext {
   MaterialRegistry* materials = nullptr;
   GameConfig* config = nullptr;
   octarine::UserSettings* userSettings = nullptr;
+  octarine::SaveStore* saveStore = nullptr;
   const PerformanceStats* perfStats = nullptr;
   float sceneRenderScale = 1.0F;
   float sceneRenderScaleX = 1.0F;

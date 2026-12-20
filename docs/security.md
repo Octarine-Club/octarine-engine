@@ -77,6 +77,11 @@ Loose `.lua` files are never shipped in production. Instead:
 3. **Log Sanitization**: Informational logs (`Logger::Info` and `Logger::InfoLua`) are compiled into inline no-ops in shipped builds, eliminating internal variable names, asset paths, and engine strings from the executable's `.rodata` section.
 4. **Compile-Time Literal Obfuscation (`OCT_OBF`)**: Sensitive engine keys, fallback salts, and internal registry IDs are masked at compile time via `constexpr` string obfuscation.
 
+### Layer 5: Save-File Integrity & Zero-VM Deserialization (`OCSV v1`)
+1. **Keyed MAC128 Envelope (`SaveEnvelope`)**: `storage.write_save` wraps save payloads in an `OCSV v1` envelope signed with `ComputeKeyedMac128` using a per-save 16-byte random salt and the active `OCTARINE_PACKAGE_KEY` (or a per-call custom key). Setting `require_signature = true` on `storage.read_save` rejects unsigned or modified saves (`code == "tampered"`), and `read_save` strictly requires valid `OCSV v1` envelopes.
+2. **Zero-VM Pure-Data Deserializer**: Canonical saves deserialize directly through a recursive-descent C++ parser (`lua_table_serializer::Deserialize`) with zero Lua bytecode compilation and strict depth (`64`), node (`1,000,000`), and byte (`max_bytes`) bounds.
+3. **Hardened Plain-Table Fallback**: `storage.read_table` caps file reads (`32 MiB`), rejects binary Lua bytecode (`sol::load_mode::text`), executes inside an empty environment with the string metatable suppressed, and enforces a 64 MiB allocator limit and 2M instruction limit. See [`docs/save-system.md`](save-system.md).
+
 ---
 
 ## 3. Configuring Security for Your Game
@@ -167,6 +172,7 @@ Modify a single byte inside `asset_bundle.pak` using a hex editor. Launch the ga
 
 ## 6. Related Documentation
 
+- [`docs/save-system.md`](save-system.md): `OCSV v1` save envelope, MAC128 tamper detection, backup recovery, and `scripts/save_tool.py`.
 - [`docs/asset-pipeline.md`](asset-pipeline.md): Asset catalog, baking process, and `.meta` configuration.
 - [`docs/device-builds.md`](device-builds.md): Platform packaging, CPack setup, and `project.ini` identity.
 - [`docs/lua-scripting.md`](lua-scripting.md): Scripting engine and Sol2 component bindings.

@@ -11,6 +11,7 @@
 #include "Components/SpriteComponent.h"
 #include "Components/TextLabelComponent.h"
 #include "Components/UINineSliceComponent.h"
+#include "Crypto/KeyDerivation.h"
 #include "ECS/Registry.h"
 #include "Engine/EngineBootstrap.h"
 #include "EventBus/EventBus.h"
@@ -20,7 +21,9 @@
 #include "Game/GameConfig.h"
 #include "General/FileSandbox.h"
 #include "General/Logger.h"
+#include "General/SaveStore.h"
 #include "Lua/Bindings/RegisterAllBindings.h"
+#include "Lua/LuaTableSaveCodec.h"
 #include "Lua/Modules/RegisterAllModules.h"
 #include "Renderer/SpriteRenderCache.h"
 #include "Systems/ScriptSystem.h"
@@ -143,6 +146,364 @@ void TestStorageSandboxing(sol::state& lua) {
 
   CheckEq(lua["traverse_write"].get<bool>(), false, "traversal write rejected");
   Check(lua["traverse_read"] == sol::lua_nil, "traversal read returns nil");
+}
+
+void TestStorageEnvelopeAndHardening(sol::state& lua, const std::filesystem::path& saveRoot) {
+  std::cout << "[Lua: storage save envelope, backups, quarantine & hardened read_table]\n";
+
+  // 1. write_save, read_save, peek_save_meta, list_saves, copy_save, remove_save
+  Check(RunLua(lua, R"LUA(
+    ws_ok, ws_err = storage.write_save("slots/slot_a.sav", {
+      score = 9001,
+      hero = "Ferry",
+      nested = { rank = 3, active = true }
+    }, {
+      compress = true,
+      sign = true,
+      backup = true,
+      max_backups = 1,
+      schema_version = 3,
+      timestamp_utc = 1700000100,
+      meta = { bone = 150, label = "Slot A" }
+    })
+
+    meta_a, minfo_a = storage.peek_save_meta("slots/slot_a.sav")
+    data_a, info_a = storage.read_save("slots/slot_a.sav")
+
+    ws_b_ok = storage.write_save("slots/slot_b.sav", { score = 42 }, {
+      schema_version = 3,
+      timestamp_utc = 1700000200,
+      meta = { bone = 50, label = "Slot B" }
+    })
+    listed_desc = storage.list_saves("slots", { peek_meta = true, sort_by = "timestamp_desc" })
+    listed_name = storage.list_saves("slots", { sort_by = "name_asc" })
+    cp_ok, cp_err = storage.copy_save("slots/slot_a.sav", "slots/slot_a_copy.sav")
+    data_cp, info_cp = storage.read_save("slots/slot_a_copy.sav")
+  )LUA"),
+        "storage envelope save/read/peek/list/copy execute");
+
+  CheckEq(lua["ws_ok"].get<bool>(), true, "storage.write_save succeeds");
+  Check(lua["ws_err"] == sol::lua_nil, "storage.write_save returns nil error");
+  CheckEq(lua["meta_a"]["bone"].get<int>(), 150, "peek_save_meta returns bone");
+  CheckEq(lua["meta_a"]["label"].get<std::string>(), std::string("Slot A"), "peek_save_meta returns label");
+  CheckEq(lua["minfo_a"]["ok"].get<bool>(), true, "peek_save_meta info.ok == true");
+  CheckEq(lua["minfo_a"]["schema_version"].get<int>(), 3, "peek_save_meta schema_version == 3");
+  CheckEq(lua["data_a"]["score"].get<int>(), 9001, "read_save score matches");
+  CheckEq(lua["data_a"]["nested"]["rank"].get<int>(), 3, "read_save nested value matches");
+  CheckEq(lua["info_a"]["recovered_from_backup"].get<bool>(), false, "read_save recovered_from_backup == false");
+  CheckEq(lua["info_a"]["signed"].get<bool>(), true, "read_save signed == true");
+  CheckEq(lua["info_a"]["compressed"].get<bool>(), true, "read_save compressed == true");
+
+  CheckEq(lua["listed_desc"].get<sol::table>().size(), static_cast<std::size_t>(2), "list_saves finds 2 .sav files");
+  CheckEq(lua["listed_desc"][1]["name"].get<std::string>(), std::string("slot_b.sav"),
+          "timestamp_desc puts newer first");
+  CheckEq(lua["listed_desc"][1]["meta"]["label"].get<std::string>(), std::string("Slot B"),
+          "list_saves peek_meta works");
+  CheckEq(lua["listed_name"][1]["name"].get<std::string>(), std::string("slot_a.sav"), "name_asc sorts alphabetically");
+  CheckEq(lua["cp_ok"].get<bool>(), true, "copy_save succeeds");
+  CheckEq(lua["data_cp"]["score"].get<int>(), 9001, "copied save loads identical data");
+
+  // 2. Backup recovery (.bak) and multi-backup (.bak1..bak2)
+  Check(RunLua(lua, R"LUA(
+    storage.write_save("slots/slot_a.sav", { score = 9999 }, { backup = true, max_backups = 1, schema_version = 3 })
+    -- Corrupt primary by flipping a byte
+    local raw = storage.read("slots/slot_a.sav")
+    local flipped = string.char((string.byte(raw, 1) ~ 0xFF)) .. string.sub(raw, 2)
+    storage.write("slots/slot_a.sav", flipped)
+    rec_data, rec_info = storage.read_save("slots/slot_a.sav", { use_backup = true, quarantine_on_corrupt = true })
+  )LUA"),
+        "backup recovery after primary corruption executes");
+
+  CheckEq(lua["rec_data"]["score"].get<int>(), 9001, "read_save recovers prior generation from .bak");
+  CheckEq(lua["rec_info"]["recovered_from_backup"].get<bool>(), true, "info.recovered_from_backup == true");
+
+  // 3. Unrecoverable corruption (primary + .bak both corrupt) -> quarantine + error table
+  Check(RunLua(lua, R"LUA(
+    storage.write("slots/slot_a.sav", "not_ocsv_primary")
+    storage.write("slots/slot_a.sav.bak", "not_ocsv_backup")
+    bad_data, bad_err = storage.read_save("slots/slot_a.sav", { use_backup = true, quarantine_on_corrupt = true })
+    q_count = (bad_err and bad_err.quarantined and #bad_err.quarantined) or 0
+  )LUA"),
+        "unrecoverable corruption triggers quarantine without crash");
+
+  Check(lua["bad_data"] == sol::lua_nil, "unrecoverable read_save returns nil data");
+  CheckEq(lua["bad_err"]["ok"].get<bool>(), false, "bad_err.ok == false");
+  CheckEq(lua["bad_err"]["code"].get<std::string>(), std::string("invalid_format"), "bad_err.code == invalid_format");
+  CheckEq(lua["q_count"].get<int>(), 2, "both primary and .bak quarantined");
+  Check(!std::filesystem::exists(saveRoot / "slots/slot_a.sav"), "corrupt primary moved out of active path");
+  Check(!std::filesystem::exists(saveRoot / "slots/slot_a.sav.bak"), "corrupt .bak moved out of active path");
+
+  // 4. Tamper detection (1-bit flip in signed payload -> code == 'tampered') and wrong key
+  Check(RunLua(lua, R"LUA(
+    storage.write_save("slots/tamper.sav", { gold = 100 }, { sign = true, backup = false, key = "dev-a" })
+    local ok_same, _ = storage.read_save("slots/tamper.sav", { key = "dev-a" })
+    local bad_key_d, bad_key_e = storage.read_save("slots/tamper.sav", { key = "dev-b" })
+    key_err_code = bad_key_e and bad_key_e.code or ""
+
+    local bytes = storage.read("slots/tamper.sav")
+    local mid = math.floor(#bytes / 2)
+    local tampered = string.sub(bytes, 1, mid - 1) .. string.char((string.byte(bytes, mid) ~ 0x01)) .. string.sub(bytes, mid + 1)
+    storage.write("slots/tamper.sav", tampered)
+    local t_d, t_e = storage.read_save("slots/tamper.sav", { key = "dev-a", use_backup = false })
+    flip_err_code = t_e and t_e.code or ""
+  )LUA"),
+        "tamper and key mismatch tests execute");
+  CheckEq(lua["key_err_code"].get<std::string>(), std::string("tampered"), "wrong key returns code='tampered'");
+  CheckEq(lua["flip_err_code"].get<std::string>(), std::string("tampered"), "1-bit flip returns code='tampered'");
+
+  // 5. remove_save removes primary + .bak* + .tmp
+  Check(RunLua(lua, R"LUA(
+    storage.write_save("slots/to_del.sav", { x = 1 }, { max_backups = 2 })
+    storage.write_save("slots/to_del.sav", { x = 2 }, { max_backups = 2 })
+    storage.write_save("slots/to_del.sav", { x = 3 }, { max_backups = 2 })
+    storage.write("slots/to_del.sav.tmp", "tmp")
+    del_ok = storage.remove_save("slots/to_del.sav")
+  )LUA"),
+        "remove_save executes");
+  CheckEq(lua["del_ok"].get<bool>(), true, "remove_save returns true");
+  Check(!std::filesystem::exists(saveRoot / "slots/to_del.sav"), "remove_save removed primary");
+  Check(!std::filesystem::exists(saveRoot / "slots/to_del.sav.bak1"), "remove_save removed .bak1");
+  Check(!std::filesystem::exists(saveRoot / "slots/to_del.sav.bak2"), "remove_save removed .bak2");
+  Check(!std::filesystem::exists(saveRoot / "slots/to_del.sav.tmp"), "remove_save removed .tmp");
+
+  // 6. Hardened storage.read_table: fallback for non-canonical hand-edited syntax + timeout + OOM guards
+  Check(RunLua(lua, R"LUA(
+    storage.write("hand_edited.lua", "return { sum = 1 + 2, 'positional' }")
+    hand_tbl = storage.read_table("hand_edited.lua")
+
+    storage.write("evil_loop.lua", "while true do end return { x = 1 }")
+    loop_tbl = storage.read_table("evil_loop.lua")
+
+    storage.write("evil_rep.lua", "return { s = ('a'):rep(10^9) }")
+    rep_tbl = storage.read_table("evil_rep.lua")
+
+    storage.write("evil_concat.lua", "local s = 'a'; for i = 1, 35 do s = s .. s end; return { s = s }")
+    concat_tbl = storage.read_table("evil_concat.lua")
+
+    -- Verify normal string metatable & instruction hook restored after hardened runs
+    post_rep = ("ab"):rep(3)
+  )LUA"),
+        "hardened read_table adversarial checks execute without hang or OOM");
+
+  CheckEq(lua["hand_tbl"]["sum"].get<int>(), 3, "read_table allows safe hand-edited Lua fallback");
+  CheckEq(lua["hand_tbl"][1].get<std::string>(), std::string("positional"),
+          "read_table fallback loads positional item");
+  Check(lua["loop_tbl"] == sol::lua_nil, "read_table aborts infinite loop safely");
+  Check(lua["rep_tbl"] == sol::lua_nil, "read_table aborts string.rep OOM safely");
+  Check(lua["concat_tbl"] == sol::lua_nil, "read_table aborts exponential concat OOM safely");
+  CheckEq(lua["post_rep"].get<std::string>(), std::string("ababab"),
+          "string metatable cleanly restored after read_table guard");
+
+  // 7. Traversal rejected on new storage.* primitives
+  Check(RunLua(lua, R"LUA(
+    trav_ws, _ = storage.write_save("../escape.sav", { a = 1 })
+    trav_rs, trav_re = storage.read_save("../escape.sav")
+    trav_pm, _ = storage.peek_save_meta("../escape.sav")
+    trav_ls = storage.list_saves("..")
+    trav_rm = storage.remove_save("../escape.sav")
+    trav_cp, _ = storage.copy_save("../escape.sav", "ok.sav")
+  )LUA"),
+        "traversal attempts on new storage.* primitives execute cleanly");
+  CheckEq(lua["trav_ws"].get<bool>(), false, "write_save rejects traversal");
+  Check(lua["trav_rs"] == sol::lua_nil, "read_save rejects traversal");
+  CheckEq(lua["trav_re"]["code"].get<std::string>(), std::string("invalid_path"), "read_save reports invalid_path");
+  Check(lua["trav_pm"] == sol::lua_nil, "peek_save_meta rejects traversal");
+  CheckEq(lua["trav_ls"].get<sol::table>().size(), static_cast<std::size_t>(0), "list_saves rejects traversal");
+  CheckEq(lua["trav_rm"].get<bool>(), false, "remove_save rejects traversal");
+  CheckEq(lua["trav_cp"].get<bool>(), false, "copy_save rejects traversal");
+
+  // 8. Truncated .sav detection in peek_save_meta/list_saves, missing primary + corrupt .bak, require_signature, small
+  // max_bytes
+  Check(RunLua(lua, R"LUA(
+    storage.write_save("slots/trunc.sav", { big = string.rep("x", 512) }, { meta = { tag = "ok" }, backup = false })
+    local full_raw = storage.read("slots/trunc.sav")
+    -- Truncate after header + meta (dropping payload and trailer)
+    storage.write("slots/trunc.sav", string.sub(full_raw, 1, 90))
+    trunc_meta, trunc_info = storage.peek_save_meta("slots/trunc.sav")
+    trunc_list = storage.list_saves("slots", { peek_meta = true })
+    dir_meta, dir_info = storage.peek_save_meta("slots")
+
+    -- Missing primary + corrupt .bak reports backup error, not "file does not exist"
+    storage.write("slots/only_bad_bak.sav.bak", "corrupt_bak_bytes")
+    ob_d, ob_e = storage.read_save("slots/only_bad_bak.sav", { use_backup = true, quiet = true })
+
+    -- Plain Lua inside a .sav file is always rejected (whether require_signature is true or false)
+    storage.write("slots/forged.sav", "return { bone = 999999 }")
+    fg_d, fg_e = storage.read_save("slots/forged.sav", { require_signature = true, quiet = true })
+
+    -- Small max_bytes limit (< 1024) enforced
+    storage.write_save("slots/small_cap.sav", { data = "0123456789abcdef0123456789abcdef0123456789abcdef" }, { backup = false })
+    sc_d, sc_e = storage.read_save("slots/small_cap.sav", { max_bytes = 16, quiet = true })
+  )LUA"),
+        "truncated/directory/missing-primary/require-signature/max-bytes checks execute");
+  Check(lua["trunc_meta"] == sol::lua_nil, "peek_save_meta rejects truncated .sav");
+  CheckEq(lua["trunc_info"]["code"].get<std::string>(), std::string("corrupt"),
+          "peek_save_meta reports corrupt on truncated .sav");
+  Check(lua["dir_meta"] == sol::lua_nil, "peek_save_meta rejects directory");
+  CheckEq(lua["dir_info"]["code"].get<std::string>(), std::string("io_error"),
+          "peek_save_meta reports io_error for directory");
+  Check(lua["ob_d"] == sol::lua_nil, "missing primary + corrupt .bak returns nil");
+  CheckEq(lua["ob_e"]["code"].get<std::string>(), std::string("invalid_format"),
+          "missing primary + corrupt .bak reports backup error code");
+  Check(lua["ob_e"]["message"].get<std::string>().find("does not exist") == std::string::npos,
+        "missing primary + corrupt .bak message does not blame primary non-existence");
+  Check(lua["fg_d"] == sol::lua_nil, "require_signature rejects forged plain Lua");
+  CheckEq(lua["fg_e"]["code"].get<std::string>(), std::string("invalid_format"),
+          "forged plain Lua reports invalid_format");
+  Check(lua["sc_d"] == sol::lua_nil, "small max_bytes=16 rejects larger payload");
+  CheckEq(lua["sc_e"]["code"].get<std::string>(), std::string("too_large"), "small max_bytes=16 reports too_large");
+
+  // 9. Non-OCSV >=56B peek reports invalid_format (not too_large), quarantine_on_corrupt spares valid non-corrupt
+  // failures (wrong key, too_large, unsupported_version), and non-finite numeric opts are handled safely
+  Check(RunLua(lua, R"LUA(
+    -- Plain text >= 56 bytes with ASCII spaces at offset 28..31 (0x20202020 > 16 KiB)
+    storage.write("slots/plain_text.sav", string.rep("    ", 20))
+    pt_meta, pt_info = storage.peek_save_meta("slots/plain_text.sav")
+
+    -- Valid signed save must NOT be quarantined on wrong explicit key or too_large
+    storage.write_save("slots/keep_me.sav", { gold = 777 }, { sign = true, backup = false, key = "right-key" })
+    wk_d, wk_e = storage.read_save("slots/keep_me.sav", { key = "wrong-key", quarantine_on_corrupt = true, quiet = true })
+    tl_d, tl_e = storage.read_save("slots/keep_me.sav", { key = "right-key", max_bytes = 4, quarantine_on_corrupt = true, quiet = true })
+    still_ok, _ = storage.read_save("slots/keep_me.sav", { key = "right-key" })
+
+    -- Built-in-key tampered save (e.g. 1-bit flip in signed payload) MUST be quarantined when quarantine_on_corrupt=true
+    storage.write_save("slots/tamper_q.sav", { gold = 888 }, { sign = true, backup = false })
+    local tq_raw = storage.read("slots/tamper_q.sav")
+    local tq_mid = math.floor(#tq_raw / 2)
+    storage.write("slots/tamper_q.sav", string.sub(tq_raw, 1, tq_mid - 1) .. string.char((string.byte(tq_raw, tq_mid) ~ 0x01)) .. string.sub(tq_raw, tq_mid + 1))
+    tq_d, tq_e = storage.read_save("slots/tamper_q.sav", { quarantine_on_corrupt = true, quiet = true })
+
+    -- Non-finite / huge numeric options fall back safely without UB or size_t overflow
+    nan_d, nan_info = storage.read_save("slots/keep_me.sav", { key = "right-key", max_bytes = 0/0 })
+    inf_d, inf_info = storage.read_save("slots/keep_me.sav", { key = "right-key", max_bytes = 1/0 })
+    huge_d, huge_info = storage.read_save("slots/keep_me.sav", { key = "right-key", max_bytes = 1e18 })
+  )LUA"),
+        "peek magic-before-metaSize, selective quarantine, and numeric-opt hardening execute");
+  Check(lua["pt_meta"] == sol::lua_nil, "peek_save_meta rejects plain text >= 56B");
+  CheckEq(lua["pt_info"]["code"].get<std::string>(), std::string("invalid_format"),
+          "peek_save_meta checks OCSV magic before metaSize");
+  Check(lua["wk_d"] == sol::lua_nil, "wrong key fails");
+  CheckEq(lua["wk_e"]["code"].get<std::string>(), std::string("tampered"), "wrong key reports tampered");
+  Check(lua["tl_d"] == sol::lua_nil, "too_large fails");
+  CheckEq(lua["tl_e"]["code"].get<std::string>(), std::string("too_large"), "too_large reported");
+  Check(std::filesystem::exists(saveRoot / "slots/keep_me.sav"),
+        "quarantine_on_corrupt spares valid save on tampered/too_large");
+  CheckEq(lua["still_ok"]["gold"].get<int>(), 777, "spared save still loads with right key");
+  Check(lua["tq_d"] == sol::lua_nil, "tampered built-in-key save fails");
+  CheckEq(lua["tq_e"]["code"].get<std::string>(), std::string("tampered"), "tampered code reported");
+  Check(!std::filesystem::exists(saveRoot / "slots/tamper_q.sav"),
+        "tampered built-in-key save is quarantined when quarantine_on_corrupt=true");
+  CheckEq(lua["nan_d"]["gold"].get<int>(), 777, "NaN max_bytes falls back safely");
+  CheckEq(lua["inf_d"]["gold"].get<int>(), 777, "Inf max_bytes falls back safely");
+  CheckEq(lua["huge_d"]["gold"].get<int>(), 777, "huge max_bytes clamps safely without overflow");
+}
+
+void TestCppLuaSaveInteropAndDefaults(sol::state& lua, Game& game, const std::filesystem::path& saveRoot) {
+  std::cout << "[C++/Lua: SaveStore defaults inheritance & LuaTableSaveCodec interop]\n";
+
+  // Install engine-style SaveStore singleton on Registry with C++-configured defaults.
+  octarine::SaveStoreDefaults defaults;
+  defaults.maxBackups = 2;
+  defaults.requireSignature = true;
+  defaults.key = octarine::crypto::DeriveKey256("shared-cpp-lua-key");
+  auto& store = game.GetRegistry()->Set<octarine::SaveStore>(octarine::SaveStore(saveRoot.string(), defaults));
+
+  // 1. Lua storage.write_save inherits C++ defaults (key + maxBackups=2), and Lua read_save inherits
+  //    requireSignature=true + shared key; explicit Lua opts still override.
+  Check(RunLua(lua, R"LUA(
+    assert(storage.write_save("interop/slot.sav", { hp = 10 }, { schema_version = 4, meta = { tag = "g1" } }))
+    assert(storage.write_save("interop/slot.sav", { hp = 20 }, { schema_version = 4, meta = { tag = "g2" } }))
+    assert(storage.write_save("interop/slot.sav", { hp = 30 }, { schema_version = 4, meta = { tag = "g3" } }))
+
+    -- Inherits C++ require_signature=true -> unsigned save rejected unless Lua overrides require_signature=false
+    assert(storage.write_save("interop/unsigned.sav", { hp = 1 }, { sign = false, backup = false }))
+    us_def_d, us_def_e = storage.read_save("interop/unsigned.sav", { quiet = true })
+    us_ovr_d, us_ovr_i = storage.read_save("interop/unsigned.sav", { require_signature = false })
+
+    -- Reads signed save written with C++ default key
+    lua_read_d, lua_read_i = storage.read_save("interop/slot.sav")
+  )LUA"),
+        "Lua write_save/read_save inherit C++ SaveStoreDefaults");
+
+  Check(std::filesystem::exists(saveRoot / "interop/slot.sav.bak1"), "Inherited maxBackups=2 created .bak1");
+  Check(std::filesystem::exists(saveRoot / "interop/slot.sav.bak2"), "Inherited maxBackups=2 created .bak2");
+  Check(lua["us_def_d"] == sol::lua_nil, "Inherited requireSignature=true rejected unsigned save");
+  CheckEq(lua["us_def_e"]["code"].get<std::string>(), std::string("tampered"),
+          "Inherited requireSignature reported tampered");
+  CheckEq(lua["us_ovr_d"]["hp"].get<int>(), 1, "Explicit Lua require_signature=false overrode C++ default");
+  CheckEq(lua["lua_read_d"]["hp"].get<int>(), 30, "Lua read_save decoded with inherited C++ default key");
+
+  // 2. Pure C++ reads Lua-written save via LuaTableSaveCodec, then C++ writes a Lua-table save read back by Lua
+  const octarine::LuaTableSaveCodec luaCodec(lua);
+  const auto cppRead = store.ReadSaveWithCodec<sol::table, sol::table>("interop/slot.sav", luaCodec, luaCodec);
+  Check(cppRead.ok && cppRead.meta.has_value(), "C++ ReadSaveWithCodec reads Lua-written save and meta");
+  CheckEq(cppRead.payload["hp"].get<int>(), 30, "C++ decoded Lua payload hp == 30");
+  CheckEq((*cppRead.meta)["tag"].get<std::string>(), std::string("g3"), "C++ decoded Lua meta tag == g3");
+
+  sol::table cppTbl = lua.create_table();
+  cppTbl["hp"] = 999;
+  cppTbl["from_cpp"] = true;
+  sol::table cppMeta = lua.create_table();
+  cppMeta["tag"] = "cpp_written";
+  const auto cppWrite =
+      store.WriteSaveWithCodec("interop/from_cpp.sav", cppTbl, luaCodec, cppMeta, luaCodec, {.schemaVersion = 5});
+  Check(cppWrite.ok, "C++ WriteSaveWithCodec writes Lua-compatible OCSV save");
+
+  Check(RunLua(lua, R"LUA(
+    fc_d, fc_i = storage.read_save("interop/from_cpp.sav")
+  )LUA"),
+        "Lua reads C++-written Lua-table save");
+  CheckEq(lua["fc_d"]["hp"].get<int>(), 999, "Lua read hp written by C++ LuaTableSaveCodec");
+  CheckEq(lua["fc_d"]["from_cpp"].get<bool>(), true, "Lua read from_cpp flag");
+  CheckEq(lua["fc_i"]["schema_version"].get<int>(), 5, "Lua observed C++ schema_version=5");
+  CheckEq(lua["fc_i"]["meta"]["tag"].get<std::string>(), std::string("cpp_written"), "Lua observed C++ metadata");
+
+  // schema_version above UINT32_MAX clamps to UINT32_MAX instead of wrapping modulo 2^32
+  Check(RunLua(lua, R"LUA(
+    assert(storage.write_save("interop/max_ver.sav", { hp = 1 }, { schema_version = 4294967297, backup = false }))
+    max_d, max_i = storage.read_save("interop/max_ver.sav")
+  )LUA"),
+        "Lua schema_version upper-bound clamp executes");
+  CheckEq(lua["max_i"]["schema_version"].get<std::uint32_t>(), std::numeric_limits<std::uint32_t>::max(),
+          "schema_version above UINT32_MAX clamps to UINT32_MAX");
+
+  // 3. Schema version bounds guard in Lua storage.read_save
+  Check(RunLua(lua, R"LUA(
+    assert(storage.write_save("interop/ver_slot.sav", { hp = 200 }, { schema_version = 2, backup = true }))
+    assert(storage.write_save("interop/ver_slot.sav", { hp = 500 }, { schema_version = 5, backup = true }))
+
+    -- max_schema_version=2 rejects v5 without quarantining and without silently rolling back to .bak v2
+    fut_d, fut_e = storage.read_save("interop/ver_slot.sav", {
+      max_schema_version = 2,
+      quarantine_on_corrupt = true,
+      quiet = true,
+    })
+
+    -- Opting into backup fallback recovers the v2 .bak
+    fut_bak_d, fut_bak_i = storage.read_save("interop/ver_slot.sav", {
+      max_schema_version = 2,
+      allow_backup_on_unsupported_version = true,
+      quiet = true,
+    })
+
+    -- min_schema_version=6 also rejects v5
+    old_d, old_e = storage.read_save("interop/ver_slot.sav", { min_schema_version = 6, quiet = true })
+  )LUA"),
+        "Lua schema_version guard checks execute");
+  Check(lua["fut_d"] == sol::lua_nil, "Lua rejects future schema_version > max_schema_version");
+  CheckEq(lua["fut_e"]["code"].get<std::string>(), std::string("unsupported_version"),
+          "Lua reports unsupported_version");
+  CheckEq(lua["fut_e"]["attempted"].get<sol::table>().size(), std::size_t{1},
+          "Lua stops before .bak fallback on primary unsupported_version");
+  Check(std::filesystem::exists(saveRoot / "interop/ver_slot.sav"), "quarantine_on_corrupt spares future-version save");
+  CheckEq(lua["fut_bak_d"]["hp"].get<int>(), 200, "allow_backup_on_unsupported_version recovers v2 backup");
+  CheckEq(lua["fut_bak_i"]["recovered_from_backup"].get<bool>(), true, "recovered_from_backup == true");
+  Check(lua["old_d"] == sol::lua_nil, "Lua rejects save below min_schema_version");
+  CheckEq(lua["old_e"]["code"].get<std::string>(), std::string("unsupported_version"),
+          "min_schema_version failure reports unsupported_version");
+
+  // Reset defaults to standard neutral values so nothing leaks to subsequent tests
+  store.Defaults() = octarine::SaveStoreDefaults{};
 }
 
 void TestGameModule(sol::state& lua, Game& game) {
@@ -601,6 +962,7 @@ int main() {
 
   // Set isolated temporary save directory for tests
   const std::string testSaveDir = (std::filesystem::temp_directory_path() / "octarine_test_save").string();
+  std::filesystem::remove_all(testSaveDir);
   std::filesystem::create_directories(testSaveDir);
 #if defined(_WIN32)
   _putenv_s("OCTARINE_SAVE_PATH", testSaveDir.c_str());
@@ -621,6 +983,8 @@ int main() {
   TestLogModule(lua);
   TestStorageModule(lua);
   TestStorageSandboxing(lua);
+  TestStorageEnvelopeAndHardening(lua, std::filesystem::path(testSaveDir));
+  TestCppLuaSaveInteropAndDefaults(lua, game, std::filesystem::path(testSaveDir));
   TestGameModule(lua, game);
   TestIoModule(lua);
   TestEntityAndUiHelpers(lua, game);

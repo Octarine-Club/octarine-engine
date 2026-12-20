@@ -160,7 +160,8 @@ int main() {
 #endif
 
   std::cout << "[file write surface] storage.*\n";
-  for (const auto* fn : {"write", "read", "write_table", "read_table", "exists", "remove", "list"}) {
+  for (const auto* fn : {"write", "read", "write_table", "read_table", "exists", "remove", "list", "write_save",
+                         "read_save", "peek_save_meta", "list_saves", "remove_save", "copy_save"}) {
     Check(TableHasFunction(lua, "storage", fn), std::string("storage.") + fn);
   }
 

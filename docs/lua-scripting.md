@@ -166,14 +166,20 @@ Bootstrap read-only globals: `oct_startup_mode`, `oct_dev_mode`, `game_window_wi
 
 ### `storage` (Per-Game Save Root)
 
-`storage.*` performs sandboxed file I/O under the platform save directory (`SDL_GetPrefPath`, overridable via `OCTARINE_SAVE_PATH`). Paths attempting `..` traversal or absolute escapes are rejected.
+`storage.*` performs sandboxed file I/O under the platform save directory (`SDL_GetPrefPath`, overridable via `OCTARINE_SAVE_PATH`). Paths attempting `..` traversal, embedded NUL bytes, or absolute escapes are rejected. For game progression saves, prefer the `OCSV v1` envelope APIs (`write_save` / `read_save` / `peek_save_meta` / `list_saves`) for atomic durability, zlib compression, keyed MAC128 tamper checks, rolling backups, and corrupt-file quarantine. See [`docs/save-system.md`](save-system.md) for the complete binary format, option tables, error codes, and `scripts/save_tool.py` CLI.
 
 | Function | Description |
 |---|---|
-| `storage.write(rel_path, contents) -> bool` | Write string contents |
+| `storage.write_save(rel_path, tbl, opts?) -> bool, string?` | Serialize `tbl` (and optional `opts.meta`) into a compressed/signed `OCSV v1` save with atomic write and rolling backups |
+| `storage.read_save(rel_path, opts?) -> table?, table` | Verify and deserialize an `OCSV v1` save (with `.bak`/`.bak1..bakN` fallback and selective quarantine); returns `(data, info)` or `(nil, err)` |
+| `storage.peek_save_meta(rel_path, opts?) -> table?, table` | Read only the header and uncompressed metadata prefix for fast save-slot UIs |
+| `storage.list_saves(dir_rel?, opts?) -> table[]` | List `.sav` save files with optional metadata peeking and sorting (`name_asc`, `timestamp_desc`) |
+| `storage.copy_save(src_rel, dst_rel) -> bool, string?` | Copy a save file atomically with backup protection |
+| `storage.remove_save(rel_path) -> bool` | Delete a save along with its `.tmp` and `.bak`/`.bakN` sidecars (preserving `.corrupt.*` files) |
+| `storage.write(rel_path, contents) -> bool` | Write string contents atomically |
 | `storage.read(rel_path) -> string?` | Read file contents, or `nil` if missing |
-| `storage.write_table(rel_path, tbl) -> bool` | Serialize a Lua table safely |
-| `storage.read_table(rel_path) -> table?` | Load a serialized Lua table (evaluated in an empty environment) |
+| `storage.write_table(rel_path, tbl) -> bool` | Serialize a Lua table deterministically and write atomically |
+| `storage.read_table(rel_path) -> table?` | Load a serialized Lua table (zero-VM canonical parser with hardened sandbox fallback) |
 | `storage.exists(rel_path) -> bool` | Check if save path exists |
 | `storage.remove(rel_path) -> bool` | Delete save file |
 | `storage.list(rel_path?) -> string[]` | List entries under save root or subdirectory |
