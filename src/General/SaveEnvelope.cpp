@@ -410,6 +410,12 @@ SaveEnvelopeError SaveEnvelope::Unpack(std::string_view fileBytes, const SaveEnv
   return SaveEnvelopeError::Ok;
 }
 
+SaveEnvelopeError SaveEnvelope::ParseHeader(std::string_view headerBytes, SaveEnvelopeHeader& outHeader,
+                                            std::size_t maxMetaBytes, std::string* outError) {
+  outHeader = SaveEnvelopeHeader{};
+  return ParseAndValidateHeaderPrefix(headerBytes, outHeader, maxMetaBytes, outError);
+}
+
 SaveEnvelopeError SaveEnvelope::PeekMeta(std::string_view prefixBytes, SaveEnvelopeHeader& outHeader,
                                          std::string& outMetaBytes, std::size_t maxMetaBytes, std::string* outError) {
   outHeader = SaveEnvelopeHeader{};

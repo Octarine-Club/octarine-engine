@@ -176,4 +176,4 @@ Available in non-shipped builds (live `--dev` sessions or via `--dev-listen` `Ev
 
 ## 7. Offline Save Tool (`scripts/save_tool.py`)
 
-Use [`scripts/save_tool.py`](../scripts/save_tool.py) to inspect, verify, unpack, convert to JSON, pack, or patch `OCSV v1` (`.sav`) files offline without launching the engine (`inspect`, `verify`, `unpack`, `to-json`, `pack`, `get`, `set`). It honors `--key` or `OCTARINE_PACKAGE_KEY` (defaulting to the engine's dev key). See [`docs/save-system.md`](save-system.md#6-offline-save-inspection--editing-cli-scriptssave_toolpy) for usage examples.
+Use [`scripts/save_tool.py`](../scripts/save_tool.py) to inspect, verify (`--raw` for custom binary payloads), unpack, convert to JSON, pack (`--format lua|json|raw`, `--meta-file`), or patch `OCSV v1` files offline without launching the engine (`inspect`, `verify`, `unpack`, `to-json`, `pack`, `get`, `set`). It honors `--key` or `OCTARINE_PACKAGE_KEY` (defaulting to the engine's dev key). See [`docs/save-system.md`](save-system.md#7-offline-save-inspection--editing-cli-scriptssave_toolpy) for usage examples.

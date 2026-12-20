@@ -26,6 +26,7 @@ set(OCTARINE_CORE_SOURCES
         General/LuaEscape.cpp
         General/PerformanceTracker.cpp
         General/SaveEnvelope.cpp
+        General/SaveStore.cpp
         General/SystemMemory.cpp
         Debug/DebugMenuRegistry.cpp
         Debug/SystemProfilerTracker.cpp
@@ -162,6 +163,7 @@ target_link_libraries(octarine_systems PRIVATE nlohmann_json::nlohmann_json)
 # -----------------------------------------------------------------------------
 set(OCTARINE_LUA_SOURCES
         Lua/LuaApiManifest.cpp
+        Lua/LuaTableSaveCodec.cpp
         Lua/LuaTableSerializer.cpp
         Lua/Bindings/InputSystemLuaBinding.cpp
         Lua/Bindings/RegisterAllBindings.cpp

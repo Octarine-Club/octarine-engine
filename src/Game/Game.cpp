@@ -49,6 +49,7 @@
 #include "General/Logger.h"
 #include "General/PerfUtils.h"
 #include "General/Rect.h"
+#include "General/SaveStore.h"
 #include "Project/ProjectIni.h"
 #include "Renderer/MaterialRegistry.h"
 #include "Renderer/RenderQueue.h"
@@ -460,7 +461,9 @@ bool Game::Initialize(const std::string& assetPath) {
 
   const bool projectLoaded = LoadProjectConfig(*registry_, gameConfig, effectivePath, use_manifest_);
 
-  InitUserSettings(*registry_, gameConfig, GetSaveDataPath());
+  const std::string saveDataPath = GetSaveDataPath();
+  InitUserSettings(*registry_, gameConfig, saveDataPath);
+  registry_->Set<octarine::SaveStore>(octarine::SaveStore(saveDataPath));
 
   if (!projectLoaded) {
     Logger::Error("Failed to load project from path: '" + effectivePath + "'. A valid project directory containing " +
@@ -493,6 +496,7 @@ bool Game::Initialize(const std::string& assetPath) {
   ctx.eventBus = event_bus_.get();
   ctx.config = &gameConfig;
   ctx.userSettings = registry_->TryGet<octarine::UserSettings>();
+  ctx.saveStore = registry_->TryGet<octarine::SaveStore>();
   registry_->Set<EngineContext>(ctx);
 
   s_is_running_ = true;

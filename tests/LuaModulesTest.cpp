@@ -11,6 +11,7 @@
 #include "Components/SpriteComponent.h"
 #include "Components/TextLabelComponent.h"
 #include "Components/UINineSliceComponent.h"
+#include "Crypto/KeyDerivation.h"
 #include "ECS/Registry.h"
 #include "Engine/EngineBootstrap.h"
 #include "EventBus/EventBus.h"
@@ -20,7 +21,9 @@
 #include "Game/GameConfig.h"
 #include "General/FileSandbox.h"
 #include "General/Logger.h"
+#include "General/SaveStore.h"
 #include "Lua/Bindings/RegisterAllBindings.h"
+#include "Lua/LuaTableSaveCodec.h"
 #include "Lua/Modules/RegisterAllModules.h"
 #include "Renderer/SpriteRenderCache.h"
 #include "Systems/ScriptSystem.h"
@@ -393,6 +396,79 @@ void TestStorageEnvelopeAndHardening(sol::state& lua, const std::filesystem::pat
   CheckEq(lua["nan_d"]["gold"].get<int>(), 777, "NaN max_bytes falls back safely");
   CheckEq(lua["inf_d"]["gold"].get<int>(), 777, "Inf max_bytes falls back safely");
   CheckEq(lua["huge_d"]["gold"].get<int>(), 777, "huge max_bytes clamps safely without overflow");
+}
+
+void TestCppLuaSaveInteropAndDefaults(sol::state& lua, Game& game, const std::filesystem::path& saveRoot) {
+  std::cout << "[C++/Lua: SaveStore defaults inheritance & LuaTableSaveCodec interop]\n";
+
+  // Install engine-style SaveStore singleton on Registry with C++-configured defaults.
+  octarine::SaveStoreDefaults defaults;
+  defaults.maxBackups = 2;
+  defaults.requireSignature = true;
+  defaults.key = octarine::crypto::DeriveKey256("shared-cpp-lua-key");
+  auto& store = game.GetRegistry()->Set<octarine::SaveStore>(octarine::SaveStore(saveRoot.string(), defaults));
+
+  // 1. Lua storage.write_save inherits C++ defaults (key + maxBackups=2), and Lua read_save inherits
+  //    requireSignature=true + shared key; explicit Lua opts still override.
+  Check(RunLua(lua, R"LUA(
+    assert(storage.write_save("interop/slot.sav", { hp = 10 }, { schema_version = 4, meta = { tag = "g1" } }))
+    assert(storage.write_save("interop/slot.sav", { hp = 20 }, { schema_version = 4, meta = { tag = "g2" } }))
+    assert(storage.write_save("interop/slot.sav", { hp = 30 }, { schema_version = 4, meta = { tag = "g3" } }))
+
+    -- Inherits C++ require_signature=true -> unsigned save rejected unless Lua overrides require_signature=false
+    assert(storage.write_save("interop/unsigned.sav", { hp = 1 }, { sign = false, backup = false }))
+    us_def_d, us_def_e = storage.read_save("interop/unsigned.sav", { quiet = true })
+    us_ovr_d, us_ovr_i = storage.read_save("interop/unsigned.sav", { require_signature = false })
+
+    -- Reads signed save written with C++ default key
+    lua_read_d, lua_read_i = storage.read_save("interop/slot.sav")
+  )LUA"),
+        "Lua write_save/read_save inherit C++ SaveStoreDefaults");
+
+  Check(std::filesystem::exists(saveRoot / "interop/slot.sav.bak1"), "Inherited maxBackups=2 created .bak1");
+  Check(std::filesystem::exists(saveRoot / "interop/slot.sav.bak2"), "Inherited maxBackups=2 created .bak2");
+  Check(lua["us_def_d"] == sol::lua_nil, "Inherited requireSignature=true rejected unsigned save");
+  CheckEq(lua["us_def_e"]["code"].get<std::string>(), std::string("tampered"),
+          "Inherited requireSignature reported tampered");
+  CheckEq(lua["us_ovr_d"]["hp"].get<int>(), 1, "Explicit Lua require_signature=false overrode C++ default");
+  CheckEq(lua["lua_read_d"]["hp"].get<int>(), 30, "Lua read_save decoded with inherited C++ default key");
+
+  // 2. Pure C++ reads Lua-written save via LuaTableSaveCodec, then C++ writes a Lua-table save read back by Lua
+  const octarine::LuaTableSaveCodec luaCodec(lua);
+  const auto cppRead = store.ReadSaveWithCodec<sol::table, sol::table>("interop/slot.sav", luaCodec, luaCodec);
+  Check(cppRead.ok && cppRead.meta.has_value(), "C++ ReadSaveWithCodec reads Lua-written save and meta");
+  CheckEq(cppRead.payload["hp"].get<int>(), 30, "C++ decoded Lua payload hp == 30");
+  CheckEq((*cppRead.meta)["tag"].get<std::string>(), std::string("g3"), "C++ decoded Lua meta tag == g3");
+
+  sol::table cppTbl = lua.create_table();
+  cppTbl["hp"] = 999;
+  cppTbl["from_cpp"] = true;
+  sol::table cppMeta = lua.create_table();
+  cppMeta["tag"] = "cpp_written";
+  const auto cppWrite =
+      store.WriteSaveWithCodec("interop/from_cpp.sav", cppTbl, luaCodec, cppMeta, luaCodec, {.schemaVersion = 5});
+  Check(cppWrite.ok, "C++ WriteSaveWithCodec writes Lua-compatible OCSV save");
+
+  Check(RunLua(lua, R"LUA(
+    fc_d, fc_i = storage.read_save("interop/from_cpp.sav")
+  )LUA"),
+        "Lua reads C++-written Lua-table save");
+  CheckEq(lua["fc_d"]["hp"].get<int>(), 999, "Lua read hp written by C++ LuaTableSaveCodec");
+  CheckEq(lua["fc_d"]["from_cpp"].get<bool>(), true, "Lua read from_cpp flag");
+  CheckEq(lua["fc_i"]["schema_version"].get<int>(), 5, "Lua observed C++ schema_version=5");
+  CheckEq(lua["fc_i"]["meta"]["tag"].get<std::string>(), std::string("cpp_written"), "Lua observed C++ metadata");
+
+  // schema_version above UINT32_MAX clamps to UINT32_MAX instead of wrapping modulo 2^32
+  Check(RunLua(lua, R"LUA(
+    assert(storage.write_save("interop/max_ver.sav", { hp = 1 }, { schema_version = 4294967297, backup = false }))
+    max_d, max_i = storage.read_save("interop/max_ver.sav")
+  )LUA"),
+        "Lua schema_version upper-bound clamp executes");
+  CheckEq(lua["max_i"]["schema_version"].get<std::uint32_t>(), std::numeric_limits<std::uint32_t>::max(),
+          "schema_version above UINT32_MAX clamps to UINT32_MAX");
+
+  // Reset defaults to standard neutral values so nothing leaks to subsequent tests
+  store.Defaults() = octarine::SaveStoreDefaults{};
 }
 
 void TestGameModule(sol::state& lua, Game& game) {
@@ -851,6 +927,7 @@ int main() {
 
   // Set isolated temporary save directory for tests
   const std::string testSaveDir = (std::filesystem::temp_directory_path() / "octarine_test_save").string();
+  std::filesystem::remove_all(testSaveDir);
   std::filesystem::create_directories(testSaveDir);
 #if defined(_WIN32)
   _putenv_s("OCTARINE_SAVE_PATH", testSaveDir.c_str());
@@ -872,6 +949,7 @@ int main() {
   TestStorageModule(lua);
   TestStorageSandboxing(lua);
   TestStorageEnvelopeAndHardening(lua, std::filesystem::path(testSaveDir));
+  TestCppLuaSaveInteropAndDefaults(lua, game, std::filesystem::path(testSaveDir));
   TestGameModule(lua, game);
   TestIoModule(lua);
   TestEntityAndUiHelpers(lua, game);

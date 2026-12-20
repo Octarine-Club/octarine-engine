@@ -239,6 +239,7 @@ octarine_add_test(OctarineProjectIniTest ProjectIniTest
 
 octarine_add_core_test(OctarineSaveEnvelopeTest SaveEnvelopeTest SaveEnvelopeTest.cpp)
 target_link_libraries(OctarineSaveEnvelopeTest PRIVATE ZLIB::ZLIB)
+octarine_add_core_test(OctarineSaveStoreTest SaveStoreTest SaveStoreTest.cpp)
 
 octarine_add_engine_test(OctarineUserSettingsTest UserSettingsTest UserSettingsTest.cpp)
 

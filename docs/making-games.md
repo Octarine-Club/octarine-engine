@@ -292,7 +292,7 @@ Attach `camera_follow = {}` to the target entity, query or update zoom via `get_
 - **Declarative & Procedural UI (`ui.*`):** Author XML-like `.oxml` templates and CSS-like `.oss` stylesheets with reactive `ui.observable()` bindings and `ui.register_widget()`, or compose layouts in Lua with `ui.anchor`, `ui.flex`, `ui.scroll`, and `ui.focus`. See [`docs/ui-framework.md`](ui-framework.md) and [`docs/ui-layout.md`](ui-layout.md).
 - **Infinite Chunked Tilemaps (`tilemap.*`):** Stream `.ldtk` chunks or Lua-generated chunks around the camera, query IntGrid masks, cast 2D DDA rays, resolve circle/AABB collisions, and spawn persistent props. See [`docs/tilemaps.md`](tilemaps.md).
 - **Shaders & Materials (`materials.*`):** Author Slang, GLSL, or HLSL fragment shaders with `octarine-shaderc`, bind reflected parameters and extra textures by name, set per-layer or fullscreen post-process materials, and hot-reload shaders live in dev builds. See [`docs/shaders-and-materials.md`](shaders-and-materials.md).
-- **Saves & User Preferences (`storage.*`, `settings.*`):** Store crash-safe, compressed, signed save files under the OS save directory with `storage.write_save` / `read_save` / `peek_save_meta` / `list_saves` (or raw helpers `write_table` / `read_table`), and manage persistent user preferences in `user_settings.ini` with `settings.define` / `get` / `set` / `save`. See [`docs/save-system.md`](save-system.md) and [`docs/lua-scripting.md`](lua-scripting.md#5-sandboxed-save-storage-storage-and-user-settings-settings).
+- **Saves & User Preferences (`SaveStore`, `storage.*`, `settings.*`):** Store crash-safe, compressed, signed save files under the OS save directory in C++ via `registry.Get<octarine::SaveStore>()` / `EngineContext::saveStore` (with custom `SaveSerializer<T>` / `BinaryArchive` formats) or in Lua via `storage.write_save` / `read_save` / `peek_save_meta` / `list_saves`, and manage persistent user preferences in `user_settings.ini` with `UserSettings` / `settings.*`. See [`docs/save-system.md`](save-system.md) and [`docs/lua-scripting.md`](lua-scripting.md#5-sandboxed-save-storage-storage-and-user-settings-settings).
 - **Developer Tools & LuaLS Stubs (`--dev`, `dev.*`):** Launch with `--dev` to enable Dear ImGui overlays, `dev.*` custom debug panels, live hot reload, and automatic IDE autocomplete generation at `<assets>/types/octarine_api.lua`. See [`docs/dev-tools.md`](dev-tools.md).
 
 ---
@@ -482,7 +482,7 @@ OCTARINE_GAME_MODULE_DIR=/path/to/MyGame/native ./scripts/octarine-verify.sh --f
 | [`docs/systems.md`](systems.md) | Built-in systems and execution order |
 | [`docs/events.md`](events.md) | `EventBus` and built-in engine events |
 | [`docs/lua-scripting.md`](lua-scripting.md) | Full Lua 5.5 scripting guide, migration notes, `storage.*`, and `settings.*` |
-| [`docs/save-system.md`](save-system.md) | `OCSV v1` binary saves, atomic backups, quarantine, zero-VM deserializer, and `scripts/save_tool.py` |
+| [`docs/save-system.md`](save-system.md) | Pure-C++ `SaveStore` + `SaveSerializer<T>`, Lua `storage.*_save`, `OCSV v1`, and `scripts/save_tool.py` |
 | [`docs/input-and-controllers.md`](input-and-controllers.md) | Action binding, canonical gamepad buttons, analog sticks, and UI focus |
 | [`docs/scenes.md`](scenes.md) | Scene file schema and lifecycle |
 | [`docs/ui-framework.md`](ui-framework.md) | Declarative `.oxml`/`.oss`, observables, and custom widgets |

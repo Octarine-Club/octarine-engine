@@ -85,6 +85,10 @@ class SaveEnvelope {
   [[nodiscard]] static SaveEnvelopeError Unpack(std::string_view fileBytes, const SaveEnvelopeUnpackOptions& opts,
                                                 SaveEnvelopeResult& outResult, std::string* outError = nullptr);
 
+  [[nodiscard]] static SaveEnvelopeError ParseHeader(std::string_view headerBytes, SaveEnvelopeHeader& outHeader,
+                                                     std::size_t maxMetaBytes = kSaveEnvelopeDefaultMaxMetaBytes,
+                                                     std::string* outError = nullptr);
+
   [[nodiscard]] static SaveEnvelopeError PeekMeta(std::string_view prefixBytes, SaveEnvelopeHeader& outHeader,
                                                   std::string& outMetaBytes,
                                                   std::size_t maxMetaBytes = kSaveEnvelopeDefaultMaxMetaBytes,

@@ -762,8 +762,10 @@ def cmd_inspect(args: argparse.Namespace) -> int:
             meta_tbl = parse_lua_table(info["meta_bytes"].decode("utf-8", errors="surrogateescape"))
             print("Meta:")
             print(json.dumps(lua_to_json_obj(meta_tbl), indent=2, ensure_ascii=False))
-        except Exception as exc:
-            print(f"Meta:              (unparseable Lua table: {exc})")
+        except Exception:
+            raw_meta = info["meta_bytes"]
+            preview = raw_meta[:32].hex() + ("..." if len(raw_meta) > 32 else "")
+            print(f"Meta:              (raw binary, {len(raw_meta)} bytes, head={preview})")
     else:
         print("Meta:              (none)")
     return 0
@@ -775,9 +777,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
     info = unpack_envelope(raw, key, verify_mac=True)
     if args.require_signed and not info["signed"]:
         raise ValueError("File is unsigned (--require-signed set)")
-    parse_lua_table(info["payload_bytes"].decode("utf-8", errors="surrogateescape"))
-    if info["meta_bytes"]:
-        parse_lua_table(info["meta_bytes"].decode("utf-8", errors="surrogateescape"))
+    if not args.raw:
+        parse_lua_table(info["payload_bytes"].decode("utf-8", errors="surrogateescape"))
+        if info["meta_bytes"]:
+            parse_lua_table(info["meta_bytes"].decode("utf-8", errors="surrogateescape"))
     print(f"OK: {args.file} (schema v{info['schema_version']}, {info['compressed_size']} -> {info['uncompressed_size']} bytes, signed={info['signed']})")
     return 0
 
@@ -804,25 +807,32 @@ def cmd_to_json(args: argparse.Namespace) -> int:
 
 def cmd_pack(args: argparse.Namespace) -> int:
     in_path = Path(args.input)
-    raw_text = in_path.read_text(encoding="utf-8", errors="surrogateescape")
     fmt = args.format
     if fmt is None:
         fmt = "json" if in_path.suffix.lower() == ".json" else "lua"
-    if fmt == "json":
+    if fmt == "raw":
+        payload_bytes = in_path.read_bytes()
+    elif fmt == "json":
+        raw_text = in_path.read_text(encoding="utf-8", errors="surrogateescape")
         obj = json.loads(raw_text)
         if not isinstance(obj, dict):
             raise ValueError("Top-level JSON value must be an object")
         payload_bytes = serialize_lua_document(obj)
     else:
+        raw_text = in_path.read_text(encoding="utf-8", errors="surrogateescape")
         tbl = parse_lua_table(raw_text)
         payload_bytes = serialize_lua_document(tbl)
 
     meta_bytes = b""
+    if args.meta_json and args.meta_file:
+        raise ValueError("--meta-json and --meta-file are mutually exclusive")
     if args.meta_json:
         meta_obj = json.loads(args.meta_json)
         if not isinstance(meta_obj, dict):
             raise ValueError("--meta-json must be a JSON object")
         meta_bytes = serialize_lua_document(meta_obj)
+    elif args.meta_file:
+        meta_bytes = Path(args.meta_file).read_bytes()
 
     key = resolve_key_bytes(args.key)
     packed = pack_envelope(
@@ -916,10 +926,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_inspect.add_argument("--key", default=None, help="Signing key seed (defaults to OCTARINE_PACKAGE_KEY or dev key)")
     p_inspect.set_defaults(func=cmd_inspect)
 
-    p_verify = sub.add_parser("verify", help="Strictly verify OCSV envelope, MAC, CRCs, zlib, and Lua syntax")
+    p_verify = sub.add_parser("verify", help="Strictly verify OCSV envelope, MAC, CRCs, zlib, and (unless --raw) Lua syntax")
     p_verify.add_argument("file", help="Path to .sav file")
     p_verify.add_argument("--key", default=None, help="Signing key seed")
     p_verify.add_argument("--require-signed", action="store_true", help="Fail if file is unsigned")
+    p_verify.add_argument("--raw", action="store_true", help="Skip Lua table syntax parsing (for custom C++/binary payloads)")
     p_verify.set_defaults(func=cmd_verify)
 
     p_unpack = sub.add_parser("unpack", help="Verify envelope and output lossless raw Lua table")
@@ -936,15 +947,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_json.add_argument("--strict", action="store_true", help="Fail if MAC verification fails")
     p_json.set_defaults(func=cmd_to_json)
 
-    p_pack = sub.add_parser("pack", help="Pack and sign a .lua or .json file into an OCSV .sav file")
-    p_pack.add_argument("input", help="Input .lua or .json path")
+    p_pack = sub.add_parser("pack", help="Pack and sign a .lua, .json, or raw binary file into an OCSV .sav file")
+    p_pack.add_argument("input", help="Input .lua, .json, or raw file path")
     p_pack.add_argument("-o", "--output", required=True, help="Output .sav path")
-    p_pack.add_argument("--format", choices=["lua", "json"], default=None, help="Override input format detection")
+    p_pack.add_argument("--format", choices=["lua", "json", "raw"], default=None, help="Override input format detection")
     p_pack.add_argument("--no-compress", action="store_true", help="Store payload uncompressed")
     p_pack.add_argument("--unsigned", action="store_true", help="Do not sign with keyed MAC128")
     p_pack.add_argument("--key", default=None, help="Signing key seed")
     p_pack.add_argument("--schema-version", type=int, default=0, help="Game schema version integer")
     p_pack.add_argument("--meta-json", default=None, help="Optional JSON object string for embedded metadata")
+    p_pack.add_argument("--meta-file", default=None, help="Optional raw file path for embedded metadata")
     p_pack.set_defaults(func=cmd_pack)
 
     p_get = sub.add_parser("get", help="Print a dotted key value (e.g. stats.runs_won) as JSON")
