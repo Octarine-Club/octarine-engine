@@ -77,7 +77,10 @@ struct octarine::SaveSerializer<PlayerSlotMeta> {
 
 template <>
 struct octarine::SaveSerializer<PlayerSaveData> {
-  // Auto-populates OCSV header schemaVersion when SaveWriteOptions::schemaVersion is omitted
+  // Optional min bound (rejects obsolete saves as UnsupportedVersion) & current version
+  // (auto-fills WriteSaveTyped schemaVersion and ReadSaveTyped maxSchemaVersion).
+  // Read bound precedence: SaveReadOptions > Codec bounds > SaveStoreDefaults.
+  static constexpr std::uint32_t kMinSchemaVersion = 1;
   static constexpr std::uint32_t kSchemaVersion = 2;
 
   static bool Encode(const PlayerSaveData& v, std::string& outBytes, std::string* /*err*/) {
@@ -251,6 +254,9 @@ Omitted fields inherit `registry.Get<octarine::SaveStore>().Defaults()`.
 | `require_signature` | `boolean` | `false` | Reject unsigned envelopes (`tampered`). Inherits `SaveStoreDefaults::requireSignature` when omitted. |
 | `key` | `string` | store/package key | Custom verification key seed matching `write_save`. |
 | `max_bytes` | `integer` | `33554432` (32 MiB) | Maximum uncompressed payload bytes allowed (clamped to `1..256 MiB`); propagated to both `SaveEnvelope::Unpack` and `Deserialize`. |
+| `min_schema_version` | `integer` | `nil` | Minimum `schema_version` accepted (`UnsupportedVersion` if lower; inherits `SaveStoreDefaults::minSchemaVersion` when omitted). |
+| `max_schema_version` | `integer` | `nil` | Maximum `schema_version` accepted (`UnsupportedVersion` if higher; inherits `SaveStoreDefaults::maxSchemaVersion` when omitted). |
+| `allow_backup_on_unsupported_version` | `boolean` | `false` | Allow falling back to `.bak`/`.bak1..N` if the primary save fails with `unsupported_version` (default `false` prevents silently rolling back newer saves). |
 | `quarantine_on_corrupt` | `boolean` | `false` | When all candidates fail, move candidates that failed with corruption/format errors (or `tampered` when no custom `key` override was supplied) to `<path>.corrupt.<timestamp>`. |
 | `quiet` | `boolean` | `false` | Log failures at `Warn` level instead of `Error` (useful for expected-failure probes or tests). |
 
@@ -262,7 +268,7 @@ Omitted fields inherit `registry.Get<octarine::SaveStore>().Defaults()`.
 - `not_found`: neither primary nor any backup exists.
 - `invalid_path`: path failed sandbox validation.
 - `invalid_format`: missing/invalid `OCSV` magic or file shorter than 72 bytes.
-- `unsupported_version`: unknown envelope version or unsupported flags (including reserved encrypted flag).
+- `unsupported_version`: unknown envelope version, unsupported flags (including reserved encrypted flag), or `schema_version` outside `[min_schema_version, max_schema_version]`. Primary `unsupported_version` stops backup fallback unless `allow_backup_on_unsupported_version` is enabled, and never quarantines.
 - `tampered`: keyed MAC128 verification failed (wrong key or modified bytes) or unsigned file rejected under `require_signature = true`.
 - `corrupt`: file size mismatch, CRC32 mismatch, or malformed serialized payload.
 - `decompression_failed`: corrupt zlib stream, trailing bytes after zlib stream, or decompressed size mismatch (zip-bomb guard).

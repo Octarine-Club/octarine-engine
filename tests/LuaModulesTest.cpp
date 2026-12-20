@@ -467,6 +467,41 @@ void TestCppLuaSaveInteropAndDefaults(sol::state& lua, Game& game, const std::fi
   CheckEq(lua["max_i"]["schema_version"].get<std::uint32_t>(), std::numeric_limits<std::uint32_t>::max(),
           "schema_version above UINT32_MAX clamps to UINT32_MAX");
 
+  // 3. Schema version bounds guard in Lua storage.read_save
+  Check(RunLua(lua, R"LUA(
+    assert(storage.write_save("interop/ver_slot.sav", { hp = 200 }, { schema_version = 2, backup = true }))
+    assert(storage.write_save("interop/ver_slot.sav", { hp = 500 }, { schema_version = 5, backup = true }))
+
+    -- max_schema_version=2 rejects v5 without quarantining and without silently rolling back to .bak v2
+    fut_d, fut_e = storage.read_save("interop/ver_slot.sav", {
+      max_schema_version = 2,
+      quarantine_on_corrupt = true,
+      quiet = true,
+    })
+
+    -- Opting into backup fallback recovers the v2 .bak
+    fut_bak_d, fut_bak_i = storage.read_save("interop/ver_slot.sav", {
+      max_schema_version = 2,
+      allow_backup_on_unsupported_version = true,
+      quiet = true,
+    })
+
+    -- min_schema_version=6 also rejects v5
+    old_d, old_e = storage.read_save("interop/ver_slot.sav", { min_schema_version = 6, quiet = true })
+  )LUA"),
+        "Lua schema_version guard checks execute");
+  Check(lua["fut_d"] == sol::lua_nil, "Lua rejects future schema_version > max_schema_version");
+  CheckEq(lua["fut_e"]["code"].get<std::string>(), std::string("unsupported_version"),
+          "Lua reports unsupported_version");
+  CheckEq(lua["fut_e"]["attempted"].get<sol::table>().size(), std::size_t{1},
+          "Lua stops before .bak fallback on primary unsupported_version");
+  Check(std::filesystem::exists(saveRoot / "interop/ver_slot.sav"), "quarantine_on_corrupt spares future-version save");
+  CheckEq(lua["fut_bak_d"]["hp"].get<int>(), 200, "allow_backup_on_unsupported_version recovers v2 backup");
+  CheckEq(lua["fut_bak_i"]["recovered_from_backup"].get<bool>(), true, "recovered_from_backup == true");
+  Check(lua["old_d"] == sol::lua_nil, "Lua rejects save below min_schema_version");
+  CheckEq(lua["old_e"]["code"].get<std::string>(), std::string("unsupported_version"),
+          "min_schema_version failure reports unsupported_version");
+
   // Reset defaults to standard neutral values so nothing leaks to subsequent tests
   store.Defaults() = octarine::SaveStoreDefaults{};
 }

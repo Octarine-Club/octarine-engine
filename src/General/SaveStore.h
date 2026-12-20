@@ -45,8 +45,9 @@ enum class SaveErrorCode : std::uint8_t {
 //   static bool Encode(const T& value, std::string& outBytes, std::string* outError);
 //   static bool Decode(std::string_view bytes, std::uint32_t schemaVersion, T& outValue, std::string* outError);
 //
-// Optional static member:
-//   static constexpr std::uint32_t kSchemaVersion = ...;
+// Optional static members:
+//   static constexpr std::uint32_t kSchemaVersion = ...;      (auto-fills write schema & max read bound)
+//   static constexpr std::uint32_t kMinSchemaVersion = ...;   (auto-fills min read bound)
 template <typename T>
 struct SaveSerializer;
 
@@ -62,20 +63,36 @@ concept HasCodecSchemaVersion = requires {
   { Codec::kSchemaVersion } -> std::convertible_to<std::uint32_t>;
 };
 
+template <typename Codec>
+concept HasCodecMinSchemaVersion = requires {
+  { Codec::kMinSchemaVersion } -> std::convertible_to<std::uint32_t>;
+};
+
 template <typename T>
-struct DefaultSaveCodecBase {};
+struct DefaultSaveCodecVersionBase {};
 
 template <typename T>
   requires requires {
     { SaveSerializer<T>::kSchemaVersion } -> std::convertible_to<std::uint32_t>;
   }
-struct DefaultSaveCodecBase<T> {
+struct DefaultSaveCodecVersionBase<T> {
   static constexpr std::uint32_t kSchemaVersion = static_cast<std::uint32_t>(SaveSerializer<T>::kSchemaVersion);
+};
+
+template <typename T>
+struct DefaultSaveCodecMinVersionBase {};
+
+template <typename T>
+  requires requires {
+    { SaveSerializer<T>::kMinSchemaVersion } -> std::convertible_to<std::uint32_t>;
+  }
+struct DefaultSaveCodecMinVersionBase<T> {
+  static constexpr std::uint32_t kMinSchemaVersion = static_cast<std::uint32_t>(SaveSerializer<T>::kMinSchemaVersion);
 };
 
 // Bridges static SaveSerializer<T> specializations to the SaveCodec concept.
 template <typename T>
-struct DefaultSaveCodec : DefaultSaveCodecBase<T> {
+struct DefaultSaveCodec : DefaultSaveCodecVersionBase<T>, DefaultSaveCodecMinVersionBase<T> {
   bool Encode(const T& value, std::string& outBytes, std::string* outError) const {
     return SaveSerializer<T>::Encode(value, outBytes, outError);
   }
@@ -108,6 +125,8 @@ struct SaveStoreDefaults {
   std::size_t maxMetaBytes{kSaveEnvelopeDefaultMaxMetaBytes};
   int compressionLevel{6};
   std::optional<std::array<std::uint8_t, 32>> key{};
+  std::optional<std::uint32_t> minSchemaVersion{};
+  std::optional<std::uint32_t> maxSchemaVersion{};
 };
 
 struct SaveWriteOptions {
@@ -127,6 +146,9 @@ struct SaveReadOptions {
   std::optional<std::array<std::uint8_t, 32>> key{};
   std::optional<std::size_t> maxUncompressedBytes{};
   std::optional<std::size_t> maxMetaBytes{};
+  std::optional<std::uint32_t> minSchemaVersion{};
+  std::optional<std::uint32_t> maxSchemaVersion{};
+  bool allowBackupOnUnsupportedVersion{false};
   bool allowRawFallback{false};
   bool quarantineOnCorrupt{false};
   bool quiet{false};
@@ -339,7 +361,7 @@ class SaveStore {
                                                                 const SaveReadOptions& opts = {}) const {
     SaveTypedReadResult<TPayload> typed;
     const SaveReadResult raw = ReadSaveWithDecoder(
-        relativePath, opts,
+        relativePath, ApplyCodecReadSchemaBounds(codec, opts),
         [&](std::string_view payloadBytes, std::string_view /*metaBytes*/, const SaveEnvelopeHeader& hdr,
             bool /*isRawFallback*/, SaveErrorCode& outCode, std::string& outMsg) {
           TPayload decoded{};
@@ -366,7 +388,7 @@ class SaveStore {
                                                                        const SaveReadOptions& opts = {}) const {
     SaveTypedReadResult<TPayload, TMeta> typed;
     const SaveReadResult raw = ReadSaveWithDecoder(
-        relativePath, opts,
+        relativePath, ApplyCodecReadSchemaBounds(payloadCodec, opts),
         [&](std::string_view payloadBytes, std::string_view metaBytes, const SaveEnvelopeHeader& hdr,
             bool /*isRawFallback*/, SaveErrorCode& outCode, std::string& outMsg) {
           TPayload decodedPayload{};
@@ -468,6 +490,22 @@ class SaveStore {
     if constexpr (HasCodecSchemaVersion<Codec>) {
       if (!opts.schemaVersion.has_value()) {
         opts.schemaVersion = static_cast<std::uint32_t>(Codec::kSchemaVersion);
+      }
+    }
+    return opts;
+  }
+
+  template <typename Codec>
+  [[nodiscard]] static SaveReadOptions ApplyCodecReadSchemaBounds(const Codec& /*codec*/,
+                                                                  SaveReadOptions opts) noexcept {
+    if constexpr (HasCodecSchemaVersion<Codec>) {
+      if (!opts.maxSchemaVersion.has_value()) {
+        opts.maxSchemaVersion = static_cast<std::uint32_t>(Codec::kSchemaVersion);
+      }
+    }
+    if constexpr (HasCodecMinSchemaVersion<Codec>) {
+      if (!opts.minSchemaVersion.has_value()) {
+        opts.minSchemaVersion = static_cast<std::uint32_t>(Codec::kMinSchemaVersion);
       }
     }
     return opts;

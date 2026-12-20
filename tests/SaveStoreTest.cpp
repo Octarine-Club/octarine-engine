@@ -68,6 +68,10 @@ struct TaggedTextCodec {
   }
 };
 
+struct BoundedSave {
+  std::uint32_t value{0};
+};
+
 }  // namespace
 
 namespace octarine {
@@ -143,6 +147,25 @@ struct SaveSerializer<PlayerSaveData> {
       return false;
     }
     return true;
+  }
+};
+
+template <>
+struct SaveSerializer<BoundedSave> {
+  static constexpr std::uint32_t kMinSchemaVersion = 2;
+  static constexpr std::uint32_t kSchemaVersion = 4;
+
+  static bool Encode(const BoundedSave& v, std::string& outBytes, std::string* /*outError*/) {
+    outBytes.clear();
+    BinaryWriter w(outBytes);
+    w.WriteU32(v.value);
+    return true;
+  }
+
+  static bool Decode(std::string_view bytes, std::uint32_t /*schemaVersion*/, BoundedSave& outValue,
+                     std::string* /*outError*/) {
+    BinaryReader r(bytes);
+    return r.ReadU32(outValue.value) && r.AtEnd();
   }
 };
 
@@ -501,6 +524,101 @@ void TestErrorMappingPeekAndListEdgeCases(const std::filesystem::path& root) {
         "ReadRaw with SIZE_MAX succeeds without overflow");
 }
 
+void TestSchemaVersionGuard(const std::filesystem::path& root) {
+  std::cout << "[SaveStore: schema version guard & downgrade protection]\n";
+  SaveStore store(root.string());
+
+  const PlayerSaveData v2Data{
+      .heroName = "V2Hero",
+      .level = 9,
+      .gold = 100,
+      .hp = 80.0F,
+      .position = {1.0F, 2.0F},
+      .inventory = {"map"},
+      .stamina = 77,
+  };
+  const PlayerSlotMeta v2Meta{.zoneName = "Harbor", .level = 9, .gold = 100};
+  const PlayerSlotMeta v3Meta{.zoneName = "Citadel", .level = 15, .gold = 999};
+
+  // Write v2 first (will rotate to .bak), then overwrite with a v3 save from a newer game build.
+  Check(store.WriteSaveTyped("slots/future.csav", v2Data, v2Meta, {.timestampUtc = 100}).ok, "Write v2 save");
+  Check(store
+            .WriteSaveTyped("slots/future.csav", std::string("v3-binary-body"), v3Meta,
+                            {.schemaVersion = 3U, .timestampUtc = 200})
+            .ok,
+        "Overwrite with v3 save");
+
+  // Auto-enforces maxSchemaVersion = PlayerSaveData::kSchemaVersion (2), spares primary from
+  // quarantine, and stops before rolling back to the older v2 .bak!
+  const auto blocked = store.ReadSaveTyped<PlayerSaveData, PlayerSlotMeta>(
+      "slots/future.csav", {.quarantineOnCorrupt = true, .quiet = true});
+  Check(!blocked.ok && blocked.error == SaveErrorCode::UnsupportedVersion,
+        "Future schema v3 rejected with UnsupportedVersion");
+  Check(blocked.quarantined.empty() && store.Exists("slots/future.csav"),
+        "UnsupportedVersion save spared from quarantine");
+  Check(!blocked.recoveredFromBackup && blocked.attempted.size() == std::size_t{1},
+        "UnsupportedVersion stops candidate loop instead of rolling back to .bak");
+
+  // Explicit opt-in allows backup fallback
+  const auto fallbackAllowed = store.ReadSaveTyped<PlayerSaveData, PlayerSlotMeta>(
+      "slots/future.csav", {.allowBackupOnUnsupportedVersion = true, .quiet = true});
+  Check(fallbackAllowed.ok && fallbackAllowed.recoveredFromBackup && fallbackAllowed.payload.heroName == "V2Hero",
+        "allowBackupOnUnsupportedVersion=true opts into .bak recovery");
+
+  // PeekSaveMeta and ListSaves remain version-agnostic so UI can display 'Newer version (v3)'
+  const auto peekFuture = store.PeekSaveMetaTyped<PlayerSlotMeta>("slots/future.csav");
+  Check(peekFuture.ok && peekFuture.header.schemaVersion == 3U && peekFuture.meta->zoneName == "Citadel",
+        "PeekSaveMetaTyped remains version-agnostic for future v3 saves");
+  const auto listedFuture = store.ListSaves("slots", {.peekMeta = true, .extensions = {".csav"}});
+  Check(listedFuture.size() == std::size_t{1} && listedFuture[0].valid && listedFuture[0].schemaVersion == 3U,
+        "ListSaves remains valid=true with schemaVersion=3");
+
+  // Untyped ReadSave has no codec bound and reads v3 payload
+  const auto rawV3 = store.ReadSave("slots/future.csav");
+  Check(rawV3.ok && rawV3.payloadBytes == "v3-binary-body", "Unbounded ReadSave reads v3 payload");
+
+  // kMinSchemaVersion (2) & kSchemaVersion (4) range on BoundedSave
+  Check(store.WriteSaveTyped("slots/bounded.csav", BoundedSave{11}, {.backup = false, .schemaVersion = 1U}).ok,
+        "Write v1 bounded save");
+  const auto tooOld = store.ReadSaveTyped<BoundedSave>("slots/bounded.csav", {.quiet = true});
+  Check(!tooOld.ok && tooOld.error == SaveErrorCode::UnsupportedVersion,
+        "Save below kMinSchemaVersion=2 rejected as UnsupportedVersion");
+
+  // Explicit opts.minSchemaVersion overrides codec kMinSchemaVersion
+  const auto overrideMin = store.ReadSaveTyped<BoundedSave>("slots/bounded.csav", {.minSchemaVersion = 1U});
+  Check(overrideMin.ok && overrideMin.header.schemaVersion == 1U && overrideMin.payload.value == 11U,
+        "Explicit opts.minSchemaVersion overrides codec kMinSchemaVersion");
+
+  Check(store.WriteSaveTyped("slots/bounded.csav", BoundedSave{42}, {.backup = false}).ok,
+        "Write bounded save with auto schemaVersion=4");
+  const auto inRange = store.ReadSaveTyped<BoundedSave>("slots/bounded.csav");
+  Check(inRange.ok && inRange.header.schemaVersion == 4U && inRange.payload.value == 42U,
+        "Save within [kMinSchemaVersion, kSchemaVersion] succeeds");
+
+  // Explicit opts.maxSchemaVersion overrides codec kSchemaVersion
+  Check(store.WriteSaveTyped("slots/bounded_v5.csav", BoundedSave{99}, {.backup = false, .schemaVersion = 5U}).ok,
+        "Write v5 bounded save");
+  const auto overrideMax = store.ReadSaveTyped<BoundedSave>("slots/bounded_v5.csav", {.maxSchemaVersion = UINT32_MAX});
+  Check(overrideMax.ok && overrideMax.header.schemaVersion == 5U && overrideMax.payload.value == 99U,
+        "Explicit opts.maxSchemaVersion overrides codec kSchemaVersion");
+
+  // SaveStoreDefaults bounds apply to untyped ReadSave, but do not relax stricter codec bounds
+  store.Defaults().minSchemaVersion = 2U;
+  store.Defaults().maxSchemaVersion = 10U;
+  const auto defaultRejectedRaw = store.ReadSave("slots/bounded.csav", {.quiet = true});
+  Check(defaultRejectedRaw.ok && defaultRejectedRaw.header.schemaVersion == 4U,
+        "Untyped ReadSave succeeds within SaveStoreDefaults [2, 10]");
+  Check(store.WriteSave("slots/raw_v1.csav", "raw-v1", "", {.backup = false, .schemaVersion = 1U}).ok,
+        "Write raw v1 save");
+  const auto defaultTooOld = store.ReadSave("slots/raw_v1.csav", {.quiet = true});
+  Check(!defaultTooOld.ok && defaultTooOld.error == SaveErrorCode::UnsupportedVersion,
+        "Untyped ReadSave enforces SaveStoreDefaults::minSchemaVersion");
+  const auto codecStillStrict = store.ReadSaveTyped<BoundedSave>("slots/bounded_v5.csav", {.quiet = true});
+  Check(!codecStillStrict.ok && codecStillStrict.error == SaveErrorCode::UnsupportedVersion,
+        "Codec kSchemaVersion=4 is not relaxed by looser SaveStoreDefaults::maxSchemaVersion=10");
+  store.Defaults() = SaveStoreDefaults{};
+}
+
 }  // namespace
 
 int main() {
@@ -513,6 +631,7 @@ int main() {
   TestSaveStoreTypedAndMigrations(testRoot / "typed");
   TestBackupRecoveryQuarantineListingAndDefaults(testRoot / "recovery");
   TestErrorMappingPeekAndListEdgeCases(testRoot / "edge_cases");
+  TestSchemaVersionGuard(testRoot / "version_guard");
 
   std::filesystem::remove_all(testRoot);
   return octarine::test::ReportSummary("OctarineSaveStoreTest");

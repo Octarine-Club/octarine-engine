@@ -7,6 +7,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -271,9 +272,17 @@ std::tuple<bool, sol::optional<std::string>> WriteSave(LuaBindingContext& ctx, c
   }
 }
 
+std::optional<std::uint32_t> TryGetUint32Opt(const sol::optional<sol::table>& opts, const char* key) {
+  if (!opts.has_value()) return std::nullopt;
+  std::int64_t val = 0;
+  if (!TryLuaNumberToInt64(opts->get<sol::object>(key), val) || val < 0) return std::nullopt;
+  return static_cast<std::uint32_t>(std::min<std::int64_t>(val, std::numeric_limits<std::uint32_t>::max()));
+}
+
 octarine::SaveReadOptions ParseReadSaveOptions(const sol::optional<sol::table>& opts) {
   octarine::SaveReadOptions readOpts;
   readOpts.useBackup = GetBoolOpt(opts, "use_backup", true);
+  readOpts.allowBackupOnUnsupportedVersion = GetBoolOpt(opts, "allow_backup_on_unsupported_version", false);
   readOpts.quarantineOnCorrupt = GetBoolOpt(opts, "quarantine_on_corrupt", false);
   readOpts.quiet = GetBoolOpt(opts, "quiet", false);
   if (!opts.has_value()) return readOpts;
@@ -289,6 +298,8 @@ octarine::SaveReadOptions ParseReadSaveOptions(const sol::optional<sol::table>& 
     readOpts.maxUncompressedBytes = static_cast<std::size_t>(
         std::clamp<std::int64_t>(maxBytes, 1, static_cast<std::int64_t>(octarine::kMaxConfigurableSaveBytes)));
   }
+  readOpts.minSchemaVersion = TryGetUint32Opt(opts, "min_schema_version");
+  readOpts.maxSchemaVersion = TryGetUint32Opt(opts, "max_schema_version");
   return readOpts;
 }
 

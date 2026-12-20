@@ -209,6 +209,9 @@ std::size_t ClampMaxMeta(std::size_t requested) noexcept {
 struct ResolvedReadConfig {
   SaveEnvelopeUnpackOptions unpack{};
   bool useBackup{true};
+  std::optional<std::uint32_t> minSchemaVersion{};
+  std::optional<std::uint32_t> maxSchemaVersion{};
+  bool allowBackupOnUnsupportedVersion{false};
   bool allowRawFallback{false};
   bool quarantineOnCorrupt{false};
   bool quiet{false};
@@ -224,10 +227,30 @@ ResolvedReadConfig BuildResolvedReadConfig(const SaveStoreDefaults& defaults, co
       ClampMaxUncompressed(opts.maxUncompressedBytes.value_or(defaults.maxUncompressedBytes));
   cfg.unpack.maxMetaBytes = ClampMaxMeta(opts.maxMetaBytes.value_or(defaults.maxMetaBytes));
   cfg.useBackup = opts.useBackup;
+  cfg.minSchemaVersion = opts.minSchemaVersion.has_value() ? opts.minSchemaVersion : defaults.minSchemaVersion;
+  cfg.maxSchemaVersion = opts.maxSchemaVersion.has_value() ? opts.maxSchemaVersion : defaults.maxSchemaVersion;
+  cfg.allowBackupOnUnsupportedVersion = opts.allowBackupOnUnsupportedVersion;
   cfg.allowRawFallback = opts.allowRawFallback;
   cfg.quarantineOnCorrupt = opts.quarantineOnCorrupt;
   cfg.quiet = opts.quiet;
   return cfg;
+}
+
+bool ValidateSchemaVersionBounds(std::uint32_t schemaVersion, const ResolvedReadConfig& cfg, SaveErrorCode& outCode,
+                                 std::string& outMsg) {
+  if (cfg.maxSchemaVersion.has_value() && schemaVersion > *cfg.maxSchemaVersion) {
+    outCode = SaveErrorCode::UnsupportedVersion;
+    outMsg = "save schema version " + std::to_string(schemaVersion) + " exceeds max supported version " +
+             std::to_string(*cfg.maxSchemaVersion);
+    return false;
+  }
+  if (cfg.minSchemaVersion.has_value() && schemaVersion < *cfg.minSchemaVersion) {
+    outCode = SaveErrorCode::UnsupportedVersion;
+    outMsg = "save schema version " + std::to_string(schemaVersion) + " is below min supported version " +
+             std::to_string(*cfg.minSchemaVersion);
+    return false;
+  }
+  return true;
 }
 
 bool TryDecodeCandidateBytes(const std::filesystem::path& fullPath, const ResolvedReadConfig& cfg,
@@ -246,6 +269,9 @@ bool TryDecodeCandidateBytes(const std::filesystem::path& fullPath, const Resolv
     const SaveEnvelopeError envErr = SaveEnvelope::Unpack(fileBytes, cfg.unpack, outEnv, &outMsg);
     if (envErr != SaveEnvelopeError::Ok) {
       outCode = SaveErrorCodeFromEnvelope(envErr);
+      return false;
+    }
+    if (!ValidateSchemaVersionBounds(outEnv.header.schemaVersion, cfg, outCode, outMsg)) {
       return false;
     }
   } else {
@@ -573,6 +599,9 @@ SaveReadResult SaveStore::ReadSaveWithDecoder(const std::string& relativePath, c
     }
 
     RecordFailedCandidate(acc, i, candidateFullPaths[i], candRel, errCode, errMsg, existed, cfg.hasExplicitKeyOverride);
+    if (i == 0 && errCode == SaveErrorCode::UnsupportedVersion && !cfg.allowBackupOnUnsupportedVersion) {
+      break;
+    }
   }
 
   FinalizeReadFailure(rootPath_, relativePath, cfg, acc);
