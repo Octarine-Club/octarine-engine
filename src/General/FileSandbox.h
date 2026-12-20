@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,12 @@ bool WriteFileAtomic(const std::string& fullPath, const std::string& contents);
 //   maxBackups == 1: rotates previous file to <path>.bak
 //   maxBackups >  1: rotates previous files to <path>.bak1 .. <path>.bakN
 bool WriteFileAtomicWithBackup(const std::string& fullPath, const std::string& contents, int maxBackups = 1);
+
+// Copies `srcFullPath` to `dstFullPath` atomically using a fixed 64 KiB streaming buffer,
+// OS durability sync, optional rolling backups of `dstFullPath`, and best-effort parent-dir fsync.
+// Rejects directories, missing sources, and files larger than `maxBytes`.
+bool CopyFileAtomicWithBackup(const std::string& srcFullPath, const std::string& dstFullPath, int maxBackups = 1,
+                              std::size_t maxBytes = 64ULL * 1024ULL * 1024ULL);
 
 // Returns existing backup paths for `fullPath` in newest-first order (.bak, then .bak1..bakN).
 std::vector<std::string> GetBackupPaths(const std::string& fullPath);

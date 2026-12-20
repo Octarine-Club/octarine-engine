@@ -140,6 +140,51 @@ void TestBackupRotationQuarantineAndRemoval(const std::filesystem::path& root) {
   Check(!std::filesystem::exists(multi.string() + ".tmp"), ".tmp removed");
   Check(!file_sandbox::RemoveWithSidecars(multi.string()), "Second RemoveWithSidecars returns false");
   Check(!file_sandbox::WriteFileAtomicWithBackup("", "data", 1), "WriteFileAtomicWithBackup rejects empty path");
+
+  // Streamed CopyFileAtomicWithBackup (> 256 KiB multi-chunk copy, cap enforcement, backup rotation)
+  std::string bigPayload(300 * 1024, '\0');
+  for (std::size_t i = 0; i < bigPayload.size(); ++i) {
+    bigPayload[i] = static_cast<char>((i * 31U) & 0xFFU);
+  }
+  const auto streamSrc = root / "stream_src.sav";
+  const auto streamDst = root / "nested" / "stream_dst.sav";
+  Check(file_sandbox::WriteFileAtomicWithBackup(streamSrc.string(), bigPayload, 0), "Write 300 KiB stream source");
+  Check(file_sandbox::WriteFileAtomicWithBackup(streamDst.string(), "old-dst", 0), "Write initial stream dst");
+  Check(file_sandbox::CopyFileAtomicWithBackup(streamSrc.string(), streamDst.string(), 1),
+        "CopyFileAtomicWithBackup streams 300 KiB with backup");
+  Check(ReadAll(streamDst) == bigPayload, "Streamed destination matches 300 KiB source byte-for-byte");
+  Check(ReadAll(streamDst.string() + ".bak") == "old-dst", "CopyFileAtomicWithBackup rotated previous dst to .bak");
+  Check(!file_sandbox::CopyFileAtomicWithBackup(streamSrc.string(), (root / "too_big.sav").string(), 0, 1024),
+        "CopyFileAtomicWithBackup rejects source exceeding maxBytes");
+  Check(!file_sandbox::CopyFileAtomicWithBackup((root / "missing.sav").string(), streamDst.string(), 0),
+        "CopyFileAtomicWithBackup rejects missing source");
+  Check(!file_sandbox::CopyFileAtomicWithBackup((root / "nested").string(), streamDst.string(), 0),
+        "CopyFileAtomicWithBackup rejects directory source");
+  Check(!file_sandbox::CopyFileAtomicWithBackup("", streamDst.string(), 0),
+        "CopyFileAtomicWithBackup rejects empty src");
+  Check(file_sandbox::CopyFileAtomicWithBackup(streamSrc.string(), streamSrc.string(), 1),
+        "CopyFileAtomicWithBackup same-path is a safe no-op");
+
+  // Pruning excess numbered backups while leaving non-numeric .bak* files untouched
+  const auto pruneTarget = root / "prune.sav";
+  Check(file_sandbox::WriteFileAtomicWithBackup(pruneTarget.string(), "v1", 3), "Write prune v1");
+  Check(file_sandbox::WriteFileAtomicWithBackup(pruneTarget.string(), "v2", 3), "Write prune v2");
+  Check(file_sandbox::WriteFileAtomicWithBackup(pruneTarget.string(), "v3", 3), "Write prune v3");
+  Check(file_sandbox::WriteFileAtomicWithBackup(pruneTarget.string(), "v4", 3), "Write prune v4");
+  {
+    std::ofstream customBak(pruneTarget.string() + ".bakcustom", std::ios::binary);
+    customBak << "keep";
+    std::ofstream overflowBak(pruneTarget.string() + ".bak999999999999999999999", std::ios::binary);
+    overflowBak << "keep-overflow";
+  }
+  Check(file_sandbox::WriteFileAtomicWithBackup(pruneTarget.string(), "v5", 1),
+        "Lowering maxBackups to 1 prunes numbered backups above 1");
+  Check(!std::filesystem::exists(pruneTarget.string() + ".bak2"), "Pruned .bak2 when maxBackups lowered to 1");
+  Check(!std::filesystem::exists(pruneTarget.string() + ".bak3"), "Pruned .bak3 when maxBackups lowered to 1");
+  Check(std::filesystem::exists(pruneTarget.string() + ".bakcustom"),
+        "Non-numeric .bakcustom preserved during pruning");
+  Check(std::filesystem::exists(pruneTarget.string() + ".bak999999999999999999999"),
+        "Overflow numeric .bak suffix preserved safely");
 }
 
 void TestStorageModule(LuaBindingContext& host, const std::filesystem::path& saveRoot) {

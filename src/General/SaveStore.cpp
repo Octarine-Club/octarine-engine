@@ -674,21 +674,29 @@ SaveWriteResult SaveStore::CopySave(const std::string& srcRelativePath, const st
     return SaveWriteResult{false, SaveErrorCode::InvalidPath, "invalid or unsafe save path"};
   }
 
-  std::string bytes;
-  SaveErrorCode errCode = SaveErrorCode::Ok;
-  std::string errMsg;
+  std::error_code ec;
+  if (!std::filesystem::exists(srcFull, ec)) {
+    return SaveWriteResult{false, SaveErrorCode::NotFound, "file does not exist"};
+  }
+  if (std::filesystem::is_directory(srcFull, ec)) {
+    return SaveWriteResult{false, SaveErrorCode::IoError, "path is a directory"};
+  }
+  const auto srcSize = std::filesystem::file_size(srcFull, ec);
+  if (ec) {
+    return SaveWriteResult{false, SaveErrorCode::IoError, "cannot stat file: " + ec.message()};
+  }
   const std::size_t copyCap =
       std::max<std::size_t>(kDefaultCopySaveCapBytes, ClampMaxUncompressed(defaults_.maxUncompressedBytes) +
                                                           ClampMaxMeta(defaults_.maxMetaBytes) + 1024ULL * 1024ULL);
-  if (!ReadFileCapped(srcFull, copyCap, bytes, errCode, errMsg)) {
-    return SaveWriteResult{false, errCode, errMsg};
+  if (srcSize > copyCap) {
+    return SaveWriteResult{false, SaveErrorCode::TooLarge, "save file exceeds maximum size limit"};
   }
   if (srcFull == dstFull) {
     return SaveWriteResult{true, SaveErrorCode::Ok, {}};
   }
   const int backups = std::clamp(maxBackups.value_or(defaults_.maxBackups), 0, 64);
-  if (!file_sandbox::WriteFileAtomicWithBackup(dstFull, bytes, backups)) {
-    return SaveWriteResult{false, SaveErrorCode::IoError, "failed to write destination save file"};
+  if (!file_sandbox::CopyFileAtomicWithBackup(srcFull, dstFull, backups, copyCap)) {
+    return SaveWriteResult{false, SaveErrorCode::IoError, "failed to copy save file atomically"};
   }
   return SaveWriteResult{true, SaveErrorCode::Ok, {}};
 }
