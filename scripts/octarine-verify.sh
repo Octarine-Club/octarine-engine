@@ -2,9 +2,12 @@
 # One-command change validator. Runs the same gates CI runs, in dependency order, and prints an
 # unambiguous final verdict. Run this after any change to ensure nothing broke.
 #
-# Usage: scripts/octarine-verify.sh [--fast|--full] [options]
+# Usage: scripts/octarine-verify.sh [--fast|--full|--pr [base]] [options]
 #   --fast           (default) configure-if-needed -> build test targets -> ctest -> clang-format check
 #   --full           also: build the engine, offline headless bake smoke, Lua-API drift check, clang-tidy
+#   --pr [base]      full CI PR preflight against <base> (default: origin/main): coverage-instrumented
+#                    build -> headless ctest + diff-coverage (>=80%) -> offline bake smoke -> Lua/catalog
+#                    drift -> blocking changed-lines clang-tidy -> branch clang-format -> architecture
 #   --tests <regex>  filter ctest execution to tests matching <regex> (passed as ctest -R <regex>)
 #   --keep-going     run every gate and report a summary instead of stopping at the first failure
 #   --no-build       skip configure/build (reuse the existing build dir as-is)
@@ -22,6 +25,7 @@
 #   10 configure failed            15  clang-format violations
 #   11 build failed                16  system/event catalog drift or clang-tidy
 #   12 ctest failed                17  architecture boundary violation
+#                                  18  diff-coverage below threshold (<80%)
 #
 # Env:
 #   OCT_VERIFY_GAME  Optional path to a game dir (with config.ini) for the bake smoke.
@@ -38,6 +42,7 @@ preset=player-debug
 config_dir=debug
 
 mode=fast
+pr_base=""
 keep_going=0
 do_build=1
 format_only=0
@@ -49,6 +54,19 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --fast) mode=fast ;;
     --full) mode=full ;;
+    --pr)
+      mode=pr
+      tidy_strict=1
+      if [[ $# -gt 1 && ! "$2" =~ ^-- ]]; then
+        pr_base="$2"
+        shift
+      fi
+      ;;
+    --pr=*)
+      mode=pr
+      tidy_strict=1
+      pr_base="${1#--pr=}"
+      ;;
     --tests)
       if [[ $# -lt 2 || -z "${2:-}" ]]; then
         echo "error: --tests requires a non-empty <regex> argument" >&2
@@ -150,12 +168,29 @@ check_tool_versions() {
   [[ -n "$tidy" ]] && warn_clang_tidy_drift "$tidy"
 }
 
-# List changed C/C++ files under src/, tests/, and examples/ (added/copied/modified/renamed vs HEAD).
-# Falls back to scanning src/ + tests/ + examples/ outside a git context.
+# Resolve PR base ref when running in --pr mode.
+if [[ "$mode" == "pr" && -z "$pr_base" ]]; then
+  if git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+    pr_base="origin/main"
+  elif git rev-parse --verify --quiet main >/dev/null 2>&1; then
+    pr_base="main"
+  else
+    echo "error: --pr could not resolve origin/main or main; pass --pr <base-ref>" >&2
+    exit 2
+  fi
+fi
+
+# List changed C/C++ files under src/, tests/, and examples/.
+# In --pr mode, diffs against merge-base(pr_base, HEAD) so every branch commit + working-tree edit is checked.
+# Otherwise diffs against HEAD. Falls back to scanning src/ + tests/ + examples/ outside a git context.
 changed_sources() {
   if git rev-parse --git-dir >/dev/null 2>&1; then
+    local diff_target="HEAD"
+    if [[ "$mode" == "pr" && -n "$pr_base" ]]; then
+      diff_target="$(git merge-base "$pr_base" HEAD 2>/dev/null || echo "$pr_base")"
+    fi
     {
-      git diff --name-only --diff-filter=ACMR HEAD -- 'src/*' 'tests/*' 'examples/*'
+      git diff --name-only --diff-filter=ACMR "$diff_target" -- 'src/*' 'tests/*' 'examples/*'
       git ls-files --others --exclude-standard -- 'src/*' 'tests/*' 'examples/*'
     } | sort -u | grep -E '\.(cpp|h|hpp)$' || true
   else
@@ -235,7 +270,7 @@ test_targets=(
   OctarineKDTreeCollisionSystemTest OctarineCollisionResponseTest
   OctarineStateInspectorTest OctarineGoldenPathIntegrationTest OctarineSimulationFuzzTest OctarineScenarioRunnerTest
   OctarineAssetRefcounterTest OctarineDevListenServerTest OctarineLuaBehaviorTest
-  OctarineFileWatcherTest OctarineGameBakeTest OctarineFileSandboxTest
+  OctarineFileWatcherTest OctarineGameBakeTest OctarineFileSandboxTest OctarineSaveStoreTest
   OctarineRenderQueueTest OctarineGpuRenderStateTest OctarineShaderPipelineTest OctarineTilemapSystemTest OctarineAssetStoreTest OctarineUserSettingsTest OctarineUILayoutTest
   OctarineCommandBufferTest OctarineEcsPropertyFuzzTest OctarineGameplaySystemsTest OctarineAudioSystemsTest
   OctarineInputSystemTest OctarineLuaModulesTest OctarineLuaTableSerializerTest OctarineParserRobustnessTest
@@ -246,9 +281,18 @@ test_targets=(
 )
 
 if [[ $do_build -eq 1 ]]; then
+  need_configure=0
   if [[ ! -f "$build_dir/CMakeCache.txt" ]]; then
+    need_configure=1
+  elif [[ "$mode" == "pr" ]] && ! grep -q '^OCTARINE_ENABLE_COVERAGE:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
+    need_configure=1
+  fi
+  if [[ $need_configure -eq 1 ]]; then
     echo "== configure ($preset) =="
     cmake_args=(--preset "$preset" -DOCTARINE_ENABLE_TESTS=ON -DOCTARINE_WARNINGS_AS_ERRORS=ON)
+    if [[ "$mode" == "pr" ]]; then
+      cmake_args+=(-DOCTARINE_ENABLE_COVERAGE=ON)
+    fi
     if [[ -n "${OCTARINE_GAME_MODULE_DIR:-}" ]]; then
       cmake_args+=(-DOCTARINE_GAME_MODULE_DIR="$OCTARINE_GAME_MODULE_DIR")
     fi
@@ -259,6 +303,7 @@ if [[ $do_build -eq 1 ]]; then
   echo "== build =="
   build_targets=("${test_targets[@]}")
   [[ "$mode" == "full" ]] && build_targets+=(OctarineEngine OctarineBenchmarks)
+  [[ "$mode" == "pr" ]] && build_targets+=(OctarineEngine)
   target_args=()
   ninja_targets="$(ninja -C "$build_dir" -t targets 2>/dev/null || true)"
   for t in "${build_targets[@]}"; do
@@ -271,18 +316,31 @@ if [[ $do_build -eq 1 ]]; then
   fi
 fi
 
-# --- ctest -------------------------------------------------------------------
-echo "== ctest =="
-ctest_args=(--test-dir "$build_dir" --output-on-failure)
-if [[ -n "$test_regex" ]]; then
-  ctest_args+=(-R "$test_regex")
-fi
-if ! ctest "${ctest_args[@]}"; then
-  fail 12 "ctest"
+# --- ctest / headless diff-coverage ------------------------------------------
+if [[ "$mode" == "pr" ]]; then
+  echo "== headless ctest + diff-coverage (vs $pr_base, >=80%) =="
+  rm -f "$build_dir/coverage.profdata"
+  if ! SDL_VIDEODRIVER=dummy "$repo_root/scripts/coverage.sh" \
+       --diff "$pr_base" --threshold 80.0 --exclude-pattern "src/Debug/Panels"; then
+    if [[ ! -f "$build_dir/coverage.profdata" ]]; then
+      fail 12 "ctest"
+    else
+      fail 18 "diff-coverage"
+    fi
+  fi
+else
+  echo "== ctest =="
+  ctest_args=(--test-dir "$build_dir" --output-on-failure)
+  if [[ -n "$test_regex" ]]; then
+    ctest_args+=(-R "$test_regex")
+  fi
+  if ! ctest "${ctest_args[@]}"; then
+    fail 12 "ctest"
+  fi
 fi
 
-# --- full-only gates ---------------------------------------------------------
-if [[ "$mode" == "full" ]]; then
+# --- full / pr gates ---------------------------------------------------------
+if [[ "$mode" == "full" || "$mode" == "pr" ]]; then
   echo "== bake smoke (offline fixture) =="
   game_path=""
   if [[ -n "${OCT_VERIFY_GAME:-}" ]]; then
@@ -329,8 +387,19 @@ if [[ "$mode" == "full" ]]; then
     fail 14 "lua-api-drift"
   fi
 
-  echo "== clang-tidy (changed files) =="
-  check_tidy
+  if [[ "$mode" == "pr" ]]; then
+    echo "== clang-tidy (changed lines vs $pr_base, blocking) =="
+    tidy_db_dir="$build_dir"
+    if [[ -f "$repo_root/build/lint/compile_commands.json" ]]; then
+      tidy_db_dir="$repo_root/build/lint"
+    fi
+    if ! "$repo_root/scripts/lint-diff.sh" "$pr_base" "$tidy_db_dir"; then
+      fail 16 "clang-tidy"
+    fi
+  else
+    echo "== clang-tidy (changed files) =="
+    check_tidy
+  fi
 fi
 
 # --- architecture & purity guardrails (both modes) --------------------------
@@ -353,6 +422,20 @@ fi
 # --- clang-format (both modes) ----------------------------------------------
 echo "== clang-format (changed files) =="
 check_format
+
+# --- PR verification stamp (zero-footprint inside .git/) ---------------------
+if [[ "$mode" == "pr" && $first_fail_code -eq 0 ]] && git rev-parse --git-dir >/dev/null 2>&1; then
+  git_dir="$(git rev-parse --git-dir)"
+  head_sha="$(git rev-parse HEAD)"
+  base_sha="$(git rev-parse "$pr_base" 2>/dev/null || echo "$pr_base")"
+  is_dirty=0
+  if ! git diff --quiet -- src tests examples generated || ! git diff --cached --quiet -- src tests examples generated; then
+    is_dirty=1
+  fi
+  printf 'head=%s\nbase=%s\ndirty=%d\ntimestamp=%s\n' \
+    "$head_sha" "$base_sha" "$is_dirty" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    > "$git_dir/octarine-pr-verified"
+fi
 
 verdict
 exit "$first_fail_code"

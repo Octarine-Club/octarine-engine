@@ -42,31 +42,50 @@ if [ ! -f "$build_dir/compile_commands.json" ]; then
   exit 2
 fi
 
-if command -v clang-tidy-18 >/dev/null 2>&1; then
+# On macOS (Darwin), Apple's modern SDK libc++ uses LLVM 19+ builtins (__builtin_clzg,
+# __is_nothrow_convertible) that LLVM 18 cannot parse; prefer Homebrew's clang-tidy there.
+# On Linux, prefer clang-tidy-18 to match CI's pinned version.
+if [[ "$(uname -s)" == "Darwin" ]] && [ -x /opt/homebrew/opt/llvm/bin/clang-tidy ]; then
+  tidy_bin=/opt/homebrew/opt/llvm/bin/clang-tidy
+elif [[ "$(uname -s)" == "Darwin" ]] && [ -x /usr/local/opt/llvm/bin/clang-tidy ]; then
+  tidy_bin=/usr/local/opt/llvm/bin/clang-tidy
+elif command -v clang-tidy-18 >/dev/null 2>&1; then
   tidy_bin=clang-tidy-18
 elif command -v clang-tidy >/dev/null 2>&1; then
   tidy_bin=clang-tidy
   echo "lint-diff: clang-tidy-18 not found; using '$tidy_bin'. CI pins clang-tidy-18, so results may differ." >&2
 else
-  echo "lint-diff: no clang-tidy on PATH. Install clang-tidy-18 to match CI." >&2
+  echo "lint-diff: no clang-tidy on PATH. Install clang-tidy-18 (Linux) or brew install llvm (macOS)." >&2
   exit 2
 fi
 
-changed="$(git diff --name-only --diff-filter=ACMR "$base"...HEAD -- 'src/*' 'tests/*' | grep -E '\.cpp$' || true)"
+merge_base="$(git merge-base "$base" HEAD 2>/dev/null || echo "$base")"
+changed="$(git diff --name-only --diff-filter=ACMR "$merge_base" -- 'src/*' 'tests/*' 'examples/*' | grep -E '\.cpp$' || true)"
 if [ -z "$changed" ]; then
-  echo "lint-diff: no changed .cpp files under src/ or tests/ — nothing to lint."
+  echo "lint-diff: no changed .cpp files under src/, tests/, or examples/ — nothing to lint."
   exit 0
 fi
 printf 'lint-diff: tidying changed lines in:\n%s\n' "$(printf '  %s\n' $changed)"
 
 # clang-tidy-diff.py ships inside the llvm-18 toolchain (the apt clang-tidy-18 copy carries the
-# -warnings-as-errors flag CI relies on). Fall back to the upstream `main` copy, which also defines
-# that flag — released tags (≤ llvm 20) and older system copies (e.g. llvm-14) do NOT, and silently
-# misapplying it would let violations pass. Prefer the llvm-18 copy.
-diff_tool="$(find /usr/lib/llvm-18 -name 'clang-tidy-diff.py' 2>/dev/null | head -1 || true)"
+# -warnings-as-errors flag CI relies on) and Homebrew llvm on macOS. Fall back to the upstream
+# `main` copy only when no local copy is installed.
+diff_tool=""
+diff_tool_is_temp=0
+for candidate in \
+  /opt/homebrew/opt/llvm/share/clang/clang-tidy-diff.py \
+  /usr/local/opt/llvm/share/clang/clang-tidy-diff.py; do
+  if [ -f "$candidate" ]; then
+    diff_tool="$candidate"
+    break
+  fi
+done
+if [ -z "$diff_tool" ]; then
+  diff_tool="$(find /usr/lib/llvm-18 /opt/homebrew/Cellar/llvm* -name 'clang-tidy-diff.py' 2>/dev/null | head -1 || true)"
+fi
 if [ -z "$diff_tool" ]; then
   diff_tool="$(mktemp -t clang-tidy-diff.XXXXXX.py)"
-  trap 'rm -f "$diff_tool"' EXIT
+  diff_tool_is_temp=1
   curl -fsSL https://raw.githubusercontent.com/llvm/llvm-project/main/clang-tools-extra/clang-tidy/tool/clang-tidy-diff.py -o "$diff_tool"
 fi
 
@@ -98,20 +117,38 @@ with open(sys.argv[2], "w") as f:
 fi
 
 cleanup() {
-  [[ -n "$clean_db_dir" && -d "$clean_db_dir" ]] && rm -rf "$clean_db_dir"
-  [[ -f "${diff_tool:-}" ]] && rm -f "$diff_tool"
+  if [[ -n "$clean_db_dir" && -d "$clean_db_dir" ]]; then
+    rm -rf "$clean_db_dir"
+  fi
+  if [[ $diff_tool_is_temp -eq 1 && -f "${diff_tool:-}" ]]; then
+    rm -f "$diff_tool"
+  fi
 }
 trap cleanup EXIT
 
+extra_args=()
+if [[ "$(uname -s)" == "Darwin" ]] && command -v xcrun >/dev/null 2>&1; then
+  sdk_path="$(xcrun --show-sdk-path 2>/dev/null || true)"
+  if [[ -n "$sdk_path" ]]; then
+    extra_args+=(-extra-arg="-isysroot" -extra-arg="$sdk_path")
+    if [[ -d "$sdk_path/usr/include/c++/v1" ]]; then
+      extra_args+=(-extra-arg="-isystem" -extra-arg="$sdk_path/usr/include/c++/v1")
+    fi
+  fi
+fi
+
 # -p1 strips the a/ b/ diff prefixes; -path points at compile_commands.json; the diff's -U0 hunks
-# limit diagnostics to touched lines; matching CI, exclude clang frontend diagnostics ([clang-diagnostic-]).
-report="$(git diff -U0 "$base"...HEAD -- $changed \
+# limit diagnostics to touched lines; matching CI, exclude clang frontend diagnostics ([clang-diagnostic-])
+# and third-party vcpkg_installed headers.
+report="$(git diff -U0 "$merge_base" -- $changed \
   | python3 "$diff_tool" -p1 -j0 -path "$tidy_dir" \
-      -clang-tidy-binary "$tidy_bin" 2>&1)" || true
+      -clang-tidy-binary "$tidy_bin" "${extra_args[@]}" 2>&1)" || true
 printf '%s\n' "$report"
 
 findings="$(printf '%s\n' "$report" \
-  | grep -E '^[^ ]+:[0-9]+:[0-9]+: (warning|error):' | grep -v '\[clang-diagnostic-' || true)"
+  | grep -E '^[^ ]+:[0-9]+:[0-9]+: (warning|error):' \
+  | grep -v '\[clang-diagnostic-' \
+  | grep -v '/vcpkg_installed/' || true)"
 if [ -n "$findings" ]; then
   echo "lint-diff: clang-tidy reported issues on changed lines (see log above)." >&2
   exit 1
