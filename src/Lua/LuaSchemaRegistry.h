@@ -254,9 +254,12 @@ bool TryExtractSingleCallable(LuaFunctionSchema& out, bool skipSelf = false) {
     if constexpr (CallableTraits<OpPtr>::value) {
       out = CallableTraits<OpPtr>::Extract(skipSelf);
       return true;
+    } else {
+      return false;
     }
+  } else {
+    return false;
   }
-  return false;
 }
 
 template <typename... Fns, std::size_t... Is>
