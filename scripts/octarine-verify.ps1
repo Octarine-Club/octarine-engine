@@ -88,19 +88,18 @@ function Test-Tidy {
 
 if ($FormatOnly) { Write-Host '== clang-format (changed files) =='; Test-Format; Write-Verdict; exit $script:FirstFailCode }
 
-$testTargets = @(
-  'OctarineLuaApiTest', 'OctarineAssetPipelineTest', 'OctarineProjectIniTest',
-  'OctarineEcsTest', 'OctarineEcsHierarchyTest', 'OctarineSystemLogicTest', 'OctarineEventBusTest'
-)
+$testTargets = @('octarine_all_tests')
 
 if (-not $NoBuild) {
-  if (-not (Test-Path (Join-Path $buildDir 'CMakeCache.txt'))) {
+  $cacheFile = Join-Path $buildDir 'CMakeCache.txt'
+  $needConfigure = (-not (Test-Path $cacheFile)) -or (-not (Select-String -Path $cacheFile -Pattern '^OCTARINE_ENABLE_TESTS:BOOL=ON$' -Quiet))
+  if ($needConfigure) {
     Write-Host "== configure ($preset) =="
-    cmake --preset $preset -DOCTARINE_ENABLE_TESTS=ON
+    cmake --preset $preset -DOCTARINE_ENABLE_TESTS=ON -DOCTARINE_WARNINGS_AS_ERRORS=ON
     if ($LASTEXITCODE -ne 0) { Invoke-Fail 10 'configure' }
   }
   Write-Host '== build =='
-  $buildTargets = $testTargets
+  $buildTargets = @($testTargets)
   if ($Mode -eq 'full') { $buildTargets += 'OctarineEngine' }
   $targetArgs = $buildTargets | ForEach-Object { '--target', $_ }
   cmake --build $buildDir @targetArgs --parallel
@@ -108,30 +107,32 @@ if (-not $NoBuild) {
 }
 
 Write-Host '== ctest =='
-ctest --test-dir $buildDir --output-on-failure
+$env:SDL_VIDEODRIVER = 'dummy'
+ctest --test-dir $buildDir --parallel ([Environment]::ProcessorCount) --output-on-failure
 if ($LASTEXITCODE -ne 0) { Invoke-Fail 12 'ctest' }
 
 if ($Mode -eq 'full') {
-  Write-Host '== bake smoke =='
-  $gamePath = if ($env:OCT_VERIFY_GAME) { $env:OCT_VERIFY_GAME } else { Join-Path $repoRoot '../Octarine-Engine-Example' }
-  if (-not (Test-Path $gamePath)) {
-    $cloneDir = Join-Path $repoRoot 'build/.verify_game'
-    if (-not (Test-Path $cloneDir)) {
-      git clone --depth 1 https://github.com/Octarine-Club/octarine-engine-example.git $cloneDir
-      if ($LASTEXITCODE -ne 0) { Invoke-Fail 2 'bake-setup' }
-    }
-    else { git -C $cloneDir pull | Out-Null }
-    $gamePath = $cloneDir
+  Write-Host '== bake smoke (offline fixture) =='
+  $gamePath = ''
+  if ($env:OCT_VERIFY_GAME) {
+    $gamePath = (Resolve-Path $env:OCT_VERIFY_GAME).Path
+  }
+  else {
+    $fixtureSrc = Join-Path $repoRoot 'tests/fixtures/bake-project'
+    $stageDir = Join-Path $buildDir 'bake-smoke-fixture'
+    if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+    Copy-Item -Recurse -Path $fixtureSrc -Destination $stageDir
+    $gamePath = $stageDir
   }
   if (Test-Path $gamePath) {
-    $gamePath = (Resolve-Path $gamePath).Path
     if (-not (Test-Path $binary)) { Write-Error "  -> engine binary not found at $binary"; Invoke-Fail 13 'bake' }
     else {
       $env:SDL_VIDEODRIVER = 'dummy'; $env:SDL_AUDIODRIVER = 'dummy'
       & $binary $gamePath -m bake
       $manifest = Join-Path $gamePath 'asset_manifest.lua'
-      if ($LASTEXITCODE -eq 0 -and (Test-Path $manifest) -and (Get-Item $manifest).Length -gt 0) {
-        Write-Host '  ok   bake produced a non-empty manifest'
+      $pak = Join-Path $gamePath 'asset_bundle.pak'
+      if ($LASTEXITCODE -eq 0 -and (Test-Path $manifest) -and (Get-Item $manifest).Length -gt 0 -and (Test-Path $pak) -and (Get-Item $pak).Length -gt 0) {
+        Write-Host '  ok   bake produced non-empty asset_manifest.lua and asset_bundle.pak'
       }
       else { Invoke-Fail 13 'bake' }
     }
@@ -141,11 +142,19 @@ if ($Mode -eq 'full') {
   $driftPaths = @('generated/lua_api.smoke.lua', 'generated/components.json', 'generated/modules.json')
   git diff --quiet -- $driftPaths
   if ($LASTEXITCODE -eq 0) { Write-Host '  ok   no Lua API artifact drift' }
-  else { Write-Error '  -> regenerated stubs differ — commit them'; git diff --stat -- $driftPaths; Invoke-Fail 14 'lua-api-drift' }
+  else { Write-Error '  -> regenerated stubs differ - commit them'; git diff --stat -- $driftPaths; Invoke-Fail 14 'lua-api-drift' }
 
   Write-Host '== clang-tidy (changed files) =='
   Test-Tidy
 }
+
+Write-Host '== architecture & layer purity =='
+python scripts/check_architecture.py
+if ($LASTEXITCODE -ne 0) { Invoke-Fail 17 'architecture-drift' }
+
+Write-Host '== system & event catalog drift =='
+python scripts/gen_api_catalogs.py --check
+if ($LASTEXITCODE -ne 0) { Invoke-Fail 16 'system-event-catalog-drift' }
 
 Write-Host '== clang-format (changed files) =='
 Test-Format

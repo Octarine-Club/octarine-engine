@@ -97,7 +97,11 @@ done
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
 cd "$repo_root"
-build_dir="$repo_root/build/$preset"
+build_subdir="$preset"
+if [[ "$mode" == "pr" ]]; then
+  build_subdir="player-coverage"
+fi
+build_dir="$repo_root/build/$build_subdir"
 binary="$build_dir/bin/$config_dir/OctarineEngine"
 
 # Distinct exit code recorded by the first failing gate (or the worst, under --keep-going).
@@ -265,32 +269,18 @@ fi
 check_tool_versions
 
 # --- configure + build -------------------------------------------------------
-test_targets=(
-  OctarineLuaApiTest OctarineAssetPipelineTest OctarineProjectIniTest
-  OctarineEcsTest OctarineEcsHierarchyTest OctarineSystemLogicTest OctarineEventBusTest OctarineCryptoTest
-  OctarineKDTreeCollisionSystemTest OctarineCollisionResponseTest
-  OctarineStateInspectorTest OctarineGoldenPathIntegrationTest OctarineSimulationFuzzTest OctarineScenarioRunnerTest
-  OctarineAssetRefcounterTest OctarineDevListenServerTest OctarineLuaBehaviorTest
-  OctarineFileWatcherTest OctarineGameBakeTest OctarineFileSandboxTest OctarineSaveEnvelopeTest OctarineSaveStoreTest
-  OctarineRenderQueueTest OctarineGpuRenderStateTest OctarineShaderPipelineTest OctarineTilemapSystemTest OctarineAssetStoreTest OctarineUserSettingsTest OctarineUILayoutTest
-  OctarineCommandBufferTest OctarineEcsPropertyFuzzTest OctarineGameplaySystemsTest OctarineAudioSystemsTest
-  OctarineInputSystemTest OctarineLuaModulesTest OctarineLuaTableSerializerTest OctarineParserRobustnessTest
-  OctarineHotReloadTest OctarineLayoutInvariantsTest OctarineZeroAllocFrameTest OctarineRenderQueueStatsTest
-  OctarineDebugMenuRegistryTest OctarineDebugThemeTest OctarineEngineIconTest
-  OctarineShippedPakSmokeTest OctarineSceneSwapStressTest
-  octarine_game_module_tests
-)
-
 if [[ $do_build -eq 1 ]]; then
   need_configure=0
   if [[ ! -f "$build_dir/CMakeCache.txt" ]]; then
+    need_configure=1
+  elif ! grep -q '^OCTARINE_ENABLE_TESTS:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
     need_configure=1
   elif [[ "$mode" == "pr" ]] && ! grep -q '^OCTARINE_ENABLE_COVERAGE:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
     need_configure=1
   fi
   if [[ $need_configure -eq 1 ]]; then
-    echo "== configure ($preset) =="
-    cmake_args=(--preset "$preset" -DOCTARINE_ENABLE_TESTS=ON -DOCTARINE_WARNINGS_AS_ERRORS=ON)
+    echo "== configure ($preset -> build/$build_subdir) =="
+    cmake_args=(--preset "$preset" -B "$build_dir" -DOCTARINE_ENABLE_TESTS=ON -DOCTARINE_WARNINGS_AS_ERRORS=ON)
     if [[ "$mode" == "pr" ]]; then
       cmake_args+=(-DOCTARINE_ENABLE_COVERAGE=ON)
     fi
@@ -302,15 +292,17 @@ if [[ $do_build -eq 1 ]]; then
     fi
   fi
   echo "== build =="
-  build_targets=("${test_targets[@]}")
-  [[ "$mode" == "full" ]] && build_targets+=(OctarineEngine OctarineBenchmarks)
+  build_targets=(octarine_all_tests)
+  if [[ "$mode" == "full" ]]; then
+    build_targets+=(OctarineEngine)
+    if grep -q '^OCTARINE_ENABLE_BENCHMARKS:BOOL=ON$' "$build_dir/CMakeCache.txt" 2>/dev/null; then
+      build_targets+=(OctarineBenchmarks)
+    fi
+  fi
   [[ "$mode" == "pr" ]] && build_targets+=(OctarineEngine)
   target_args=()
-  ninja_targets="$(ninja -C "$build_dir" -t targets 2>/dev/null || true)"
   for t in "${build_targets[@]}"; do
-    if [[ -z "$ninja_targets" ]] || echo "$ninja_targets" | grep -q "^$t: "; then
-      target_args+=(--target "$t")
-    fi
+    target_args+=(--target "$t")
   done
   if ! cmake --build "$build_dir" "${target_args[@]}" --parallel; then
     fail 11 "build"
@@ -322,7 +314,7 @@ if [[ "$mode" == "pr" ]]; then
   echo "== headless ctest + diff-coverage (vs $pr_base, >=80%) =="
   rm -f "$build_dir/coverage.profdata"
   if ! SDL_VIDEODRIVER=dummy "$repo_root/scripts/coverage.sh" \
-       --diff "$pr_base" --threshold 80.0 --exclude-pattern "src/Debug/Panels"; then
+       --preset "$build_subdir" --diff "$pr_base" --threshold 80.0 --exclude-pattern "src/Debug/Panels"; then
     if [[ ! -f "$build_dir/coverage.profdata" ]]; then
       fail 12 "ctest"
     else
@@ -331,11 +323,12 @@ if [[ "$mode" == "pr" ]]; then
   fi
 else
   echo "== ctest =="
-  ctest_args=(--test-dir "$build_dir" --output-on-failure)
+  ctest_jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+  ctest_args=(--test-dir "$build_dir" --parallel "$ctest_jobs" --output-on-failure)
   if [[ -n "$test_regex" ]]; then
     ctest_args+=(-R "$test_regex")
   fi
-  if ! ctest "${ctest_args[@]}"; then
+  if ! SDL_VIDEODRIVER=dummy ctest "${ctest_args[@]}"; then
     fail 12 "ctest"
   fi
 fi
