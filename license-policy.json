@@ -1,0 +1,194 @@
+{
+  "schema_version": 1,
+  "project": {
+    "name": "octarine-engine",
+    "license": "MIT",
+    "license_file": "LICENSE"
+  },
+  "allowed_licenses": [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSD-3-Clause-Clear",
+    "BSL-1.0",
+    "CC0-1.0",
+    "FTL",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MIT-Khronos-old",
+    "Unlicense",
+    "Zlib",
+    "bzip2-1.0.6",
+    "libpng-2.0"
+  ],
+  "allowed_exceptions": [
+    "LLVM-exception",
+    "GCC-exception-3.1",
+    "Bison-exception-2.2",
+    "Autoconf-exception-2.0",
+    "Autoconf-exception-3.0",
+    "Libtool-exception"
+  ],
+  "denied_licenses": [
+    "AGPL-3.0-only",
+    "AGPL-3.0-or-later",
+    "BUSL-1.1",
+    "GPL-2.0-only",
+    "GPL-2.0-or-later",
+    "GPL-3.0-only",
+    "GPL-3.0-or-later",
+    "LGPL-2.1-only",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-only",
+    "LGPL-3.0-or-later",
+    "LicenseRef-vcpkg-null",
+    "MPL-2.0",
+    "NOASSERTION",
+    "NONE",
+    "SSPL-1.0"
+  ],
+  "package_exceptions": {
+    "alsa": {
+      "allowed_licenses": [
+        "LGPL-2.1-or-later"
+      ],
+      "reason": "Temporary exception: Linux-only transitive dependency of sdl3[alsa] (currently built as static libasound.a via vcpkg); tracked for replacement with dlopen system libasound.so.2 / PipeWire."
+    },
+    "dbus": {
+      "allowed_licenses": [
+        "AFL-2.1"
+      ],
+      "reason": "Linux-only transitive dependency for SDL3 IBus backend; dual-licensed (AFL-2.1 OR GPL-2.0-or-later), elected under permissive AFL-2.1."
+    },
+    "libs/stb/**": {
+      "allowed_licenses": [
+        "LicenseRef-scancode-public-domain",
+        "LicenseRef-scancode-warranty-disclaimer",
+        "LicenseRef-scancode-unknown-license-reference"
+      ],
+      "reason": "ScanCode header comments in stb_image.h / stb_image_write.h pointing to the MIT OR Unlicense block in the same file."
+    },
+    ".github/workflows/package.yml": {
+      "allowed_licenses": [
+        "LicenseRef-scancode-unknown-license-reference",
+        "JSON"
+      ],
+      "reason": "Release workflow URLs and filenames for nlohmann/json (LICENSE.MIT) and staged license directories."
+    },
+    "scripts/package-shader-tools.py": {
+      "allowed_licenses": [
+        "LicenseRef-scancode-unknown-license-reference",
+        "LLVM-exception"
+      ],
+      "reason": "THIRD_PARTY_NOTICES.txt generator template strings referencing Apache-2.0 WITH LLVM-exception and notice filenames."
+    },
+    "cmake/octarine-licenses.cmake": {
+      "allowed_licenses": [
+        "LicenseRef-scancode-unknown-license-reference",
+        "NCSA"
+      ],
+      "reason": "CMake license aggregator comments and strings referencing Apache-2.0, THIRD_PARTY_LICENSES.txt, and LICENSE filenames."
+    }
+  },
+  "ignored_ports": [
+    "vcpkg-cmake",
+    "vcpkg-cmake-config",
+    "vcpkg-cmake-get-vars",
+    "vcpkg-pkgconfig-get-modules",
+    "vcpkg-tool-meson",
+    "vcpkg-tool-ninja"
+  ],
+  "dev_only_ports": [
+    "benchmark",
+    "googlebenchmark"
+  ],
+  "overlay_port_dirs": [
+    "vcpkg-overlay-ports",
+    "android/vcpkg-overlay-ports"
+  ],
+  "vendored_roots": [
+    "libs",
+    "tools/octarine-shaderc/third_party"
+  ],
+  "vendored_packages": {
+    "libs/stb": {
+      "name": "stb",
+      "license": "MIT OR Unlicense",
+      "scope": "shipped",
+      "homepage": "https://github.com/nothings/stb",
+      "notes": "Single-file headers used by octarine-icon-tool and TextureAtlasBaker; attributed via cmake/octarine-licenses.cmake."
+    },
+    "tools/octarine-shaderc/third_party/spirv-reflect": {
+      "name": "spirv-reflect",
+      "license": "Apache-2.0 AND MIT",
+      "scope": "tool",
+      "homepage": "https://github.com/KhronosGroup/SPIRV-Reflect",
+      "notes": "Host-only shader reflection library used by octarine-shaderc (Apache-2.0 core + Khronos MIT spirv.h)."
+    },
+    "docs/theme": {
+      "name": "doxygen-awesome-css",
+      "license": "MIT",
+      "scope": "docs",
+      "homepage": "https://github.com/jothepro/doxygen-awesome-css",
+      "notes": "MIT-licensed Doxygen HTML stylesheet published to GitHub Pages via docs workflow."
+    },
+    "android/app/src/main/java/org/libsdl/app": {
+      "name": "sdl3-android-java",
+      "license": "Zlib",
+      "scope": "shipped",
+      "homepage": "https://github.com/libsdl-org/SDL",
+      "license_file": "LICENSES/Zlib.txt",
+      "notes": "Vendored SDL3 Android Java activity and HID classes."
+    },
+    "android/gradle/wrapper": {
+      "name": "gradle-wrapper",
+      "license": "Apache-2.0",
+      "scope": "tool",
+      "homepage": "https://gradle.org",
+      "license_file": "LICENSES/Apache-2.0.txt",
+      "notes": "Gradle build wrapper JAR and properties."
+    },
+    "android/gradlew": {
+      "name": "gradlew",
+      "license": "Apache-2.0",
+      "scope": "tool",
+      "homepage": "https://gradle.org",
+      "license_file": "LICENSES/Apache-2.0.txt",
+      "notes": "Gradle Unix wrapper launcher script."
+    },
+    "android/gradlew.bat": {
+      "name": "gradlew-bat",
+      "license": "Apache-2.0",
+      "scope": "tool",
+      "homepage": "https://gradle.org",
+      "license_file": "LICENSES/Apache-2.0.txt",
+      "notes": "Gradle Windows wrapper launcher script."
+    }
+  },
+  "source_scan": {
+    "third_party_paths": [
+      "libs/stb/**",
+      "tools/octarine-shaderc/third_party/spirv-reflect/**",
+      "docs/theme/**",
+      "android/app/src/main/java/org/libsdl/app/**",
+      "android/gradle/wrapper/**",
+      "android/gradlew",
+      "android/gradlew.bat",
+      "vcpkg-overlay-ports/**",
+      "android/vcpkg-overlay-ports/**"
+    ],
+    "excluded_files": [
+      "LICENSES/**",
+      "LICENSE",
+      "REUSE.toml",
+      "license-policy.json",
+      "README.md",
+      "scripts/check_licenses.py",
+      "scripts/test_check_licenses.py"
+    ],
+    "first_party_holders": [
+      "Octarine Club"
+    ]
+  }
+}

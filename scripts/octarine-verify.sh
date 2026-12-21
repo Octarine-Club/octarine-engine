@@ -26,6 +26,7 @@
 #   11 build failed                16  system/event catalog drift or clang-tidy
 #   12 ctest failed                17  architecture boundary violation
 #                                  18  diff-coverage below threshold (<80%)
+#                                  19  license compliance violation
 #
 # Env:
 #   OCT_VERIFY_GAME  Optional path to a game dir (with config.ini) for the bake smoke.
@@ -417,6 +418,30 @@ if python3 scripts/gen_api_catalogs.py --check; then
 else
   echo "  -> regenerated catalogs differ - run: python3 scripts/gen_api_catalogs.py" >&2
   fail 16 "system-event-catalog-drift"
+fi
+
+echo "== license compliance =="
+if python3 -m unittest scripts/test_check_licenses.py >/dev/null 2>&1; then
+  echo "  ok   license scanner unit tests passed"
+else
+  echo "  -> license scanner unit tests failed:" >&2
+  python3 -m unittest -v scripts/test_check_licenses.py >&2 || true
+  fail 19 "license-compliance"
+fi
+if [[ -d "$build_dir/vcpkg_installed" ]]; then
+  if python3 scripts/check_licenses.py --build-dir "$build_dir" --require-vcpkg --scan-source; then
+    echo "  ok   all vcpkg, overlay, vendored, and source licenses comply with license-policy.json"
+  else
+    echo "  -> license compliance check failed" >&2
+    fail 19 "license-compliance"
+  fi
+else
+  if python3 scripts/check_licenses.py --static-only --scan-source; then
+    echo "  ok   static and source license checks passed (no vcpkg_installed in $build_dir)"
+  else
+    echo "  -> static license compliance check failed" >&2
+    fail 19 "license-compliance"
+  fi
 fi
 
 # --- clang-format (both modes) ----------------------------------------------

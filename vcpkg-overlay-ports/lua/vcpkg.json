@@ -3,7 +3,7 @@
   "version": "5.5.1",
   "description": "A powerful, fast, lightweight, embeddable scripting language",
   "homepage": "https://www.lua.org",
-  "license": null,
+  "license": "MIT",
   "dependencies": [
     {
       "name": "vcpkg-cmake",
