@@ -191,8 +191,8 @@ int main() {
     struct DummyComp {
       int x = 0;
     };
-    auto sysA = registry.RegisterSystem<DummyComp>([](const DummyComp&) {});
-    auto sysB = registry.RegisterSystem<DummyComp>([](const DummyComp&) {});
+    static_cast<void>(registry.RegisterSystem<DummyComp>([](const DummyComp&) {}));
+    static_cast<void>(registry.RegisterSystem<DummyComp>([](const DummyComp&) {}));
 
     SystemProfilerTracker tracker(10, 0.25f);
 

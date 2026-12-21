@@ -311,8 +311,8 @@ int main() {
   // should appear in exactly one batch (the first).
   {
     TestScene scene;
-    const Entity a = scene.MakeBox(0.0f, 0.0f);
-    const Entity b = scene.MakeBox(16.0f, 0.0f);
+    static_cast<void>(scene.MakeBox(0.0f, 0.0f));
+    static_cast<void>(scene.MakeBox(16.0f, 0.0f));
 
     scene.Tick();  // gather + start detection_1 (overlap)
     scene.Tick();  // emit (a,b) entering; gather + start detection_2 (still overlap)
@@ -552,7 +552,7 @@ int main() {
     cap.subscription = bus->SubscribeEvent<CollisionCapture, CollisionBatchEvent>(&cap, &CollisionCapture::OnBatch);
 
     // Configured asynchronous (synchronous = false), but simSubSteps = 4 > 1
-    auto collision = reg.RegisterBulkSystem(KDTreeCollisionSystem(false));
+    static_cast<void>(reg.RegisterBulkSystem(KDTreeCollisionSystem(false)));
 
     const Entity e1 = reg.CreateEntity();
     reg.AddComponent(e1, GlobalTransformComponent{glm::vec2(0.0f, 0.0f), glm::vec2(1.0f, 1.0f), 0.0f});

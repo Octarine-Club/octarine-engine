@@ -609,8 +609,14 @@ void TestSpriteAndTextCaches() {
   if (sdlRenderer != nullptr) {
     SDL_Surface* sA = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_RGBA32);
     SDL_Surface* sB = SDL_CreateSurface(16, 16, SDL_PIXELFORMAT_RGBA32);
-    am.GetCatalog().InsertOrReplace(CatalogEntry{AssetType::Texture, "tex_a", ""});
-    am.GetCatalog().InsertOrReplace(CatalogEntry{AssetType::Texture, "tex_b", ""});
+    CatalogEntry entryA{};
+    entryA.type = AssetType::Texture;
+    entryA.id = "tex_a";
+    CatalogEntry entryB{};
+    entryB.type = AssetType::Texture;
+    entryB.id = "tex_b";
+    am.GetCatalog().InsertOrReplace(entryA);
+    am.GetCatalog().InsertOrReplace(entryB);
     SDL_Texture* rawA = SDL_CreateTextureFromSurface(sdlRenderer, sA);
     SDL_Texture* rawB = SDL_CreateTextureFromSurface(sdlRenderer, sB);
     SDL_DestroySurface(sA);

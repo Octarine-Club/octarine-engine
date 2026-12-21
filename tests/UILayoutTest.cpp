@@ -4760,7 +4760,7 @@ void TestBatchDUIRuntimeLifecycleExprAndSelectiveRefresh() {
   Check(midUnmountRes.valid(), "mid-refresh unmount fixture mounts cleanly");
   const Entity afterLblEnt = lua["mid_view"]["refs"]["after_lbl"]["entity"].get<Entity>();
   const Entity errBtnEnt = lua["mid_view"]["refs"]["err_btn"]["entity"].get<Entity>();
-  const Entity unmountTogEnt = lua["mid_view"]["refs"]["unmount_tog"]["entity"].get<Entity>();
+  static_cast<void>(lua["mid_view"]["refs"]["unmount_tog"]["entity"].get<Entity>());
 
   btnSys.TriggerButton(errBtnEnt, reg.GetComponent<UIButtonComponent>(errBtnEnt));
   const auto errsAfterClick = Logger::RecentScriptErrors();
