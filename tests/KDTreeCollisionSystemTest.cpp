@@ -278,7 +278,7 @@ static void TestAsyncTeardownLifecycle() {
   }
 }
 
-int main() {
+OCTARINE_TEST_SUITE(KDTreeCollisionSystemTest) {
   // --- Entering pair is emitted on first contact.
   // Boxes at (0,0) and (16,0) with size 32 overlap by 16 px.
   {

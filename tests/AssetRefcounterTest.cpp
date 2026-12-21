@@ -9,7 +9,7 @@
 using octarine::test::Check;
 using octarine::test::CheckEq;
 
-int main() {
+OCTARINE_TEST_SUITE(AssetRefcounterTest) {
   {
     AssetRefcounter rc;
     CheckEq(rc.Count("a"), 0, "untracked id counts as 0");

@@ -30,5 +30,4 @@
 
 // Engine core foundational types
 #include "ECS/Entity.h"
-#include "ECS/Registry.h"
 #include "General/Logger.h"

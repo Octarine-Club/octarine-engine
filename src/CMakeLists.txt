@@ -16,11 +16,84 @@
 # and links octarine_engine only — everything else flows through PUBLIC deps.
 
 # -----------------------------------------------------------------------------
+# Shared PCH anchors - single 45 MB PCH in Debug (2 in Release with -Os) reused
+# across all engine layers, optional game module, tests, and benchmarks.
+# -----------------------------------------------------------------------------
+set(_octarine_shared_defines
+        GLM_FORCE_INTRINSICS
+        SOL_NO_CHECK_NUMBER_PRECISION=1
+)
+if (OCTARINE_ENABLE_PROFILING)
+    list(APPEND _octarine_shared_defines OCTARINE_PROFILING)
+endif ()
+if (OCTARINE_WITH_IMGUI)
+    list(APPEND _octarine_shared_defines OCTARINE_WITH_IMGUI)
+endif ()
+if (OCTARINE_SHIPPED)
+    list(APPEND _octarine_shared_defines OCTARINE_SHIPPED)
+endif ()
+if (OCTARINE_PROTECT_SCRIPTS)
+    list(APPEND _octarine_shared_defines OCTARINE_PROTECT_SCRIPTS)
+endif ()
+if (OCTARINE_ALLOW_LOOSE_ASSETS)
+    list(APPEND _octarine_shared_defines OCTARINE_ALLOW_LOOSE_ASSETS)
+endif ()
+
+set(_octarine_os_pch_anchor "octarine_pch_anchor")
+if (OCTARINE_ENABLE_PCH AND NOT OCTARINE_ENABLE_LINTING)
+    add_library(octarine_pch_anchor STATIC General/OctarinePchAnchor.cpp)
+    octarine_apply_target_flags(octarine_pch_anchor)
+    target_link_libraries(octarine_pch_anchor PUBLIC
+            glm::glm
+            SDL3::SDL3
+            sol2::sol2
+            ${LUA_LIBRARIES}
+            Threads::Threads
+    )
+    target_compile_definitions(octarine_pch_anchor PUBLIC ${_octarine_shared_defines})
+    target_precompile_headers(octarine_pch_anchor PRIVATE "${PROJECT_SOURCE_DIR}/src/General/OctarinePch.h")
+
+    if (NOT MSVC AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+        add_library(octarine_pch_anchor_os STATIC General/OctarinePchAnchor.cpp)
+        octarine_apply_target_flags(octarine_pch_anchor_os)
+        target_compile_options(octarine_pch_anchor_os PRIVATE $<$<NOT:$<CONFIG:Debug>>:-Os>)
+        target_link_libraries(octarine_pch_anchor_os PUBLIC
+                glm::glm
+                SDL3::SDL3
+                sol2::sol2
+                ${LUA_LIBRARIES}
+                Threads::Threads
+        )
+        target_compile_definitions(octarine_pch_anchor_os PUBLIC ${_octarine_shared_defines})
+        target_precompile_headers(octarine_pch_anchor_os PRIVATE "${PROJECT_SOURCE_DIR}/src/General/OctarinePch.h")
+        set(_octarine_os_pch_anchor "octarine_pch_anchor_os")
+    endif ()
+endif ()
+
+# -----------------------------------------------------------------------------
+# octarine_log - isolates Logger.cpp + spdlog defines from octarine_core so
+# octarine_core shares the global PCH anchor without -DSPDLOG_* macro drift.
+# -----------------------------------------------------------------------------
+add_library(octarine_log STATIC General/Logger.cpp)
+octarine_apply_target_flags(octarine_log)
+target_link_libraries(octarine_log PRIVATE
+        glm::glm
+        SDL3::SDL3
+        sol2::sol2
+        ${LUA_LIBRARIES}
+        Threads::Threads
+        spdlog::spdlog
+)
+target_compile_definitions(octarine_log PRIVATE
+        ${_octarine_shared_defines}
+        OCTARINE_LOG_LEVEL_NAME="${_octarine_default_log_level}"
+)
+
+# -----------------------------------------------------------------------------
 # octarine_core — POD/data foundation. No SDL_image, no SDL_mixer, no imgui.
 # -----------------------------------------------------------------------------
 set(OCTARINE_CORE_SOURCES
         General/IniParser.cpp
-        General/Logger.cpp
         General/FileSandbox.cpp
         General/FileWatcher.cpp
         General/LuaEscape.cpp
@@ -51,29 +124,10 @@ target_link_libraries(octarine_core PUBLIC
         ${LUA_LIBRARIES}
         Threads::Threads
 )
-target_link_libraries(octarine_core PRIVATE spdlog::spdlog ZLIB::ZLIB)
+target_link_libraries(octarine_core PRIVATE octarine_log ZLIB::ZLIB)
 
 # Compile defines shared by every layer (consumers inherit via PUBLIC).
-target_compile_definitions(octarine_core PUBLIC GLM_FORCE_INTRINSICS)
-target_compile_definitions(octarine_core PUBLIC SOL_NO_CHECK_NUMBER_PRECISION=1)
-set_source_files_properties(General/Logger.cpp PROPERTIES
-        COMPILE_DEFINITIONS "OCTARINE_LOG_LEVEL_NAME=\"${_octarine_default_log_level}\"")
-
-if (OCTARINE_ENABLE_PROFILING)
-    target_compile_definitions(octarine_core PUBLIC OCTARINE_PROFILING)
-endif ()
-if (OCTARINE_WITH_IMGUI)
-    target_compile_definitions(octarine_core PUBLIC OCTARINE_WITH_IMGUI)
-endif ()
-if (OCTARINE_SHIPPED)
-    target_compile_definitions(octarine_core PUBLIC OCTARINE_SHIPPED)
-endif ()
-if (OCTARINE_PROTECT_SCRIPTS)
-    target_compile_definitions(octarine_core PUBLIC OCTARINE_PROTECT_SCRIPTS)
-endif ()
-if (OCTARINE_ALLOW_LOOSE_ASSETS)
-    target_compile_definitions(octarine_core PUBLIC OCTARINE_ALLOW_LOOSE_ASSETS)
-endif ()
+target_compile_definitions(octarine_core PUBLIC ${_octarine_shared_defines})
 
 # -----------------------------------------------------------------------------
 # octarine_assets — texture / font / audio handle store + catalog + bakers + pak.
@@ -81,7 +135,7 @@ endif ()
 # (TextureAtlasBaker, AtlasBaker, GlyphAtlas) and the BS.1770 size_t→double math
 # in AudioNormalizer that trips the engine's strict -Wconversion baseline.
 # -----------------------------------------------------------------------------
-octarine_library(octarine_assets
+octarine_library(octarine_assets PCH_ANCHOR ${_octarine_os_pch_anchor}
         AssetManager/AssetCatalog.cpp
         AssetManager/AssetHotReload.cpp
         AssetManager/AssetManager.cpp
@@ -196,7 +250,7 @@ if (NOT OCTARINE_SHIPPED)
             UI/UIPreviewerPresets.cpp
     )
 endif ()
-octarine_library(octarine_lua ${OCTARINE_LUA_SOURCES})
+octarine_library(octarine_lua PCH_ANCHOR ${_octarine_os_pch_anchor} ${OCTARINE_LUA_SOURCES})
 target_link_libraries(octarine_lua PUBLIC
         octarine_core
         octarine_assets
@@ -283,12 +337,25 @@ if (NOT OCTARINE_SHIPPED AND WIN32)
     target_link_libraries(octarine_engine PUBLIC ws2_32)
 endif ()
 
-# Keep OCTARINE_PACKAGE_KEY strictly PRIVATE to internal engine layers so encryption secrets
-# never leak into downstream consumer targets or external compile_commands.json entries.
+# Keep OCTARINE_PACKAGE_KEY strictly PRIVATE to the exact internal TUs that include
+# Crypto/KeyDerivation.h or Crypto/LuaProtect.h so secrets never leak into downstream
+# targets or invalidate the shared PCH anchor.
 if (OCTARINE_PACKAGE_KEY)
-    foreach (_oct_layer_tgt octarine_core octarine_assets octarine_renderer octarine_systems octarine_lua octarine_engine)
-        target_compile_definitions(${_oct_layer_tgt} PRIVATE OCTARINE_PACKAGE_KEY="${OCTARINE_PACKAGE_KEY}")
-    endforeach ()
+    set_source_files_properties(
+            General/SaveEnvelope.cpp
+            AssetManager/AssetCatalog.cpp
+            AssetManager/AssetPak.cpp
+            AssetManager/GlyphAtlas.cpp
+            Lua/Modules/IoModuleLuaBinding.cpp
+            Lua/Modules/StorageModuleLuaBinding.cpp
+            Engine/EngineBootstrap.cpp
+            Engine/SceneLoader.cpp
+            Game/Game.cpp
+            Game/GameBake.cpp
+            PROPERTIES
+                COMPILE_DEFINITIONS "OCTARINE_PACKAGE_KEY=\"${OCTARINE_PACKAGE_KEY}\""
+                SKIP_PRECOMPILE_HEADERS ON
+    )
 endif ()
 
 # Namespaced ALIAS targets for FetchContent / add_subdirectory consumers.

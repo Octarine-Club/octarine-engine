@@ -356,7 +356,7 @@ endif ()
 
 if (OCTARINE_ENABLE_LINTING)
     if (CLANG_TIDY_EXE)
-        foreach (_tgt octarine_core octarine_assets octarine_renderer octarine_lua octarine_systems
+        foreach (_tgt octarine_log octarine_core octarine_assets octarine_renderer octarine_lua octarine_systems
                 octarine_engine octarine_game_module ${PROJECT_NAME})
             if (TARGET ${_tgt})
                 if (_tgt STREQUAL "octarine_game_module")
@@ -478,11 +478,18 @@ if (OCTARINE_ENABLE_BENCHMARKS)
             benchmark::benchmark
             $<IF:$<TARGET_EXISTS:SDL3_mixer::SDL3_mixer>,SDL3_mixer::SDL3_mixer,SDL3_mixer::SDL3_mixer-static>
     )
-    target_compile_definitions(OctarineBenchmarks PRIVATE
-            OCTARINE_BENCH_BUILD_TYPE="$<IF:$<CONFIG:>,${CMAKE_BUILD_TYPE},$<CONFIG>>")
+    set_source_files_properties(tests/benchmarks/BenchMain.cpp PROPERTIES
+            COMPILE_DEFINITIONS "OCTARINE_BENCH_BUILD_TYPE=\"$<IF:$<CONFIG:>,${CMAKE_BUILD_TYPE},$<CONFIG>>\""
+            SKIP_PRECOMPILE_HEADERS ON)
+    if (OCTARINE_ENABLE_PCH AND NOT OCTARINE_ENABLE_LINTING)
+        target_precompile_headers(OctarineBenchmarks PRIVATE "${PROJECT_SOURCE_DIR}/src/General/OctarinePch.h")
+    endif ()
 
     if (MSVC)
-        target_compile_options(OctarineBenchmarks PRIVATE /W4 /permissive- /MP /bigobj)
+        target_compile_options(OctarineBenchmarks PRIVATE /W4 /permissive- /bigobj)
+        if (NOT CMAKE_GENERATOR MATCHES "Ninja")
+            target_compile_options(OctarineBenchmarks PRIVATE /MP)
+        endif ()
         target_compile_options(OctarineBenchmarks PRIVATE
                 $<IF:$<CONFIG:Debug>,,-WX /arch:AVX2>
         )

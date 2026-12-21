@@ -12,7 +12,7 @@
 using octarine::test::Check;
 using octarine::test::CheckEq;
 
-int main() {
+OCTARINE_TEST_SUITE(EngineIconTest) {
   std::cout << "[EngineIconTest] Starting icon verification...\n";
 
   // Check 1: Embedded icon constant properties

@@ -106,7 +106,7 @@ void CheckAngleUnits() {
         "degrees round-trip is stable");
 }
 
-int main() {
+OCTARINE_TEST_SUITE(SystemLogicTest) {
   CheckRotation2D();
   CheckAngleUnits();
 

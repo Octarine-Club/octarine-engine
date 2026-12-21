@@ -482,7 +482,7 @@ void TestAudioDriversEnumerated() {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(AudioSystemsTest) {
   TestAudioDriversEnumerated();
   TestUpdateListenerTransformSystem();
   TestSpatialAudioMath();

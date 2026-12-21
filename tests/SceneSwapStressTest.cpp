@@ -480,7 +480,7 @@ void RunSceneSwapStressCycles(Registry& reg, sol::state& lua, SceneLoader& loade
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(SceneSwapStressTest) {
   Logger::Init();
   SDL_Init(0);
   TTF_Init();

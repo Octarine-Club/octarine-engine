@@ -262,7 +262,7 @@ void TestTamperAndCorruptionRejection() {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(SaveEnvelopeTest) {
   TestPackUnpackCombos();
   TestPeekMeta();
   TestTamperAndCorruptionRejection();

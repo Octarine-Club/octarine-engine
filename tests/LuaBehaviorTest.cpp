@@ -18,6 +18,7 @@
 #include "Components/GlobalTransformComponent.h"
 #include "Components/LinePrimitiveComponent.h"
 #include "Components/TrianglePrimitiveComponent.h"
+#include "TestBuildConfig.h"
 #ifdef OCTARINE_HAS_GAME_MODULE
 #include "Components/HealthComponent.h"
 #include "Engine/GameModuleHooks.h"
@@ -553,7 +554,7 @@ void TestComponentAccessorsInputXyCollisionCacheAndTypedManifest(sol::state& lua
 }
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(LuaBehaviorTest) {
   // Logger::Init wires the lua_logger_ that Logger::LogLua / Logger::InfoLua dereference.
   // Without it, the bound Lua `log` / `log_i` functions crash on null logger.
   Logger::Init();

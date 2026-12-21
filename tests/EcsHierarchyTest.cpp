@@ -27,7 +27,7 @@ bool NearVec(const glm::vec2 got, const glm::vec2 want, const float eps = 1e-3f)
 }
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(EcsHierarchyTest) {
   // SetParent wires both directions of the hierarchy and bumps the generation.
   {
     Registry registry;

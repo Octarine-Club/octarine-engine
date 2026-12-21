@@ -20,6 +20,7 @@
 #include "Lua/LuaBindingContext.h"
 #include "Lua/Modules/GameModuleLuaBinding.h"
 #include "Renderer/Renderer.h"
+#include "TestHarness.h"
 
 namespace {
 
@@ -936,7 +937,7 @@ void TestDebugOverlayToggleKeyInFrameLoop() {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(UserSettingsTest) {
   Logger::Init();
 
   TestDefaults();

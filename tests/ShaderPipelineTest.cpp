@@ -695,7 +695,7 @@ void TestBakeShaderTargetFilter() {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(ShaderPipelineTest) {
   Logger::Init();
   TestCatalogPlatformShaderFilter();
   TestShadercValidateMetaRejections();

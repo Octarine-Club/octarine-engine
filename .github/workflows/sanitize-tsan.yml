@@ -79,7 +79,11 @@ jobs:
         uses: hendrikmuhs/ccache-action@v1
         with:
           key: linux-player-debug-tsan
-          max-size: 250M
+          max-size: 1G
+
+      - name: Configure ccache PCH sloppiness
+        shell: bash
+        run: echo "CCACHE_SLOPPINESS=pch_defines,time_macros" >> "$GITHUB_ENV"
 
       - name: Configure CMake
         run: cmake --preset player-debug -DOCTARINE_SANITIZE=tsan -DOCTARINE_ENABLE_TESTS=ON

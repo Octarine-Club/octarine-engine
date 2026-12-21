@@ -7,6 +7,7 @@
 #include <string>
 
 #include "Project/ProjectIni.h"
+#include "TestHarness.h"
 
 using octarine::project::ProjectIni;
 
@@ -27,7 +28,7 @@ bool Contains(const std::vector<std::string>& v, const std::string& needle) {
 }
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(ProjectIniTest) {
   // Happy path: every known key parses + lands on the matching field.
   {
     const std::string body =

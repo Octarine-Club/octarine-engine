@@ -32,6 +32,8 @@
 #include "Lua/Modules/RegisterAllModules.h"
 #include "Systems/InputSystem.h"
 #include "Systems/ScriptSystem.h"
+#include "TestBuildConfig.h"
+#include "TestHarness.h"
 
 namespace {
 int g_failures = 0;
@@ -58,7 +60,7 @@ bool TableHasFunction(sol::state& lua, const std::string& table, const std::stri
 }
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(LuaApiSmokeTest) {
   // Logger::Init brings up the dual main/lua spdlog sinks. ScriptHotReload calls
   // Logger::ErrorLua on failed reloads; without Init the lua sink shared_ptr is null and the
   // call AVs. Real binary calls this from Main; tests must do it explicitly.

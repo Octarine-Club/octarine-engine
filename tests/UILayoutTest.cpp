@@ -4867,7 +4867,7 @@ void TestDeclarativeOxmlMaterialIdBindings() {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(UILayoutTest) {
   TestRenderKeySizeAndTextSortOrder();
   TestUnitsMarginsAndSpaceBetween();
   TestIntrinsicAutoSizingAndVisibility();

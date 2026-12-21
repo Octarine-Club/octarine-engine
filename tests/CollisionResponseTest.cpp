@@ -165,7 +165,7 @@ glm::vec2 RealBounceVelocity(int k) {
 }
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(CollisionResponseTest) {
   // --- Part 1: scaffold parity — serial (threshold=MAX) vs parallel (threshold=0), identical input.
   // Counts span the realistic threshold boundary (2048), a ragged non-multiple of the pool width
   // (1001, 2503), and tiny sizes that still split when forced parallel.

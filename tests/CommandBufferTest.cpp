@@ -256,7 +256,7 @@ void TestDeterministicPlaybackOrderAndClearCaptures() {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(CommandBufferTest) {
   TestBasicPlayback();
   TestOverflowBuffer();
   TestDuplicateDestruction();

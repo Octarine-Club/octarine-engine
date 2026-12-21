@@ -8,10 +8,29 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace octarine::test {
 
 inline int g_failures = 0;
+
+using SuiteFn = int (*)();
+
+struct SuiteEntry {
+  const char* name;
+  SuiteFn fn;
+};
+
+inline std::vector<SuiteEntry>& GetSuites() {
+  static std::vector<SuiteEntry> suites;
+  return suites;
+}
+
+struct SuiteRegistrar {
+  SuiteRegistrar(const char* name, SuiteFn fn) { GetSuites().push_back({name, fn}); }
+};
+
+inline void ResetFailures() { g_failures = 0; }
 
 inline void Check(const bool cond, const std::string& what) {
   if (cond) {
@@ -49,3 +68,8 @@ inline int ReportSummary(const std::string& suiteName) {
 }
 
 }  // namespace octarine::test
+
+#define OCTARINE_TEST_SUITE(SuiteName)                                                                             \
+  static int RunTestSuite_##SuiteName();                                                                           \
+  static const ::octarine::test::SuiteRegistrar kRegisterSuite_##SuiteName(#SuiteName, &RunTestSuite_##SuiteName); \
+  static int RunTestSuite_##SuiteName()

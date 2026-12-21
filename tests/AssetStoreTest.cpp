@@ -44,7 +44,7 @@ bool WritePng(const std::string& path, const unsigned char r, const unsigned cha
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(AssetStoreTest) {
   Logger::Init();
 
   // Headless render target: a software renderer over a plain surface needs no window, no GPU,

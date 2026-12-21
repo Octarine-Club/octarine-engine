@@ -16,7 +16,7 @@
 
 using octarine::test::Check;
 
-int main() {
+OCTARINE_TEST_SUITE(DebugMenuRegistryTest) {
   using namespace octarine::debug;
 
   std::cout << "[DebugMenuRegistry] Basic Registration & Defaults\n";

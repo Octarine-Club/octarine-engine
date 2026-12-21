@@ -91,7 +91,7 @@ uint64_t RunFuzzSimulation(uint32_t seed, int entityCount, int tickCount, bool s
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(SimulationFuzzTest) {
   // Test 1: Metamorphic Fuzz Run
   {
     const uint64_t hash1 = RunFuzzSimulation(1337, 20, 30);

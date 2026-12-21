@@ -64,7 +64,7 @@ class HeadlessScenarioRunner {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(ScenarioRunnerTest) {
   // Test 1: Multi-Tick Deterministic Scenario
   {
     auto makeScenario = []() {

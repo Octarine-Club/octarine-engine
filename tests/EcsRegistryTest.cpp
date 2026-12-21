@@ -31,7 +31,7 @@ struct Health {
 };
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(EcsRegistryTest) {
   // Add / Has / Get round-trip.
   {
     Registry registry;

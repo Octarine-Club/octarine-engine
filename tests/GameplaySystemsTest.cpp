@@ -336,7 +336,7 @@ void TestScriptCollisionSystem() {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(GameplaySystemsTest) {
   TestAnimationSystem();
   TestCameraFollowSystem();
   TestLifetimeSystem();

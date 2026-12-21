@@ -547,7 +547,7 @@ void TestUnbindBranchesAndLuaCoverage() {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(InputSystemTest) {
   TestKeyStateTransitions();
   TestKeyAliasesAndCaseInsensitivity();
   TestActionMapping();
