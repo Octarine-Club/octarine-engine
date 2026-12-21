@@ -184,19 +184,62 @@ jobs:
           arch: x64
 
       # Compiler cache for the engine build (vcpkg deps are already binary-cached separately).
-      # ccache integrates cleanly with GCC/Clang on Linux/macOS; the CMakeLists auto-detects it on
-      # PATH and wires CMAKE_CXX_COMPILER_LAUNCHER. Skipped on Windows/MSVC where ccache support is
-      # weaker. Cache is keyed per platform+preset.
+      # ccache handles Linux/macOS (with PCH sloppiness enabled); sccache handles Windows/MSVC.
       - name: Setup ccache
         if: matrix.platform != 'windows'
         uses: hendrikmuhs/ccache-action@v1
         with:
           key: ${{ matrix.platform }}-${{ matrix.preset }}
-          max-size: 250M
+          max-size: 1G
+
+      - name: Configure ccache PCH sloppiness
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: echo "CCACHE_SLOPPINESS=pch_defines,time_macros" >> "$GITHUB_ENV"
+
+      - name: Setup sccache (Windows)
+        if: matrix.platform == 'windows'
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Configure sccache disk cache (Windows)
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: |
+          sccache_dir="${RUNNER_TEMP}/sccache"
+          mkdir -p "$sccache_dir"
+          if command -v cygpath >/dev/null 2>&1; then
+            sccache_dir="$(cygpath -w "$sccache_dir")"
+          fi
+          echo "SCCACHE_DIR=${sccache_dir}" >> "$GITHUB_ENV"
+          echo "SCCACHE_CACHE_SIZE=500M" >> "$GITHUB_ENV"
+
+      - name: Restore/save sccache disk cache (Windows)
+        if: matrix.platform == 'windows'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-windows-${{ matrix.preset }}-${{ github.sha }}
+          restore-keys: |
+            sccache-windows-${{ matrix.preset }}-
+            sccache-windows-
 
       - name: Configure CMake
         shell: bash
-        run: cmake --preset ${{ matrix.preset }} ${{ matrix.preset == 'player-debug' && '-DOCTARINE_ENABLE_TESTS=ON -DOCTARINE_WARNINGS_AS_ERRORS=ON' || '' }}
+        run: |
+          extra=()
+          if [ "${{ matrix.preset }}" = "player-debug" ]; then
+            extra+=(-DOCTARINE_ENABLE_TESTS=ON -DOCTARINE_WARNINGS_AS_ERRORS=ON)
+          fi
+          if [ "${{ matrix.platform }}" = "windows" ]; then
+            extra+=(
+              -DCMAKE_C_COMPILER_LAUNCHER=sccache
+              -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+              -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
+              -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+              -DOCTARINE_ENABLE_PCH=OFF
+            )
+          fi
+          cmake --preset "${{ matrix.preset }}" "${extra[@]}"
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -212,6 +255,11 @@ jobs:
 
       - name: Build
         run: cmake --build build/${{ matrix.preset }} --config ${{ contains(matrix.preset, 'debug') && 'Debug' || 'Release' }} --parallel
+
+      - name: Show sccache stats (Windows)
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: sccache --show-stats
 
       - name: Verify Linux audio linkage (no static ALSA, dynamic dlopen only)
         if: matrix.platform == 'linux'
@@ -345,7 +393,7 @@ jobs:
         run: |
           paths="generated/lua_api.smoke.lua generated/components.json generated/modules.json"
           if ! git diff --quiet -- $paths; then
-            echo "::error::One of $paths drifted. Run OctarineLuaApiTest (player-debug preset) locally and commit the regenerated files."
+            echo "::error::One of $paths drifted. Run 'ctest --test-dir build/player-debug -R LuaApiSmokeTest' locally and commit the regenerated files."
             git diff -- $paths | head -400
             exit 1
           fi
@@ -412,7 +460,7 @@ jobs:
             -DOCTARINE_GAME_MODULE_DIR="${GITHUB_WORKSPACE}/examples/minimal-native-module" \
             -DVCPKG_INSTALLED_DIR="${GITHUB_WORKSPACE}/build/player-debug/vcpkg_installed"
           cmake --build build/minimal-native-module \
-            --target OctarineEngine OctarineLuaBehaviorTest octarine_game_module_tests --parallel
+            --target OctarineEngine OctarineEngineTests octarine_game_module_tests --parallel
           ctest --test-dir build/minimal-native-module \
             -R "(MinimalNativeModuleTest|LuaBehaviorTest)" --output-on-failure
 
@@ -465,7 +513,11 @@ jobs:
         uses: hendrikmuhs/ccache-action@v1
         with:
           key: linux-player-debug-asan
-          max-size: 250M
+          max-size: 1G
+
+      - name: Configure ccache PCH sloppiness
+        shell: bash
+        run: echo "CCACHE_SLOPPINESS=pch_defines,time_macros" >> "$GITHUB_ENV"
 
       - name: Configure CMake
         run: cmake --preset asan-ubsan
@@ -516,7 +568,11 @@ jobs:
         uses: hendrikmuhs/ccache-action@v1
         with:
           key: linux-player-debug-coverage
-          max-size: 250M
+          max-size: 1G
+
+      - name: Configure ccache PCH sloppiness
+        shell: bash
+        run: echo "CCACHE_SLOPPINESS=pch_defines,time_macros" >> "$GITHUB_ENV"
 
       - name: Configure CMake
         run: cmake --preset player-debug -DOCTARINE_ENABLE_COVERAGE=ON -DOCTARINE_ENABLE_TESTS=ON

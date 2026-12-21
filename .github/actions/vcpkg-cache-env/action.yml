@@ -1,11 +1,17 @@
 name: Export vcpkg binary cache env
 description: |
   Caches vcpkg binary archives via actions/cache@v4 and pre-populates the
-  lua-5.5.1.tar.gz source archive with retries to avoid transient lua.org SSL
-  and timeout failures.
+  pinned Lua source archive with mirror fallback and SHA512 verification to
+  avoid transient lua.org SSL and timeout failures.
 
-  Used by workflows that run `cmake --preset` against the vcpkg toolchain
-  (build.yml, package.yml, benchmark.yml).
+  Used by engine workflows (build.yml, package.yml, benchmark.yml) and
+  downstream game workflows by passing `engine-dir`.
+
+inputs:
+  engine-dir:
+    description: 'Relative path to the Octarine Engine checkout directory'
+    required: false
+    default: '.'
 
 runs:
   using: composite
@@ -38,30 +44,50 @@ runs:
       with:
         path: |
           ${{ runner.temp }}/vcpkg-bincache
-          ${{ runner.temp }}/vcpkg-downloads/lua-5.5.1.tar.gz
-        key: vcpkg-${{ runner.os }}-${{ env.VCPKG_CACHE_ABI }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlay-ports/**', 'cmake/vcpkg-overlay-triplets/**', 'cmake/gcc15-slp-workaround.cmake') }}
+          ${{ runner.temp }}/vcpkg-downloads/lua-*.tar.gz
+        key: vcpkg-${{ runner.os }}-${{ env.VCPKG_CACHE_ABI }}-${{ hashFiles(format('{0}/vcpkg.json', inputs.engine-dir), format('{0}/vcpkg-configuration.json', inputs.engine-dir), format('{0}/vcpkg-overlay-ports/**', inputs.engine-dir), format('{0}/cmake/vcpkg-overlay-triplets/**', inputs.engine-dir), format('{0}/cmake/gcc15-slp-workaround.cmake', inputs.engine-dir)) }}
         restore-keys: |
           vcpkg-${{ runner.os }}-${{ env.VCPKG_CACHE_ABI }}-
-    - name: Pre-fetch and verify Lua 5.5.1 tarball
+    - name: Pre-fetch and verify Lua source tarball
       shell: bash
+      env:
+        ENGINE_DIR: ${{ inputs.engine-dir }}
       run: |
         dl_dir="${RUNNER_TEMP}/vcpkg-downloads"
-        tarball="$dl_dir/lua-5.5.1.tar.gz"
-        expected_sha512="1c8cb3d7194732d7685f80a30e0804cb24dc6aee1f8d1383bb9fd5d0699b84c70b823e686555dfa8fd61a32f32c0c687a8419ff4aa285f39d4f3bf3d5cd635c0"
+        lua_ver="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${ENGINE_DIR}/vcpkg-overlay-ports/lua/vcpkg.json" | tr -d '\r' | head -n 1)"
+        expected_sha512="$(awk '/^[[:space:]]*SHA512[[:space:]]+/ { print $2; exit }' "${ENGINE_DIR}/vcpkg-overlay-ports/lua/portfile.cmake" | tr -d '\r')"
+        if [ -z "$lua_ver" ] || [ "${#expected_sha512}" -ne 128 ]; then
+          echo "::error::Failed to parse Lua version ($lua_ver) or SHA512 ($expected_sha512) from ${ENGINE_DIR}/vcpkg-overlay-ports/lua"
+          exit 1
+        fi
+        tarball="$dl_dir/lua-${lua_ver}.tar.gz"
+        echo "Ensuring verified Lua ${lua_ver} archive at $tarball"
 
         verify_lua_tarball() {
           [ -f "$tarball" ] || return 1
-          actual="$(python3 -c "import hashlib, sys; print(hashlib.sha512(open(sys.argv[1], 'rb').read()).hexdigest())" "$tarball")"
+          if command -v sha512sum >/dev/null 2>&1; then
+            actual="$(sha512sum < "$tarball" | awk '{print $1}')"
+          elif command -v shasum >/dev/null 2>&1; then
+            actual="$(shasum -a 512 < "$tarball" | awk '{print $1}')"
+          else
+            actual="$(python3 -c "import hashlib, sys; print(hashlib.sha512(open(sys.argv[1], 'rb').read()).hexdigest())" "$tarball")"
+          fi
           [ "$actual" = "$expected_sha512" ]
         }
 
         if ! verify_lua_tarball; then
-          rm -f "$tarball"
-          curl -fL --connect-timeout 15 --max-time 60 --retry 8 --retry-all-errors --retry-delay 5 \
-            "https://www.lua.org/ftp/lua-5.5.1.tar.gz" \
-            -o "$tarball"
+          for url in \
+            "https://www.lua.org/ftp/lua-${lua_ver}.tar.gz" \
+            "https://sources.buildroot.net/lua/lua-${lua_ver}.tar.gz"; do
+            rm -f "$tarball"
+            if curl -fL --connect-timeout 15 --max-time 60 --retry 6 --retry-all-errors --retry-delay 5 "$url" -o "$tarball"; then
+              if verify_lua_tarball; then
+                break
+              fi
+            fi
+          done
           if ! verify_lua_tarball; then
-            echo "::error::Failed to verify SHA512 of downloaded $tarball"
+            echo "::error::Failed to download and verify SHA512 of $tarball"
             rm -f "$tarball"
             exit 1
           fi
