@@ -48,7 +48,7 @@ struct OrderRecorder {
 };
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(EventBusTest) {
   // Emit invokes a subscribed handler with the forwarded payload.
   {
     EventBus bus;

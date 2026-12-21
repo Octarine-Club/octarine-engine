@@ -54,7 +54,7 @@ void TestCustomMaterialHairlineTopology() {
 }
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(RenderQueueStatsTest) {
   // Test 1: Empty queue
   {
     RenderQueue queue(16);

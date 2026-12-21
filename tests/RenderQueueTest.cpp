@@ -923,7 +923,7 @@ void TestExtremeDepthAndNegativeLayerClamp() {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(RenderQueueTest) {
   const void* texA = g_texMemA;
   const void* texB = g_texMemB;
 

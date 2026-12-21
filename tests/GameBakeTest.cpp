@@ -35,13 +35,14 @@
 #include "Systems/RenderTextSystem.h"
 #include "Systems/ScriptSystem.h"
 #include "Systems/TilemapSystem.h"
+#include "TestBuildConfig.h"
 #include "TestHarness.h"
 #include "UI/UIRuntime.h"
 
 using octarine::test::Check;
 using octarine::test::CheckEq;
 
-int main() {
+OCTARINE_TEST_SUITE(GameBakeTest) {
   // Bake calls Logger::Info widely (works without Init via spdlog's default), but the bound
   // Lua log_i / log_e in the startup script dereference lua_logger_ which Init sets up.
   Logger::Init();

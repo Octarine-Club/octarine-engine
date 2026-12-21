@@ -265,7 +265,7 @@ void TestLua55EdgeCasesAndLegacyRejection() {
 }
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(CryptoTest) {
   Logger::Init();
   std::cout << "[crypto: Fnv1a64 & HashPath]\n";
   {

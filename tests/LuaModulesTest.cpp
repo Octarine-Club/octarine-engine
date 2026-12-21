@@ -19,6 +19,7 @@
 #include "Game/EngineContext.h"
 #include "Game/Game.h"
 #include "Game/GameConfig.h"
+#include "General/EnvVar.h"
 #include "General/FileSandbox.h"
 #include "General/Logger.h"
 #include "General/SaveStore.h"
@@ -1122,18 +1123,38 @@ void TestRenderTargetSizeLayerYSortAndVerifyFailed(sol::state& lua, Game& game) 
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(LuaModulesTest) {
   Logger::Init();
 
-  // Set isolated temporary save directory for tests
+  // Set isolated temporary save directory for tests and restore env var on exit
+  struct ScopedSavePathEnv {
+    std::optional<std::string> prevVal;
+    explicit ScopedSavePathEnv(const std::string& val) : prevVal(octarine::GetEnvOpt("OCTARINE_SAVE_PATH")) {
+#if defined(_WIN32)
+      _putenv_s("OCTARINE_SAVE_PATH", val.c_str());
+#else
+      setenv("OCTARINE_SAVE_PATH", val.c_str(), 1);
+#endif
+    }
+    ~ScopedSavePathEnv() {
+#if defined(_WIN32)
+      _putenv_s("OCTARINE_SAVE_PATH", prevVal.has_value() ? prevVal->c_str() : "");
+#else
+      if (prevVal.has_value()) {
+        setenv("OCTARINE_SAVE_PATH", prevVal->c_str(), 1);
+      } else {
+        unsetenv("OCTARINE_SAVE_PATH");
+      }
+#endif
+    }
+    ScopedSavePathEnv(const ScopedSavePathEnv&) = delete;
+    ScopedSavePathEnv& operator=(const ScopedSavePathEnv&) = delete;
+  };
+
   const std::string testSaveDir = (std::filesystem::temp_directory_path() / "octarine_test_save").string();
   std::filesystem::remove_all(testSaveDir);
   std::filesystem::create_directories(testSaveDir);
-#if defined(_WIN32)
-  _putenv_s("OCTARINE_SAVE_PATH", testSaveDir.c_str());
-#else
-  setenv("OCTARINE_SAVE_PATH", testSaveDir.c_str(), 1);
-#endif
+  ScopedSavePathEnv scopedSavePath(testSaveDir);
 
   Game game;
   game.GetRegistry()->Set<GameConfig>(GameConfig{});

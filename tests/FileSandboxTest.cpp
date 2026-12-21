@@ -220,7 +220,7 @@ void TestStorageModule(LuaBindingContext& host, const std::filesystem::path& sav
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(FileSandboxTest) {
   Logger::Init();
 
   const auto testRoot = std::filesystem::temp_directory_path() / "octarine-file-sandbox-test";

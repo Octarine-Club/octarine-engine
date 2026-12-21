@@ -624,7 +624,7 @@ void TestSchemaVersionGuard(const std::filesystem::path& root) {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(SaveStoreTest) {
   Logger::Init();
   const auto testRoot = std::filesystem::temp_directory_path() / "octarine-save-store-test";
   std::filesystem::remove_all(testRoot);

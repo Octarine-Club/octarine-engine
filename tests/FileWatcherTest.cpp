@@ -37,7 +37,7 @@ void BumpMtime(const fs::path& p) {
 }
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(FileWatcherTest) {
   const fs::path dir = fs::temp_directory_path() / "octarine-filewatcher-test";
   std::error_code ec;
   fs::remove_all(dir, ec);

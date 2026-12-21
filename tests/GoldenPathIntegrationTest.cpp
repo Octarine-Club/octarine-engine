@@ -43,7 +43,7 @@ struct CollisionTracker {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(GoldenPathIntegrationTest) {
   // Scenario 1: Golden Path Simulation Pipeline (Integration -> Transform -> Collision)
   {
     Registry registry;

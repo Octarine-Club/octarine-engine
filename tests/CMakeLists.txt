@@ -6,12 +6,16 @@ enable_testing()
 
 function(octarine_apply_test_warnings TARGET)
     if (MSVC)
-        target_compile_options(${TARGET} PRIVATE /W4 /permissive- /MP /EHsc /bigobj /wd4201 /wd5321)
+        target_compile_options(${TARGET} PRIVATE /W4 /permissive- /EHsc /bigobj /wd4201 /wd5321)
+        if (NOT CMAKE_GENERATOR MATCHES "Ninja")
+            target_compile_options(${TARGET} PRIVATE /MP)
+        endif ()
         if (OCTARINE_WARNINGS_AS_ERRORS)
             target_compile_options(${TARGET} PRIVATE /WX)
         else ()
             target_compile_options(${TARGET} PRIVATE $<IF:$<CONFIG:Debug>,,/WX>)
         endif ()
+        target_compile_options(${TARGET} PRIVATE $<IF:$<CONFIG:Debug>,,/arch:AVX2>)
     else ()
         target_compile_options(${TARGET} PRIVATE -Wall -Wextra)
         if (OCTARINE_WARNINGS_AS_ERRORS)
@@ -19,16 +23,51 @@ function(octarine_apply_test_warnings TARGET)
         else ()
             target_compile_options(${TARGET} PRIVATE $<IF:$<CONFIG:Debug>,,-Werror>)
         endif ()
+        if (ANDROID)
+            target_compile_options(${TARGET} PRIVATE $<IF:$<CONFIG:Debug>,,-ffast-math>)
+        else ()
+            target_compile_options(${TARGET} PRIVATE
+                    $<IF:$<CONFIG:Debug>,,${OCTARINE_ARCH_FLAG} -ffast-math>
+                    $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_COMPILER_WORKAROUND_FLAGS}>
+            )
+        endif ()
+        target_compile_options(${TARGET} PRIVATE
+                $<$<NOT:$<CONFIG:Debug>>:-ffunction-sections>
+                $<$<NOT:$<CONFIG:Debug>>:-fdata-sections>
+                $<$<NOT:$<CONFIG:Debug>>:-fvisibility=hidden>
+                $<$<NOT:$<CONFIG:Debug>>:-fvisibility-inlines-hidden>
+        )
+    endif ()
+endfunction()
+
+function(octarine_apply_test_pch TARGET)
+    if (OCTARINE_ENABLE_PCH AND NOT OCTARINE_ENABLE_LINTING AND TARGET octarine_pch_anchor)
+        # Match octarine_pch_anchor's -fPIC macro environment (__PIC__=2, no __PIE__) on Linux.
+        if (NOT MSVC)
+            target_compile_options(${TARGET} PRIVATE -fPIC)
+        endif ()
+        target_precompile_headers(${TARGET} REUSE_FROM octarine_pch_anchor)
+    endif ()
+endfunction()
+
+function(octarine_register_suite_test RUNNER_TARGET CTEST_NAME)
+    cmake_parse_arguments(ARG "" "" "LABELS" ${ARGN})
+    add_test(NAME ${CTEST_NAME} COMMAND ${RUNNER_TARGET} ${CTEST_NAME})
+    if (ARG_LABELS)
+        set_tests_properties(${CTEST_NAME} PROPERTIES LABELS "${ARG_LABELS}")
+    endif ()
+    if (OCTARINE_ENABLE_COVERAGE)
+        set_tests_properties(${CTEST_NAME} PROPERTIES
+                ENVIRONMENT "LLVM_PROFILE_FILE=${CMAKE_BINARY_DIR}/profraw/%p-%m.profraw")
     endif ()
 endfunction()
 
 # -----------------------------------------------------------------------------
-# Test Registration Helpers
+# Legacy Standalone Test Registration Helpers (used by isolated & example tests)
 # -----------------------------------------------------------------------------
 
-# Generic test helper
 function(octarine_add_test TARGET CTEST_NAME)
-    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;DEFINES;INCLUDES" ${ARGN})
+    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;DEFINES;INCLUDES;LABELS" ${ARGN})
     add_executable(${TARGET} ${ARG_SOURCES})
     if (ARG_DEFINES)
         target_compile_definitions(${TARGET} PRIVATE ${ARG_DEFINES})
@@ -40,20 +79,16 @@ function(octarine_add_test TARGET CTEST_NAME)
         target_link_libraries(${TARGET} PRIVATE ${ARG_LIBS})
     endif ()
     octarine_apply_test_warnings(${TARGET})
-    if (NOT MSVC)
-        target_compile_options(${TARGET} PRIVATE
-                $<$<NOT:$<CONFIG:Debug>>:-fvisibility=hidden>
-                $<$<NOT:$<CONFIG:Debug>>:-fvisibility-inlines-hidden>
-        )
-    endif ()
     add_test(NAME ${CTEST_NAME} COMMAND ${TARGET})
+    if (ARG_LABELS)
+        set_tests_properties(${CTEST_NAME} PROPERTIES LABELS "${ARG_LABELS}")
+    endif ()
     if (OCTARINE_ENABLE_COVERAGE)
         set_tests_properties(${CTEST_NAME} PROPERTIES
                 ENVIRONMENT "LLVM_PROFILE_FILE=${CMAKE_BINARY_DIR}/profraw/%p-%m.profraw")
     endif ()
 endfunction()
 
-# Engine-spanning test helper (links octarine_engine)
 function(octarine_add_engine_test TARGET CTEST_NAME SOURCE)
     octarine_add_test(${TARGET} ${CTEST_NAME}
             SOURCES ${SOURCE}
@@ -63,7 +98,6 @@ function(octarine_add_engine_test TARGET CTEST_NAME SOURCE)
     target_include_directories(${TARGET} PRIVATE "${PROJECT_SOURCE_DIR}/tests")
 endfunction()
 
-# Core ECS test helper (links octarine_core directly)
 function(octarine_add_core_test EXE_NAME CTEST_NAME SOURCE)
     add_executable(${EXE_NAME} ${SOURCE})
     target_include_directories(${EXE_NAME} PRIVATE
@@ -80,83 +114,124 @@ function(octarine_add_core_test EXE_NAME CTEST_NAME SOURCE)
 endfunction()
 
 # -----------------------------------------------------------------------------
-# Core ECS & Systems Tests
+# Generated Test Config Header (avoids per-TU -D macro divergence on PCH reuse)
 # -----------------------------------------------------------------------------
 
-octarine_add_core_test(OctarineEcsTest EcsRegistryTest EcsRegistryTest.cpp)
-octarine_add_core_test(OctarineEcsHierarchyTest EcsHierarchyTest EcsHierarchyTest.cpp)
-octarine_add_core_test(OctarineCommandBufferTest CommandBufferTest CommandBufferTest.cpp)
-octarine_add_core_test(OctarineEcsPropertyFuzzTest EcsPropertyFuzzTest EcsPropertyFuzzTest.cpp)
-octarine_add_engine_test(OctarineGameplaySystemsTest GameplaySystemsTest GameplaySystemsTest.cpp)
-octarine_add_engine_test(OctarineAudioSystemsTest AudioSystemsTest AudioSystemsTest.cpp)
-octarine_add_engine_test(OctarineInputSystemTest InputSystemTest InputSystemTest.cpp)
-octarine_add_core_test(OctarineSystemLogicTest SystemLogicTest SystemLogicTest.cpp)
-octarine_add_core_test(OctarineCollisionResponseTest CollisionResponseTest CollisionResponseTest.cpp)
-octarine_add_core_test(OctarineKDTreeCollisionSystemTest KDTreeCollisionSystemTest KDTreeCollisionSystemTest.cpp)
-octarine_add_engine_test(OctarineLayoutInvariantsTest LayoutInvariantsTest LayoutInvariantsTest.cpp)
-octarine_add_engine_test(OctarineZeroAllocFrameTest ZeroAllocFrameTest ZeroAllocFrameTest.cpp)
-octarine_add_engine_test(OctarineRenderQueueStatsTest RenderQueueStatsTest RenderQueueStatsTest.cpp)
-
-if (TARGET octarine_game_module AND EXISTS "${OCTARINE_GAME_MODULE_DIR}/tests/CMakeLists.txt")
-    add_subdirectory("${OCTARINE_GAME_MODULE_DIR}/tests" GameModuleTests)
-    get_directory_property(_game_module_test_targets DIRECTORY "${OCTARINE_GAME_MODULE_DIR}/tests" BUILDSYSTEM_TARGETS)
-    if (_game_module_test_targets)
-        add_custom_target(octarine_game_module_tests DEPENDS ${_game_module_test_targets})
-    endif ()
+set(OCTARINE_ASSET_TEST_FIXTURE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/assets")
+set(OCTARINE_BAKE_FIXTURE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/bake-project")
+set(OCTARINE_LUA_API_SMOKE_OUTPUT "${PROJECT_SOURCE_DIR}/generated/lua_api.smoke.lua")
+set(OCTARINE_LUA_API_COMPONENTS_OUTPUT "${PROJECT_SOURCE_DIR}/generated/components.json")
+set(OCTARINE_LUA_API_MODULES_OUTPUT "${PROJECT_SOURCE_DIR}/generated/modules.json")
+if (TARGET octarine_game_module)
+    set(OCTARINE_HAS_GAME_MODULE 1)
+else ()
+    unset(OCTARINE_HAS_GAME_MODULE)
 endif ()
-octarine_add_test(OctarineStateInspectorTest StateInspectorTest
-        SOURCES StateInspectorTest.cpp
-        INCLUDES "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/libs"
-        LIBS octarine_core
-)
-octarine_add_test(OctarineGoldenPathIntegrationTest GoldenPathIntegrationTest
-        SOURCES GoldenPathIntegrationTest.cpp
-        INCLUDES "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/libs"
-        LIBS octarine_core
-)
-octarine_add_test(OctarineSimulationFuzzTest SimulationFuzzTest
-        SOURCES SimulationFuzzTest.cpp
-        INCLUDES "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/libs"
-        LIBS octarine_core
-)
-octarine_add_test(OctarineScenarioRunnerTest ScenarioRunnerTest
-        SOURCES ScenarioRunnerTest.cpp
-        INCLUDES "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/libs"
-        LIBS octarine_core
-)
-
-octarine_add_test(OctarineEventBusTest EventBusTest
-        SOURCES EventBusTest.cpp
-        INCLUDES "${CMAKE_SOURCE_DIR}/src"
-        LIBS octarine_core
-)
-
-octarine_add_test(OctarineCryptoTest CryptoTest
-        SOURCES CryptoTest.cpp
-        INCLUDES "${CMAKE_SOURCE_DIR}/src"
-        LIBS octarine_assets octarine_core ${LUA_LIBRARIES}
+configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/TestBuildConfig.h.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/TestBuildConfig.h"
+        @ONLY
 )
 
 # -----------------------------------------------------------------------------
-# Asset Pipeline & Storage Tests
+# Consolidated Core Test Runner (links octarine_core + ZLIB)
 # -----------------------------------------------------------------------------
 
-octarine_add_engine_test(OctarineAssetPipelineTest AssetPipelineTest AssetPipelineTest.cpp
-        DEFINES ASSET_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/assets"
+set(OCTARINE_CORE_TEST_FILES
+        EcsRegistryTest.cpp
+        EcsHierarchyTest.cpp
+        CommandBufferTest.cpp
+        EcsPropertyFuzzTest.cpp
+        SystemLogicTest.cpp
+        CollisionResponseTest.cpp
+        KDTreeCollisionSystemTest.cpp
+        StateInspectorTest.cpp
+        GoldenPathIntegrationTest.cpp
+        SimulationFuzzTest.cpp
+        ScenarioRunnerTest.cpp
+        EventBusTest.cpp
+        AssetRefcounterTest.cpp
+        ProjectIniTest.cpp
+        SaveEnvelopeTest.cpp
+        SaveStoreTest.cpp
+        FileWatcherTest.cpp
 )
 
-octarine_add_engine_test(OctarineAssetStoreTest AssetStoreTest AssetStoreTest.cpp)
-
-octarine_add_test(OctarineAssetRefcounterTest AssetRefcounterTest
-        SOURCES AssetRefcounterTest.cpp
-        INCLUDES "${PROJECT_SOURCE_DIR}/src"
+add_executable(OctarineCoreTests TestRunnerMain.cpp ${OCTARINE_CORE_TEST_FILES})
+target_include_directories(OctarineCoreTests PRIVATE
+        "${PROJECT_SOURCE_DIR}/src"
+        "${PROJECT_SOURCE_DIR}/libs"
+        "${PROJECT_SOURCE_DIR}/tests"
 )
+target_link_libraries(OctarineCoreTests PRIVATE octarine_core ZLIB::ZLIB)
+octarine_apply_test_warnings(OctarineCoreTests)
+octarine_apply_test_pch(OctarineCoreTests)
+
+foreach (_src IN LISTS OCTARINE_CORE_TEST_FILES)
+    get_filename_component(_suite "${_src}" NAME_WE)
+    octarine_register_suite_test(OctarineCoreTests ${_suite})
+endforeach ()
+
+# -----------------------------------------------------------------------------
+# Consolidated Engine Test Runner (links octarine_engine)
+# -----------------------------------------------------------------------------
+
+set(OCTARINE_ENGINE_TEST_FILES
+        GameplaySystemsTest.cpp
+        AudioSystemsTest.cpp
+        InputSystemTest.cpp
+        LayoutInvariantsTest.cpp
+        RenderQueueStatsTest.cpp
+        CryptoTest.cpp
+        AssetPipelineTest.cpp
+        AssetStoreTest.cpp
+        SceneSwapStressTest.cpp
+        LuaApiSmokeTest.cpp
+        LuaBehaviorTest.cpp
+        LuaModulesTest.cpp
+        LuaTableSerializerTest.cpp
+        ParserRobustnessTest.cpp
+        HotReloadTest.cpp
+        FileSandboxTest.cpp
+        UserSettingsTest.cpp
+        GameBakeTest.cpp
+        RenderQueueTest.cpp
+        GpuRenderStateTest.cpp
+        ShaderPipelineTest.cpp
+        TilemapSystemTest.cpp
+        UILayoutTest.cpp
+        DebugMenuRegistryTest.cpp
+        DebugThemeTest.cpp
+        EngineIconTest.cpp
+)
+if (NOT OCTARINE_SHIPPED)
+    list(APPEND OCTARINE_ENGINE_TEST_FILES DevListenServerTest.cpp)
+endif ()
+
+add_executable(OctarineEngineTests TestRunnerMain.cpp ${OCTARINE_ENGINE_TEST_FILES})
+target_include_directories(OctarineEngineTests PRIVATE
+        "${PROJECT_SOURCE_DIR}/tests"
+        "${CMAKE_CURRENT_BINARY_DIR}"
+)
+target_link_libraries(OctarineEngineTests PRIVATE octarine_engine)
+octarine_apply_test_warnings(OctarineEngineTests)
+octarine_apply_test_pch(OctarineEngineTests)
+
+foreach (_src IN LISTS OCTARINE_ENGINE_TEST_FILES)
+    get_filename_component(_suite "${_src}" NAME_WE)
+    octarine_register_suite_test(OctarineEngineTests ${_suite})
+endforeach ()
+
+# -----------------------------------------------------------------------------
+# Intentionally Standalone Tests (global operator new / shipped ODR isolation)
+# -----------------------------------------------------------------------------
+
+octarine_add_engine_test(OctarineZeroAllocFrameTest ZeroAllocFrameTest ZeroAllocFrameTest.cpp)
+octarine_apply_test_pch(OctarineZeroAllocFrameTest)
 
 # Dedicated shipped-semantics asset layer (OCTARINE_SHIPPED=ON, OCTARINE_ALLOW_LOOSE_ASSETS=OFF)
 # so ShippedPakSmokeTest exercises the exact shipped OpenAssetIO / AssetCatalog / DecryptLuaBytes
 # branches even when ctest runs under the player-debug or asan-ubsan presets.
-# Compiles the required octarine_core sources with OCTARINE_SHIPPED directly instead of linking
-# non-shipped octarine_core, avoiding ODR collisions (e.g., MSVC LNK2005 on Logger::Info).
 set(_octarine_shipped_test_sources
         "${PROJECT_SOURCE_DIR}/src/AssetManager/AssetCatalog.cpp"
         "${PROJECT_SOURCE_DIR}/src/AssetManager/AssetManager.cpp"
@@ -215,75 +290,26 @@ octarine_add_test(OctarineShippedPakSmokeTest ShippedPakSmokeTest
         LIBS octarine_assets_shipped_test
 )
 
-octarine_add_engine_test(OctarineSceneSwapStressTest SceneSwapStressTest SceneSwapStressTest.cpp)
-
 # -----------------------------------------------------------------------------
-# Lua & Scripting Tests
+# Optional Downstream Game Module Tests + Unified Meta-Target
 # -----------------------------------------------------------------------------
 
-octarine_add_engine_test(OctarineLuaApiTest LuaApiSmokeTest LuaApiSmokeTest.cpp
-        DEFINES
-            LUA_API_SMOKE_OUTPUT="${CMAKE_SOURCE_DIR}/generated/lua_api.smoke.lua"
-            LUA_API_COMPONENTS_OUTPUT="${CMAKE_SOURCE_DIR}/generated/components.json"
-            LUA_API_MODULES_OUTPUT="${CMAKE_SOURCE_DIR}/generated/modules.json"
+set(_octarine_all_test_targets
+        OctarineCoreTests
+        OctarineEngineTests
+        OctarineZeroAllocFrameTest
+        OctarineShippedPakSmokeTest
 )
 
-octarine_add_engine_test(OctarineLuaBehaviorTest LuaBehaviorTest LuaBehaviorTest.cpp)
-if (TARGET octarine_game_module)
-    target_compile_definitions(OctarineLuaBehaviorTest PRIVATE OCTARINE_HAS_GAME_MODULE)
+if (TARGET octarine_game_module AND EXISTS "${OCTARINE_GAME_MODULE_DIR}/tests/CMakeLists.txt")
+    add_subdirectory("${OCTARINE_GAME_MODULE_DIR}/tests" GameModuleTests)
+    get_directory_property(_game_module_test_targets DIRECTORY "${OCTARINE_GAME_MODULE_DIR}/tests" BUILDSYSTEM_TARGETS)
+    if (_game_module_test_targets)
+        add_custom_target(octarine_game_module_tests DEPENDS ${_game_module_test_targets})
+        list(APPEND _octarine_all_test_targets octarine_game_module_tests)
+    endif ()
 endif ()
 
-octarine_add_engine_test(OctarineLuaModulesTest LuaModulesTest LuaModulesTest.cpp)
-octarine_add_engine_test(OctarineLuaTableSerializerTest LuaTableSerializerTest LuaTableSerializerTest.cpp)
-octarine_add_engine_test(OctarineParserRobustnessTest ParserRobustnessTest ParserRobustnessTest.cpp)
-octarine_add_engine_test(OctarineHotReloadTest HotReloadTest HotReloadTest.cpp)
-
-octarine_add_test(OctarineFileSandboxTest FileSandboxTest
-        SOURCES FileSandboxTest.cpp
-        LIBS octarine_lua
-)
-
-# -----------------------------------------------------------------------------
-# Subsystems & Tooling Tests
-# -----------------------------------------------------------------------------
-
-octarine_add_test(OctarineProjectIniTest ProjectIniTest
-        SOURCES ProjectIniTest.cpp
-        INCLUDES "${CMAKE_SOURCE_DIR}/src"
-        LIBS octarine_core
-)
-
-octarine_add_core_test(OctarineSaveEnvelopeTest SaveEnvelopeTest SaveEnvelopeTest.cpp)
-target_link_libraries(OctarineSaveEnvelopeTest PRIVATE ZLIB::ZLIB)
-octarine_add_core_test(OctarineSaveStoreTest SaveStoreTest SaveStoreTest.cpp)
-
-octarine_add_engine_test(OctarineUserSettingsTest UserSettingsTest UserSettingsTest.cpp)
-
-octarine_add_test(OctarineFileWatcherTest FileWatcherTest
-        SOURCES FileWatcherTest.cpp
-        INCLUDES "${CMAKE_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}"
-        LIBS octarine_core
-)
-
-octarine_add_engine_test(OctarineGameBakeTest GameBakeTest GameBakeTest.cpp
-        DEFINES BAKE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/bake-project"
-)
-
-octarine_add_engine_test(OctarineRenderQueueTest RenderQueueTest RenderQueueTest.cpp)
-octarine_add_engine_test(OctarineGpuRenderStateTest GpuRenderStateTest GpuRenderStateTest.cpp)
-octarine_add_engine_test(OctarineShaderPipelineTest ShaderPipelineTest ShaderPipelineTest.cpp)
-octarine_add_engine_test(OctarineTilemapSystemTest TilemapSystemTest TilemapSystemTest.cpp)
-octarine_add_engine_test(OctarineUILayoutTest UILayoutTest UILayoutTest.cpp)
-octarine_add_engine_test(OctarineDebugMenuRegistryTest DebugMenuRegistryTest DebugMenuRegistryTest.cpp)
-octarine_add_engine_test(OctarineDebugThemeTest DebugThemeTest DebugThemeTest.cpp)
-octarine_add_engine_test(OctarineEngineIconTest EngineIconTest EngineIconTest.cpp)
-
-if (NOT OCTARINE_SHIPPED)
-    octarine_add_test(OctarineDevListenServerTest DevListenServerTest
-            SOURCES DevListenServerTest.cpp
-            INCLUDES "${CMAKE_SOURCE_DIR}/src"
-            LIBS octarine_engine
-    )
-endif ()
+add_custom_target(octarine_all_tests DEPENDS ${_octarine_all_test_targets})
 
 message(STATUS "Octarine: Tests ENABLED")

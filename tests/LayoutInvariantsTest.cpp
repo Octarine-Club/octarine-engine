@@ -136,7 +136,7 @@ static_assert(kUsableSpace == kChunkSize, "kUsableSpace must equal kChunkSize");
 static_assert(sizeof(decltype(RenderKey::sortKey)) == 8, "RenderKey::sortKey must be exactly 64 bits");
 static_assert(sizeof(RenderKey) == 80, "RenderKey must be exactly 80 bytes for contiguous radix sorting");
 
-int main() {
+OCTARINE_TEST_SUITE(LayoutInvariantsTest) {
   // 1. Field Offsets in GlobalTransformComponent
   Check(offsetof(GlobalTransformComponent, position) == 0, "GlobalTransformComponent::position offset == 0");
   Check(offsetof(GlobalTransformComponent, scale) == 8, "GlobalTransformComponent::scale offset == 8");

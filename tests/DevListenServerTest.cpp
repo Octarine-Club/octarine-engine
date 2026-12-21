@@ -39,6 +39,8 @@ constexpr socket_t kInvalidSocket = -1;
 #include <thread>
 #include <vector>
 
+#include "TestHarness.h"
+
 namespace {
 int g_failures = 0;
 
@@ -137,7 +139,7 @@ std::string RoundTrip(std::uint16_t port, std::uint32_t op, const std::string& b
 }
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(DevListenServerTest) {
 #ifdef _WIN32
   WSADATA wsadata{};
   ::WSAStartup(MAKEWORD(2, 2), &wsadata);

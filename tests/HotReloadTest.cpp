@@ -99,7 +99,7 @@ void TestScriptHotReloadWorkflow() {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(HotReloadTest) {
   Logger::Init();
   TestScriptHotReloadWorkflow();
   return octarine::test::ReportSummary("OctarineHotReloadTest");

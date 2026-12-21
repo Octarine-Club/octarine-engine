@@ -1464,7 +1464,7 @@ void TestWorldPostBloomAndRawTextureHeadless() {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(GpuRenderStateTest) {
   Logger::Init();
   TestMaterialRegistryLifecycleAndSlotExhaustion();
   TestMaterialUniformUpdatesAndBounds();

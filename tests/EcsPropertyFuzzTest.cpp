@@ -208,7 +208,7 @@ void RunDifferentialFuzzTest(uint32_t seed, size_t numOperations) {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(EcsPropertyFuzzTest) {
   RunDifferentialFuzzTest(1337, 50000);
   return octarine::test::ReportSummary("OctarineEcsPropertyFuzzTest");
 }

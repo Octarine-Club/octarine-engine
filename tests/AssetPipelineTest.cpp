@@ -30,6 +30,8 @@
 #include "AssetManager/SceneAssetScanner.h"
 #include "AssetManager/TextureAtlasBaker.h"
 #include "Game/GameConfig.h"
+#include "TestBuildConfig.h"
+#include "TestHarness.h"
 #include "stb/stb_image_write.h"  // header-only; IMPL lives in AtlasBaker.cpp
 
 namespace {
@@ -45,7 +47,7 @@ void Check(const bool condition, const std::string& what) {
 }
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(AssetPipelineTest) {
   std::cout << "[metadata] default-fill\n";
 
   // Texture: no sidecar value + no project default -> nearest, no atlas.

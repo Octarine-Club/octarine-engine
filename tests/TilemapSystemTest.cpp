@@ -1956,7 +1956,7 @@ void TestTilemapMaterialLuaBindings() {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(TilemapSystemTest) {
   Logger::Init();
 
   TestNegativeCoordinateMath();

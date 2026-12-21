@@ -6,7 +6,7 @@
 
 using octarine::test::Check;
 
-int main() {
+OCTARINE_TEST_SUITE(DebugThemeTest) {
 #ifdef OCTARINE_WITH_IMGUI
   std::printf("[DebugTheme] Octarine Discworld yellowish-purple palette verification\n");
 

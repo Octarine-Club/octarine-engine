@@ -9,7 +9,7 @@
 
 using octarine::test::Check;
 
-int main() {
+OCTARINE_TEST_SUITE(StateInspectorTest) {
   // Test 1: DumpSummary on empty and populated registry
   {
     Registry registry;

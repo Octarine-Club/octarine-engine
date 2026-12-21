@@ -250,7 +250,7 @@ void TestLdtkParserRobustness() {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(ParserRobustnessTest) {
   TestIniParserRobustness();
   TestOxmlParserRobustness();
   TestOssParserRobustness();

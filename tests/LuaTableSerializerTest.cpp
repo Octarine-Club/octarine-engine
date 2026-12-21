@@ -366,7 +366,7 @@ void TestPureDataDeserializeEscapes() {
 
 }  // namespace
 
-int main() {
+OCTARINE_TEST_SUITE(LuaTableSerializerTest) {
   TestBasicSerialization();
   TestCycleDetection();
   TestMaxDepthLimit();
