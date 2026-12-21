@@ -136,6 +136,22 @@ def check_cmake_parity() -> list[str]:
         if test_file.name not in tests_cmake_text:
             violations.append(f"tests/{test_file.name} is missing from tests/CMakeLists.txt")
 
+    pkg_key_match = re.search(
+        r"if\s*\(\s*OCTARINE_PACKAGE_KEY\s*\)(.*?)endif\s*\(\s*\)",
+        src_cmake_text,
+        flags=re.DOTALL,
+    )
+    pkg_key_block = pkg_key_match.group(1) if pkg_key_match else ""
+    key_header_re = re.compile(r'^\s*#\s*include\s*"Crypto/(?:KeyDerivation|LuaProtect)\.h"', re.MULTILINE)
+    for cpp_file in sorted(SRC_DIR.rglob("*.cpp")):
+        rel = cpp_file.relative_to(SRC_DIR).as_posix()
+        text = cpp_file.read_text(encoding="utf-8", errors="ignore")
+        if key_header_re.search(text) and rel not in pkg_key_block:
+            violations.append(
+                f"src/{rel} includes Crypto/KeyDerivation.h or Crypto/LuaProtect.h "
+                f"but is missing from the OCTARINE_PACKAGE_KEY block in src/CMakeLists.txt"
+            )
+
     return violations
 
 

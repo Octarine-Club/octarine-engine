@@ -40,8 +40,7 @@
         "OCTARINE_SANITIZE": "asan",
         "OCTARINE_ENABLE_PCH": "OFF",
         "OCTARINE_ENABLE_LTO": "OFF",
-        "OCTARINE_ENABLE_TESTS": "ON",
-        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer"
+        "OCTARINE_ENABLE_TESTS": "ON"
       }
     },
     {

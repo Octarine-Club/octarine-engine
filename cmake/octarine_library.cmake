@@ -10,9 +10,8 @@
 # add_subdirectory builds. Feature defines (OCTARINE_WITH_IMGUI etc.) come from octarine_core's
 # PUBLIC compile_definitions; consumers pick them up transitively.
 
-function(octarine_library NAME)
-    set(_sources ${ARGN})
-    add_library(${NAME} STATIC ${_sources})
+# Shared compiler standard, include roots, and warning/optimization flags for internal targets.
+function(octarine_apply_target_flags NAME)
     set_target_properties(${NAME} PROPERTIES
             CXX_STANDARD 20
             CXX_STANDARD_REQUIRED ON
@@ -27,16 +26,10 @@ function(octarine_library NAME)
         target_include_directories(${NAME} PUBLIC "$<BUILD_INTERFACE:${LUA_INCLUDE_DIR}>")
     endif ()
 
-    if (OCTARINE_ENABLE_PCH AND NOT OCTARINE_ENABLE_LINTING
-            AND NOT (OCTARINE_DISABLE_GAME_MODULE_PCH AND NAME STREQUAL "octarine_game_module"))
-        target_precompile_headers(${NAME} PRIVATE "${PROJECT_SOURCE_DIR}/src/General/OctarinePch.h")
-    endif ()
-
     if (MSVC)
         target_compile_options(${NAME} PRIVATE
                 /W4
                 /permissive-
-                /MP
                 /bigobj
                 /w14242
                 /w14244
@@ -48,6 +41,9 @@ function(octarine_library NAME)
                 /wd4201
                 /wd5321
         )
+        if (NOT CMAKE_GENERATOR MATCHES "Ninja")
+            target_compile_options(${NAME} PRIVATE /MP)
+        endif ()
         # Warnings-as-errors + AVX2
         if (OCTARINE_WARNINGS_AS_ERRORS)
             target_compile_options(${NAME} PRIVATE /WX)
@@ -85,5 +81,25 @@ function(octarine_library NAME)
                 $<$<NOT:$<CONFIG:Debug>>:-fvisibility=hidden>
                 $<$<NOT:$<CONFIG:Debug>>:-fvisibility-inlines-hidden>
         )
+    endif ()
+endfunction()
+
+function(octarine_library NAME)
+    cmake_parse_arguments(ARG "" "PCH_ANCHOR" "" ${ARGN})
+    set(_sources ${ARG_UNPARSED_ARGUMENTS})
+    add_library(${NAME} STATIC ${_sources})
+    octarine_apply_target_flags(${NAME})
+
+    if (OCTARINE_ENABLE_PCH AND NOT OCTARINE_ENABLE_LINTING
+            AND NOT (OCTARINE_DISABLE_GAME_MODULE_PCH AND NAME STREQUAL "octarine_game_module"))
+        set(_pch_anchor "${ARG_PCH_ANCHOR}")
+        if (NOT _pch_anchor)
+            set(_pch_anchor "octarine_pch_anchor")
+        endif ()
+        if (TARGET ${_pch_anchor})
+            target_precompile_headers(${NAME} REUSE_FROM ${_pch_anchor})
+        else ()
+            target_precompile_headers(${NAME} PRIVATE "${PROJECT_SOURCE_DIR}/src/General/OctarinePch.h")
+        endif ()
     endif ()
 endfunction()
