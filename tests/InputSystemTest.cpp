@@ -50,7 +50,7 @@ void TestKeyStateTransitions() {
   Check(!inputSystem.IsKeyReleased("w"), "w not released initially");
 
   // Frame 1: Key Down 'w'
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_W, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_W, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   Check(inputSystem.IsKeyDown("w"), "w is down on first frame");
   Check(inputSystem.IsKeyPressed("w"), "w is pressed (edge) on first frame");
   Check(!inputSystem.IsKeyReleased("w"), "w is not released on first frame");
@@ -62,7 +62,7 @@ void TestKeyStateTransitions() {
   Check(!inputSystem.IsKeyReleased("w"), "w is not released");
 
   // Frame 3: Key Up 'w'
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_W, SDL_KMOD_NONE, false);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_W, static_cast<SDL_Keymod>(SDL_KMOD_NONE), false);
   Check(!inputSystem.IsKeyDown("w"), "w is no longer down after release");
   Check(!inputSystem.IsKeyPressed("w"), "w is not pressed after release");
   Check(inputSystem.IsKeyReleased("w"), "w is released (edge) on release frame");
@@ -83,19 +83,19 @@ void TestKeyAliasesAndCaseInsensitivity() {
   inputSystem.SubscribeToEvents(eventBus, &registry);
 
   // Press "left ctrl" -> "ctrl" alias should match
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_LCTRL, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_LCTRL, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   Check(inputSystem.IsKeyDown("ctrl"), "ctrl alias matches left ctrl");
   Check(inputSystem.IsKeyDown("LEFT CTRL"), "uppercase input matches");
   Check(inputSystem.IsKeyDown("Left Ctrl"), "mixed case input matches");
   Check(inputSystem.IsKeyPressed("ctrl"), "ctrl pressed alias matches");
 
   // Press "return" -> "enter" alias matches
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_RETURN, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_RETURN, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   Check(inputSystem.IsKeyDown("enter"), "enter alias matches return");
   Check(inputSystem.IsKeyDown("return"), "return matches itself");
 
   // Press "escape" -> "esc" alias matches
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   Check(inputSystem.IsKeyDown("esc"), "esc alias matches escape");
 }
 
@@ -114,7 +114,7 @@ void TestActionMapping() {
   Check(!inputSystem.IsActionPressed("jump"), "jump action not pressed initially");
 
   // Press space -> jump active
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   Check(inputSystem.IsActionDown("jump"), "jump action is down via space");
   Check(inputSystem.IsActionPressed("jump"), "jump action is pressed via space");
 
@@ -123,17 +123,17 @@ void TestActionMapping() {
   Check(!inputSystem.IsActionPressed("jump"), "jump action edge cleared");
 
   // Release space -> jump inactive
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, SDL_KMOD_NONE, false);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), false);
   Check(inputSystem.IsActionReleased("jump"), "jump action released via space");
 
   // Unbind 'w' from 'jump'
   inputSystem.Unbind("jump", "w");
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_W, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_W, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   Check(!inputSystem.IsActionDown("jump"), "w does not trigger jump after unbind");
 
   // Unbind entire action
   inputSystem.UnbindAction("jump");
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   Check(!inputSystem.IsActionDown("jump"), "space does not trigger jump after UnbindAction");
 }
 
@@ -206,10 +206,10 @@ void TestLuaScriptCallbacks() {
   inputSystem.AddOnKeyDown(lua["on_key_down"]);
   inputSystem.AddOnKeyUp(lua["on_key_up"]);
 
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   CheckEq(lua["key_down_log"].get<std::string>(), "escape", "on_key_down Lua callback received key");
 
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, SDL_KMOD_NONE, false);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), false);
   CheckEq(lua["key_up_log"].get<std::string>(), "escape", "on_key_up Lua callback received key");
 
   inputSystem.ResetLuaState();
@@ -300,7 +300,7 @@ void TestActionBindingKeyVsGamepadDisambiguation() {
   eventBus->EmitEvent<GamepadButtonEvent>(0, SDL_GAMEPAD_BUTTON_SOUTH, "a", false);
   eventBus->EmitEvent<GamepadButtonEvent>(0, SDL_GAMEPAD_BUTTON_EAST, "b", false);
   eventBus->EmitEvent<GamepadButtonEvent>(0, SDL_GAMEPAD_BUTTON_DPAD_UP, "dpup", false);
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_A, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_A, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
 
   Check(inputSystem.IsActionDown("move_left"), "Keyboard A still triggers move_left");
   Check(!inputSystem.IsActionDown("pad_a_only"), "Keyboard A must not trigger gamepad:a binding");

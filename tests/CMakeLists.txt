@@ -4,9 +4,23 @@
 
 enable_testing()
 
-if (MSVC)
-    add_compile_options(/W4 /permissive- /MP /EHsc /bigobj /wd4201 /wd5321)
-endif ()
+function(octarine_apply_test_warnings TARGET)
+    if (MSVC)
+        target_compile_options(${TARGET} PRIVATE /W4 /permissive- /MP /EHsc /bigobj /wd4201 /wd5321)
+        if (OCTARINE_WARNINGS_AS_ERRORS)
+            target_compile_options(${TARGET} PRIVATE /WX)
+        else ()
+            target_compile_options(${TARGET} PRIVATE $<IF:$<CONFIG:Debug>,,/WX>)
+        endif ()
+    else ()
+        target_compile_options(${TARGET} PRIVATE -Wall -Wextra)
+        if (OCTARINE_WARNINGS_AS_ERRORS)
+            target_compile_options(${TARGET} PRIVATE -Werror)
+        else ()
+            target_compile_options(${TARGET} PRIVATE $<IF:$<CONFIG:Debug>,,-Werror>)
+        endif ()
+    endif ()
+endfunction()
 
 # -----------------------------------------------------------------------------
 # Test Registration Helpers
@@ -25,6 +39,7 @@ function(octarine_add_test TARGET CTEST_NAME)
     if (ARG_LIBS)
         target_link_libraries(${TARGET} PRIVATE ${ARG_LIBS})
     endif ()
+    octarine_apply_test_warnings(${TARGET})
     if (NOT MSVC)
         target_compile_options(${TARGET} PRIVATE
                 $<$<NOT:$<CONFIG:Debug>>:-fvisibility=hidden>
@@ -56,6 +71,7 @@ function(octarine_add_core_test EXE_NAME CTEST_NAME SOURCE)
             "${PROJECT_SOURCE_DIR}/libs"
             "${PROJECT_SOURCE_DIR}/tests")
     target_link_libraries(${EXE_NAME} PRIVATE octarine_core)
+    octarine_apply_test_warnings(${EXE_NAME})
     add_test(NAME ${CTEST_NAME} COMMAND ${EXE_NAME})
     if (OCTARINE_ENABLE_COVERAGE)
         set_tests_properties(${CTEST_NAME} PROPERTIES

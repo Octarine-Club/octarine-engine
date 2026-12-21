@@ -196,7 +196,7 @@ jobs:
 
       - name: Configure CMake
         shell: bash
-        run: cmake --preset ${{ matrix.preset }} ${{ matrix.preset == 'player-debug' && '-DOCTARINE_ENABLE_TESTS=ON' || '' }}
+        run: cmake --preset ${{ matrix.preset }} ${{ matrix.preset == 'player-debug' && '-DOCTARINE_ENABLE_TESTS=ON -DOCTARINE_WARNINGS_AS_ERRORS=ON' || '' }}
 
       - name: Setup Python
         uses: actions/setup-python@v5

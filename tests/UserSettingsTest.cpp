@@ -839,7 +839,7 @@ void TestDebugOverlayToggleKeyInFrameLoop() {
   SetProcessEnvVar("OCTARINE_SAVE_PATH", saveDir.string().c_str());
 
   auto pushKeyDown = [](const SDL_Keycode key, const SDL_Scancode scancode, const bool repeat = false,
-                        const SDL_Keymod mod = SDL_KMOD_NONE) {
+                        const SDL_Keymod mod = static_cast<SDL_Keymod>(SDL_KMOD_NONE)) {
     SDL_Event ev{};
     ev.type = SDL_EVENT_KEY_DOWN;
     ev.key.key = key;
@@ -859,9 +859,9 @@ void TestDebugOverlayToggleKeyInFrameLoop() {
       opts.showDebugGUI = false;
 
       // Repeat and chord-modified key presses must not toggle.
-      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1, true, SDL_KMOD_NONE);
-      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1, false, SDL_KMOD_CTRL);
-      pushKeyDown(SDLK_A, SDL_SCANCODE_A, false, SDL_KMOD_NONE);
+      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1, true, static_cast<SDL_Keymod>(SDL_KMOD_NONE));
+      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1, false, static_cast<SDL_Keymod>(SDL_KMOD_CTRL));
+      pushKeyDown(SDLK_A, SDL_SCANCODE_A, false, static_cast<SDL_Keymod>(SDL_KMOD_NONE));
       game.Step(1.0F / 60.0F);
       Check(!opts.showDebugGUI, "repeat, chord-modified, and non-matching keys do not toggle debug GUI");
 

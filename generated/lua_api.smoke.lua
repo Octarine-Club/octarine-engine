@@ -1974,6 +1974,9 @@ function get_presentation_mode() end
 ---@return integer
 function get_primitive_material(arg1) end
 
+---@return number, number
+function get_render_target_size() end
+
 ---@return integer
 function get_sim_substeps() end
 
@@ -3430,6 +3433,12 @@ function set_headless(arg1) end
 ---@param arg1 boolean
 ---@return boolean
 function set_hot_reload_enabled(arg1) end
+
+---@param arg1 integer
+---@param arg2 boolean
+---@param arg3? number
+---@return boolean
+function set_layer_y_sort(arg1, arg2, arg3) end
 
 ---@param arg1 number
 function set_master_volume(arg1) end

@@ -42,6 +42,10 @@ class LuaBindingContext {
   // Quit() so the override doesn't collide with the static member.
   virtual void RequestQuit() = 0;
 
+  // Record a fatal verification/runtime error so Main returns a non-zero exit code after normal teardown.
+  virtual void MarkFatalError() {}
+  [[nodiscard]] virtual bool HasFatalError() const { return false; }
+
   // Return input focus to the game viewport when debug GUI overlays close.
   virtual void ReturnFocusToGame() {}
 

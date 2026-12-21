@@ -191,7 +191,7 @@ void TestEntityPoolManager() {
   CheckEq(registry.GetComponent<DummyPooledComponent>(e2).value, 42, "Parked entity component reset on re-spawn");
 
   // Spawn when pool is empty calls factory
-  Entity e3 = poolMgr.Spawn(registry, poolId);
+  static_cast<void>(poolMgr.Spawn(registry, poolId));
   CheckEq(factoryCalls, 2UL, "Empty pool calls factory to create new entity");
 
   // Spawning unknown pool throws

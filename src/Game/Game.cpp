@@ -234,11 +234,6 @@ std::optional<RendererBackend> CheckRendererBackendEnv() {
   return std::nullopt;
 }
 
-uint64_t LatestScriptErrorSeq() {
-  const auto errs = Logger::RecentScriptErrors();
-  return errs.empty() ? 0 : errs.back().sequence;
-}
-
 void ApplyHeadlessOptions(EngineOptions& opts) {
   opts.headless = true;
   opts.fpsTarget = 0;
@@ -445,7 +440,7 @@ bool Game::Initialize(const std::string& assetPath) {
   if (!quit_on_error_) {
     quit_on_error_ = CheckFailOnLuaErrorEnv();
   }
-  initial_script_error_seq_ = LatestScriptErrorSeq();
+  initial_error_seq_ = Logger::ErrorSequence();
 
   if (!runtime_.InitSubsystems(headless_)) {
     return false;
@@ -773,9 +768,9 @@ void ShutdownRendererAndRuntime(EngineRuntime& runtime, Renderer* renderer) {
   }
 }
 
-bool ShouldAbortAfterTick(const bool quitOnError, const bool headless, const uint64_t initialScriptErrorSeq,
+bool ShouldAbortAfterTick(const bool quitOnError, const bool headless, const uint64_t initialErrorSeq,
                           const SceneLoader* sceneLoader) {
-  if (quitOnError && LatestScriptErrorSeq() > initialScriptErrorSeq) {
+  if (quitOnError && Logger::ErrorSequence() > initialErrorSeq) {
     return true;
   }
   return sceneLoader != nullptr && sceneLoader->LastLoadFailed() && (quitOnError || headless);
@@ -858,7 +853,7 @@ void Game::Run() {
     // current_tick_ counts simulation steps (not rendered frames), so sub-stepped fast-forward
     // and paused frames are accounted exactly.
     current_tick_ += static_cast<uint64_t>(frame_loop_->Update(deltaTime));
-    if (ShouldAbortAfterTick(quit_on_error_, headless_, initial_script_error_seq_, scene_loader_.get())) {
+    if (has_fatal_error_ || ShouldAbortAfterTick(quit_on_error_, headless_, initial_error_seq_, scene_loader_.get())) {
       has_fatal_error_ = true;
       s_is_running_ = false;
       break;
@@ -890,7 +885,7 @@ void Game::StepTicks(const uint32_t count, const float deltaTime) {
       cfg->GetEngineOptions().stepFrame = true;
     }
     current_tick_ += static_cast<uint64_t>(frame_loop_->Update(deltaTime));
-    if (ShouldAbortAfterTick(quit_on_error_, headless_, initial_script_error_seq_, scene_loader_.get())) {
+    if (has_fatal_error_ || ShouldAbortAfterTick(quit_on_error_, headless_, initial_error_seq_, scene_loader_.get())) {
       has_fatal_error_ = true;
       s_is_running_ = false;
     }
@@ -1146,7 +1141,7 @@ void Game::RegisterRenderAndAudioSystems(const SystemId scriptSystemId) {
 #endif
   if (gameConfig.HasLoadedConfig() && !isUiPreviewMode) {
     if (!LoadGame(lua, assetManager, gameConfig) || (scene_loader_ && scene_loader_->LastLoadFailed()) ||
-        (quit_on_error_ && LatestScriptErrorSeq() > initial_script_error_seq_)) {
+        (quit_on_error_ && Logger::ErrorSequence() > initial_error_seq_)) {
       has_fatal_error_ = true;
       s_is_running_ = false;
     }

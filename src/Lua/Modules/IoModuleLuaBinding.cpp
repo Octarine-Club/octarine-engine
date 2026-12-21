@@ -17,6 +17,7 @@
 #include "General/Logger.h"
 #include "Lua/LuaBindingContext.h"
 #include "Lua/LuaSchemaRegistry.h"
+#include "Lua/LuaTraceback.h"
 
 namespace {
 using octarine::lua_schema::LuaSchemaRegistry;
@@ -151,23 +152,28 @@ bool ExecuteImportModule(lua_State* L, const std::string& fullPath, const AssetM
 
   const std::string chunkName = "@" + fullPath;
   const char* loadMode = wasScrambledOct ? "b" : "t";
+  lua_pushcfunction(L, &octarine::lua_util::LuaTracebackHandler);
+  const int msghIdx = lua_gettop(L);
   const int loadRc = luaL_loadbufferx(L, bytes->data(), bytes->size(), chunkName.c_str(), loadMode);
   std::fill(bytes->begin(), bytes->end(), '\0');
   bytes->clear();
   if (loadRc != LUA_OK) {
     const std::string err = lua_tostring(L, -1) ? lua_tostring(L, -1) : "syntax error";
     lua_pop(L, 1);
+    lua_remove(L, msghIdx);
     outError = "import load '" + fullPath + "': " + err;
     return false;
   }
 
-  if (lua_pcall(L, 0, 1, 0) != LUA_OK) {
+  if (lua_pcall(L, 0, 1, msghIdx) != LUA_OK) {
     const std::string err = lua_tostring(L, -1) ? lua_tostring(L, -1) : "runtime error";
     lua_pop(L, 1);
+    lua_remove(L, msghIdx);
     outError = "import run '" + fullPath + "': " + err;
     return false;
   }
 
+  lua_remove(L, msghIdx);
   sol::object ret = sol::stack::pop<sol::object>(L);
   outResult = (!ret.valid() || ret == sol::lua_nil) ? sol::make_object(L, true) : ret;
   return true;

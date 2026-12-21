@@ -609,8 +609,14 @@ void TestSpriteAndTextCaches() {
   if (sdlRenderer != nullptr) {
     SDL_Surface* sA = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_RGBA32);
     SDL_Surface* sB = SDL_CreateSurface(16, 16, SDL_PIXELFORMAT_RGBA32);
-    am.GetCatalog().InsertOrReplace(CatalogEntry{AssetType::Texture, "tex_a", ""});
-    am.GetCatalog().InsertOrReplace(CatalogEntry{AssetType::Texture, "tex_b", ""});
+    CatalogEntry entryA{};
+    entryA.type = AssetType::Texture;
+    entryA.id = "tex_a";
+    CatalogEntry entryB{};
+    entryB.type = AssetType::Texture;
+    entryB.id = "tex_b";
+    am.GetCatalog().InsertOrReplace(entryA);
+    am.GetCatalog().InsertOrReplace(entryB);
     SDL_Texture* rawA = SDL_CreateTextureFromSurface(sdlRenderer, sA);
     SDL_Texture* rawB = SDL_CreateTextureFromSurface(sdlRenderer, sB);
     SDL_DestroySurface(sA);
@@ -1316,6 +1322,27 @@ int main() {
     CheckEq(moved.ClearGeneration(), static_cast<std::uint64_t>(1), "ClearGeneration preserved across move ctor");
     moved.Clear();
     CheckEq(moved.ClearGeneration(), static_cast<std::uint64_t>(2), "ClearGeneration increments after move");
+  }
+
+  std::cout << "[renderer] ComputeCompositeSize resolves software renderer output and null fallback\n";
+  {
+    const auto [fallbackW, fallbackH] = Renderer::ComputeCompositeSize(1280, 720, nullptr, PresentationMode::Expand);
+    Check(std::abs(fallbackW - 1280.0F) < 1e-3F && std::abs(fallbackH - 720.0F) < 1e-3F,
+          "ComputeCompositeSize falls back to logical size when SDL_Renderer is null");
+
+    SDL_Surface* surf = SDL_CreateSurface(640, 360, SDL_PIXELFORMAT_RGBA32);
+    SDL_Renderer* sdlRenderer = surf != nullptr ? SDL_CreateSoftwareRenderer(surf) : nullptr;
+    Check(sdlRenderer != nullptr, "software renderer created for ComputeCompositeSize test");
+    if (sdlRenderer != nullptr) {
+      const auto [lbW, lbH] = Renderer::ComputeCompositeSize(1280, 720, sdlRenderer, PresentationMode::Letterbox);
+      Check(std::abs(lbW - 640.0F) < 1e-3F && std::abs(lbH - 360.0F) < 1e-3F,
+            "ComputeCompositeSize resolves Letterbox composite size on software renderer");
+      const auto [expW, expH] = Renderer::ComputeCompositeSize(1280, 720, sdlRenderer, PresentationMode::Expand);
+      Check(std::abs(expW - 640.0F) < 1e-3F && std::abs(expH - 360.0F) < 1e-3F,
+            "ComputeCompositeSize resolves Expand composite size on software renderer");
+      SDL_DestroyRenderer(sdlRenderer);
+    }
+    SDL_DestroySurface(surf);
   }
 
   return octarine::test::ReportSummary("RenderQueueTest");

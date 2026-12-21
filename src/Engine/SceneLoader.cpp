@@ -209,9 +209,9 @@ void SceneLoader::LoadScene(const std::string& scenePath) {
       }
 
       // 3. Try to call a 'run' or 'load' or 'setup' function if present
-      sol::optional<sol::function> runFunc = sceneTable["run"];
-      if (!runFunc) runFunc = sceneTable["load"].get<sol::optional<sol::function>>();
-      if (!runFunc) runFunc = sceneTable["setup"].get<sol::optional<sol::function>>();
+      sol::optional<sol::protected_function> runFunc = sceneTable["run"];
+      if (!runFunc) runFunc = sceneTable["load"].get<sol::optional<sol::protected_function>>();
+      if (!runFunc) runFunc = sceneTable["setup"].get<sol::optional<sol::protected_function>>();
 
       if (runFunc && runFunc->valid()) {
         Logger::Info("Found 'run/load/setup' function in scene table. Calling it...");
@@ -222,12 +222,12 @@ void SceneLoader::LoadScene(const std::string& scenePath) {
           entryFuncFailed = true;
         }
       }
-    } else if (result[0].is<sol::function>()) {
+    } else if (result[0].is<sol::protected_function>()) {
       // No scene table to scan up front. The returned function spawns the scene (and may
       // call acquire_scene_assets, which tracks its ids via TrackSceneAssets). Run it, then
       // release the previous scene's assets - shared ids it already re-acquired survive.
       Logger::Info("Scene script returned a function. Calling it...");
-      sol::function sceneFunc = result[0].as<sol::function>();
+      sol::protected_function sceneFunc = result[0].as<sol::protected_function>();
       auto funcResult = sceneFunc();
       if (!funcResult.valid()) {
         sol::error err = funcResult;

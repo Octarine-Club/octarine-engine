@@ -33,7 +33,9 @@ class EntityPoolManager {
 
     pools_[arch_id] = PoolDef{
         std::move(factory),
-        [](Registry& reg, const Entity e) { ((reg.GetComponent<Ts>(e) = Ts{}), ...); },
+        []([[maybe_unused]] Registry& reg, [[maybe_unused]] const Entity e) {
+          ((reg.GetComponent<Ts>(e) = Ts{}), ...);
+        },
     };
     free_lists_[arch_id].push_back(sample);
     return arch_id;

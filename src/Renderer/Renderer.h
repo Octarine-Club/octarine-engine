@@ -92,6 +92,11 @@ class Renderer {
   [[nodiscard]] static SDL_FRect ComputeCompositeRect(int sceneW, int sceneH, int windowW, int windowH,
                                                       PresentationMode mode);
 
+  // Resolves the composited render-target pixel dimensions for `logicalW` x `logicalH` under `mode`,
+  // falling back to logical dimensions when `sdlRenderer` is null or output size is unavailable.
+  [[nodiscard]] static std::pair<float, float> ComputeCompositeSize(int logicalW, int logicalH,
+                                                                    SDL_Renderer* sdlRenderer, PresentationMode mode);
+
   // Phase 4: flip. SDL_RenderPresent stays inside Renderer so the engine has exactly one
   // present site per frame.
   void Present(SDL_Renderer* sdlRenderer) const;
