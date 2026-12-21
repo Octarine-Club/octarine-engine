@@ -3,10 +3,13 @@
 #include <string>
 
 #include "Debug/DebugMenuRegistry.h"
+#include "Debug/DebugShortcut.h"
+#include "Debug/Panels/DebugLuaConsolePanel.h"
 #include "Debug/SystemProfilerTracker.h"
 #include "ECS/Entity.h"
 #include "ECS/Registry.h"
 #include "Game/Game.h"
+#include "General/Logger.h"
 #include "Lua/Modules/DevModuleLuaBinding.h"
 #include "Lua/Modules/RegisterAllModules.h"
 #include "TestHarness.h"
@@ -165,8 +168,9 @@ int main() {
       dev.set_panel_open("test_lua_panel", true)
       assert(dev.is_panel_open("test_lua_panel"), "panel opened via Lua")
 
+      local toggle_val = true
       dev.register_action("Game/ActionFromLua", function() end)
-      dev.register_toggle("Game/ToggleFromLua", function() return true end, function(v) end)
+      dev.register_toggle("Game/ToggleFromLua", function() return toggle_val end, function(v) toggle_val = v end, "F9")
       dev.watch("LuaHP", function() return 100 end)
     )");
 
@@ -176,6 +180,9 @@ int main() {
     Check(debugReg.IsPanelOpen("test_lua_panel"), "Lua panel is open");
     Check(!debugReg.Actions().empty(), "Lua action registered in DebugMenuRegistry");
     Check(!debugReg.Toggles().empty(), "Lua toggle registered in DebugMenuRegistry");
+    Check(debugReg.Toggles()[0].getter(), "Lua toggle getter returns initial true");
+    debugReg.Toggles()[0].setter(false);
+    Check(!debugReg.Toggles()[0].getter(), "Lua toggle setter updates state to false");
     Check(!debugReg.Watches().empty(), "Lua watch registered in DebugMenuRegistry");
     Check(debugReg.Watches()[0].valueFormatter() == "100", "Lua watch returns formatted string");
 
@@ -245,6 +252,111 @@ int main() {
     Check(reg.GetHoveredEntity() == Entity{}, "ClearHoveredEntity clears entity");
     Check(reg.GetHoveredEntityLabel().empty(), "ClearHoveredEntity clears label");
     Check(reg.GetSelectedEntity() == selectedEnt, "clearing hover preserves selected entity");
+  }
+
+  std::cout << "[DebugMenuRegistry] Custom Categories & Toggle Shortcuts\n";
+  {
+    DebugMenuRegistry reg;
+    reg.RegisterPanel({.id = "game.p", .category = "Game", .title = "G"});
+    reg.RegisterPanel({.id = "combat.p", .category = "Combat", .title = "C"});
+    reg.RegisterAction("Cheats/+500 Obols", [](Registry&) {});
+    reg.RegisterToggle("World/Rings", []() { return false; }, [](bool) {}, false, "F2");
+    reg.RegisterToggle("Cheats/GodMode", []() { return false; }, [](bool) {}, false, "F8");
+    const auto custom = reg.CollectCustomCategories();
+    Check(custom.size() == 2 && custom[0] == "Combat" && custom[1] == "Cheats",
+          "CollectCustomCategories returns non-builtin categories in deterministic order");
+    Check(reg.Toggles()[0].shortcut == "F2" && reg.Toggles()[1].shortcut == "F8", "RegisterToggle stores shortcut");
+  }
+
+  std::cout << "[DebugShortcut] Parsing & Matching\n";
+  {
+    const auto f1 = ParseDebugShortcut("F1");
+    Check(f1.valid && !f1.ctrl && !f1.shift && !f1.alt && f1.key == SDLK_F1, "parses F1");
+    const auto tilde = ParseDebugShortcut("~");
+    Check(tilde.valid && tilde.shift && !tilde.ctrl && tilde.key == SDLK_GRAVE, "parses ~ as Shift+Grave");
+    const auto ctrlShiftS = ParseDebugShortcut("Ctrl+Shift+S");
+    Check(ctrlShiftS.valid && ctrlShiftS.ctrl && ctrlShiftS.shift && !ctrlShiftS.alt && ctrlShiftS.key == SDLK_S,
+          "parses Ctrl+Shift+S");
+    const auto ctrl1 = ParseDebugShortcut("Ctrl+1");
+    Check(ctrl1.valid && ctrl1.ctrl && ctrl1.key == SDLK_1, "parses Ctrl+1");
+    const auto altGrave = ParseDebugShortcut("Alt+`");
+    Check(altGrave.valid && altGrave.alt && altGrave.key == SDLK_GRAVE, "parses Alt+`");
+    const auto namedTab = ParseDebugShortcut("Tab");
+    Check(namedTab.valid && namedTab.key == SDLK_TAB, "parses named SDL key Tab");
+    Check(!ParseDebugShortcut("").valid && !ParseDebugShortcut("Ctrl+").valid && !ParseDebugShortcut("Bogus+A").valid &&
+              !ParseDebugShortcut("NoSuchKeyName").valid && !ParseDebugShortcut("F99999999999").valid,
+          "rejects empty, incomplete, overflowing, or unknown shortcuts");
+
+    SDL_KeyboardEvent ev{};
+    ev.key = SDLK_GRAVE;
+    ev.scancode = SDL_SCANCODE_GRAVE;
+    ev.mod = static_cast<SDL_Keymod>(SDL_KMOD_NONE);
+    Check(!MatchesDebugShortcut(ev, tilde), "unshifted backtick does not match ~ shortcut");
+    ev.mod = static_cast<SDL_Keymod>(SDL_KMOD_LSHIFT);
+    Check(MatchesDebugShortcut(ev, tilde), "Shift+backtick matches ~ shortcut");
+
+    SDL_KeyboardEvent evCtrl1{};
+    evCtrl1.key = SDLK_1;
+    evCtrl1.scancode = SDL_SCANCODE_1;
+    evCtrl1.mod = static_cast<SDL_Keymod>(SDL_KMOD_LCTRL);
+    Check(MatchesDebugShortcut(evCtrl1, ctrl1), "Ctrl+1 matches");
+    evCtrl1.repeat = true;
+    Check(!MatchesDebugShortcut(evCtrl1, ctrl1), "repeat event does not match shortcut");
+#ifdef __APPLE__
+    evCtrl1.repeat = false;
+    evCtrl1.mod = static_cast<SDL_Keymod>(SDL_KMOD_LGUI);
+    Check(MatchesDebugShortcut(evCtrl1, ctrl1), "macOS Cmd+1 matches Ctrl+1 shortcut");
+#else
+    SDL_KeyboardEvent evGuiF1{};
+    evGuiF1.key = SDLK_F1;
+    evGuiF1.scancode = SDL_SCANCODE_F1;
+    evGuiF1.mod = static_cast<SDL_Keymod>(SDL_KMOD_LGUI);
+    Check(!MatchesDebugShortcut(evGuiF1, f1), "non-Apple Super/Win+F1 does not match plain F1 shortcut");
+#endif
+  }
+
+  std::cout << "[DebugLuaConsole] Structured Logger Filtering\n";
+  {
+    Logger::ClearHistory();
+    Logger::Info("engine info");
+    Logger::Warn("engine warn");
+    Logger::Error("engine err");
+    Logger::LogLua("raw lua print");
+    Logger::InfoLua("lua info");
+    Logger::WarnLua("lua warn");
+    Logger::ErrorLua("lua err");
+
+    int legacyCount = 0;
+    Logger::ForEachHistory([&](const std::string&) { ++legacyCount; });
+#ifndef OCTARINE_SHIPPED
+    Check(legacyCount == 7, "ForEachHistory visits all structured history entries");
+#else
+    Check(legacyCount == 5, "ForEachHistory visits shipped history entries");
+#endif
+
+    int countAll = 0;
+    int countErr = 0;
+    int countWarn = 0;
+    int countInfo = 0;
+    int countLua = 0;
+    Logger::ForEachHistoryEntry([&](const Logger::HistoryEntry& entry) {
+      if (MatchesConsoleSeverity(entry, ConsoleSeverityFilter::All)) ++countAll;
+      if (MatchesConsoleSeverity(entry, ConsoleSeverityFilter::Error)) ++countErr;
+      if (MatchesConsoleSeverity(entry, ConsoleSeverityFilter::Warn)) ++countWarn;
+      if (MatchesConsoleSeverity(entry, ConsoleSeverityFilter::Info)) ++countInfo;
+      if (MatchesConsoleSeverity(entry, ConsoleSeverityFilter::Lua)) ++countLua;
+    });
+    Check(countErr == 2, "Error filter matches C++ Error + Lua Error");
+    Check(countWarn == 2, "Warn filter matches C++ Warn + Lua Warn");
+#ifndef OCTARINE_SHIPPED
+    Check(countAll == 7, "All filter matches all 7 history entries");
+    Check(countInfo == 3, "Info filter matches C++ Info + LogLua + InfoLua");
+    Check(countLua == 4, "Lua filter matches LogLua + InfoLua + WarnLua + ErrorLua");
+#else
+    Check(countAll == 5, "All filter matches shipped Warn/Error/LogLua entries");
+    Check(countInfo == 1, "Info filter matches LogLua in shipped builds");
+    Check(countLua == 3, "Lua filter matches LogLua + WarnLua + ErrorLua in shipped builds");
+#endif
   }
 
   return octarine::test::ReportSummary("DebugMenuRegistry");

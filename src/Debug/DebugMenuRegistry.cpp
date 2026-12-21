@@ -17,13 +17,16 @@ std::pair<std::string, std::string> SplitMenuPath(std::string_view path) {
 }  // namespace
 
 void DebugMenuRegistry::RegisterPanel(DebugPanelDescriptor descriptor) {
+  descriptor.parsedShortcut = ParseDebugShortcut(descriptor.shortcut);
   if (auto* existing = FindPanel(descriptor.id)) {
     existing->category = std::move(descriptor.category);
     existing->title = std::move(descriptor.title);
     existing->shortcut = std::move(descriptor.shortcut);
+    existing->parsedShortcut = descriptor.parsedShortcut;
     existing->autoWindow = descriptor.autoWindow;
     existing->isLuaOwned = descriptor.isLuaOwned;
     existing->drawCallback = std::move(descriptor.drawCallback);
+    RebuildCustomCategories();
     return;
   }
 
@@ -32,6 +35,7 @@ void DebugMenuRegistry::RegisterPanel(DebugPanelDescriptor descriptor) {
   }
 
   panels_.push_back(std::move(descriptor));
+  RebuildCustomCategories();
 }
 
 bool DebugMenuRegistry::UnregisterPanel(std::string_view id) {
@@ -40,6 +44,7 @@ bool DebugMenuRegistry::UnregisterPanel(std::string_view id) {
   if (it == panels_.end()) return false;
   persisted_open_states_[it->id] = it->isOpen;
   panels_.erase(it);
+  RebuildCustomCategories();
   return true;
 }
 
@@ -81,13 +86,16 @@ void DebugMenuRegistry::CloseAllPanels() {
 void DebugMenuRegistry::RegisterAction(std::string_view menuPath, std::function<void(Registry&)> callback,
                                        std::string_view shortcut, bool isLuaOwned) {
   auto [cat, lbl] = SplitMenuPath(menuPath);
+  const ParsedDebugShortcut parsed = ParseDebugShortcut(shortcut);
   for (auto& a : actions_) {
     if (a.menuPath == menuPath) {
       a.category = std::move(cat);
       a.label = std::move(lbl);
       a.shortcut = std::string(shortcut);
+      a.parsedShortcut = parsed;
       a.isLuaOwned = isLuaOwned;
       a.callback = std::move(callback);
+      RebuildCustomCategories();
       return;
     }
   }
@@ -96,21 +104,27 @@ void DebugMenuRegistry::RegisterAction(std::string_view menuPath, std::function<
       .category = std::move(cat),
       .label = std::move(lbl),
       .shortcut = std::string(shortcut),
+      .parsedShortcut = parsed,
       .isLuaOwned = isLuaOwned,
       .callback = std::move(callback),
   });
+  RebuildCustomCategories();
 }
 
 void DebugMenuRegistry::RegisterToggle(std::string_view menuPath, std::function<bool()> getter,
-                                       std::function<void(bool)> setter, bool isLuaOwned) {
+                                       std::function<void(bool)> setter, bool isLuaOwned, std::string_view shortcut) {
   auto [cat, lbl] = SplitMenuPath(menuPath);
+  const ParsedDebugShortcut parsed = ParseDebugShortcut(shortcut);
   for (auto& t : toggles_) {
     if (t.menuPath == menuPath) {
       t.category = std::move(cat);
       t.label = std::move(lbl);
+      t.shortcut = std::string(shortcut);
+      t.parsedShortcut = parsed;
       t.isLuaOwned = isLuaOwned;
       t.getter = std::move(getter);
       t.setter = std::move(setter);
+      RebuildCustomCategories();
       return;
     }
   }
@@ -118,10 +132,28 @@ void DebugMenuRegistry::RegisterToggle(std::string_view menuPath, std::function<
       .menuPath = std::string(menuPath),
       .category = std::move(cat),
       .label = std::move(lbl),
+      .shortcut = std::string(shortcut),
+      .parsedShortcut = parsed,
       .isLuaOwned = isLuaOwned,
       .getter = std::move(getter),
       .setter = std::move(setter),
   });
+  RebuildCustomCategories();
+}
+
+void DebugMenuRegistry::RebuildCustomCategories() {
+  static constexpr std::string_view kBuiltIns[] = {"Engine", "ECS", "World", "Assets", "UI", "Game"};
+  custom_categories_.clear();
+  const auto maybeAdd = [&](const std::string& cat) {
+    if (cat.empty()) return;
+    if (std::find(std::begin(kBuiltIns), std::end(kBuiltIns), cat) != std::end(kBuiltIns)) return;
+    if (std::find(custom_categories_.begin(), custom_categories_.end(), cat) == custom_categories_.end()) {
+      custom_categories_.push_back(cat);
+    }
+  };
+  for (const auto& p : panels_) maybeAdd(p.category);
+  for (const auto& t : toggles_) maybeAdd(t.category);
+  for (const auto& a : actions_) maybeAdd(a.category);
 }
 
 void DebugMenuRegistry::RegisterWatch(std::string_view label, std::function<std::string()> formatter, bool isLuaOwned) {
@@ -158,6 +190,7 @@ void DebugMenuRegistry::ClearLuaOwned() {
   std::erase_if(actions_, [](const DebugMenuActionDescriptor& a) { return a.isLuaOwned; });
   std::erase_if(toggles_, [](const DebugMenuToggleDescriptor& t) { return t.isLuaOwned; });
   std::erase_if(watches_, [](const DebugWatchDescriptor& w) { return w.isLuaOwned; });
+  RebuildCustomCategories();
 }
 
 void DebugMenuRegistry::ApplyPersistedOpenState(std::string_view id, bool isOpen) {

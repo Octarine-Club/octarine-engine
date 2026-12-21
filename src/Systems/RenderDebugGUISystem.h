@@ -29,6 +29,7 @@ class RenderDebugGUISystem {
     }
   }
 
+  static void EnsureBuiltInsInstalled(Registry& registry);
   static void Render(Registry* registry, SDL_Renderer* renderer, float deltaTime);
   static inline void ReturnFocusToGame(Registry* registry) {
     if (!registry) return;

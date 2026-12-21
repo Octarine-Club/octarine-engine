@@ -16,15 +16,13 @@ namespace octarine::debug {
 
 namespace {
 
-enum class SeverityFilter : std::uint8_t { All, Info, Warn, Error, Lua };
-
 struct ConsoleState {
   char inputBuf[512] = "";
   std::vector<std::string> commandHistory;
   int historyPos = -1;
   bool autoScroll = true;
   bool scrollToBottom = false;
-  SeverityFilter filter = SeverityFilter::All;
+  ConsoleSeverityFilter filter = ConsoleSeverityFilter::All;
   ImGuiTextFilter textFilter;
   int logLevelIdx = 1;  // default debug
 };
@@ -123,20 +121,11 @@ void ExecuteLuaCommand(Registry& registry, const std::string& command) {
   LogLuaResult(result);
 }
 
-bool MatchesSeverity(const std::string& line, SeverityFilter filter) {
-  if (filter == SeverityFilter::All) return true;
-  if (filter == SeverityFilter::Error && line.find("[error]") != std::string::npos) return true;
-  if (filter == SeverityFilter::Warn && line.find("[warning]") != std::string::npos) return true;
-  if (filter == SeverityFilter::Info && line.find("[info]") != std::string::npos) return true;
-  if (filter == SeverityFilter::Lua && line.find("[lua]") != std::string::npos) return true;
-  return false;
-}
-
-ImVec4 GetLineColor(const std::string& line) {
-  if (line.find("[error]") != std::string::npos) return {1.0f, 0.4f, 0.4f, 1.0f};
-  if (line.find("[warning]") != std::string::npos) return {1.0f, 0.8f, 0.3f, 1.0f};
-  if (line.find("[lua]") != std::string::npos) return {0.5f, 0.9f, 0.5f, 1.0f};
-  if (line.starts_with("> ")) return {0.4f, 0.8f, 1.0f, 1.0f};
+ImVec4 GetEntryColor(const Logger::HistoryEntry& entry) {
+  if (entry.level == Logger::LogLevel::Error) return {1.0f, 0.4f, 0.4f, 1.0f};
+  if (entry.level == Logger::LogLevel::Warn) return {1.0f, 0.8f, 0.3f, 1.0f};
+  if (entry.text.starts_with("> ")) return {0.4f, 0.8f, 1.0f, 1.0f};
+  if (entry.isLua) return {0.5f, 0.9f, 0.5f, 1.0f};
   return {0.85f, 0.85f, 0.85f, 1.0f};
 }
 
@@ -168,26 +157,32 @@ void DrawToolbar(ConsoleState& state) {
   state.textFilter.Draw("Search", 120.0f);
 
   ImGui::SameLine();
-  if (ImGui::RadioButton("All", state.filter == SeverityFilter::All)) state.filter = SeverityFilter::All;
+  if (ImGui::RadioButton("All", state.filter == ConsoleSeverityFilter::All)) state.filter = ConsoleSeverityFilter::All;
   ImGui::SameLine();
-  if (ImGui::RadioButton("Error", state.filter == SeverityFilter::Error)) state.filter = SeverityFilter::Error;
+  if (ImGui::RadioButton("Error", state.filter == ConsoleSeverityFilter::Error)) {
+    state.filter = ConsoleSeverityFilter::Error;
+  }
   ImGui::SameLine();
-  if (ImGui::RadioButton("Warn", state.filter == SeverityFilter::Warn)) state.filter = SeverityFilter::Warn;
+  if (ImGui::RadioButton("Warn", state.filter == ConsoleSeverityFilter::Warn)) {
+    state.filter = ConsoleSeverityFilter::Warn;
+  }
   ImGui::SameLine();
-  if (ImGui::RadioButton("Info", state.filter == SeverityFilter::Info)) state.filter = SeverityFilter::Info;
+  if (ImGui::RadioButton("Info", state.filter == ConsoleSeverityFilter::Info)) {
+    state.filter = ConsoleSeverityFilter::Info;
+  }
   ImGui::SameLine();
-  if (ImGui::RadioButton("Lua", state.filter == SeverityFilter::Lua)) state.filter = SeverityFilter::Lua;
+  if (ImGui::RadioButton("Lua", state.filter == ConsoleSeverityFilter::Lua)) state.filter = ConsoleSeverityFilter::Lua;
 }
 
 void DrawLogStream(ConsoleState& state) {
   const float footerHeight = ImGui::GetStyle().ItemSpacing.y + ImGui::GetFrameHeightWithSpacing();
   if (ImGui::BeginChild("##log_stream", ImVec2(0, -footerHeight), true, ImGuiWindowFlags_HorizontalScrollbar)) {
-    Logger::ForEachHistory([&state](const std::string& line) {
-      if (!MatchesSeverity(line, state.filter)) return;
-      if (!state.textFilter.PassFilter(line.c_str())) return;
+    Logger::ForEachHistoryEntry([&state](const Logger::HistoryEntry& entry) {
+      if (!MatchesConsoleSeverity(entry, state.filter)) return;
+      if (!state.textFilter.PassFilter(entry.text.c_str())) return;
 
-      ImGui::PushStyleColor(ImGuiCol_Text, GetLineColor(line));
-      ImGui::TextUnformatted(line.c_str());
+      ImGui::PushStyleColor(ImGuiCol_Text, GetEntryColor(entry));
+      ImGui::TextUnformatted(entry.text.c_str());
       ImGui::PopStyleColor();
     });
 

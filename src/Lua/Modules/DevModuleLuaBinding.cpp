@@ -103,27 +103,28 @@ void BindActionAndToggleFunctions(sol::table& dev, LuaBindingContext& ctx) {
                                        shortcut.value_or(""), /*isLuaOwned=*/true);
                                  });
 
-  LuaSchemaRegistry::SetFunction(dev, "dev", "register_toggle",
-                                 [&ctx](const std::string& menuPath, const sol::protected_function& getter,
-                                        const sol::protected_function& setter) {
-                                   auto* debugReg = GetDebugRegistry(ctx);
-                                   if (!debugReg || !getter.valid() || !setter.valid()) return;
+  LuaSchemaRegistry::SetFunction(
+      dev, "dev", "register_toggle",
+      [&ctx](const std::string& menuPath, const sol::protected_function& getter, const sol::protected_function& setter,
+             const sol::optional<std::string>& shortcut) {
+        auto* debugReg = GetDebugRegistry(ctx);
+        if (!debugReg || !getter.valid() || !setter.valid()) return;
 
-                                   debugReg->RegisterToggle(
-                                       menuPath,
-                                       [getter]() -> bool {
-                                         auto res = getter();
-                                         return res.valid() && res.get_type() == sol::type::boolean && res.get<bool>();
-                                       },
-                                       [setter](bool enabled) {
-                                         auto res = setter(enabled);
-                                         if (!res.valid()) {
-                                           const auto err = res.get<sol::error>();
-                                           Logger::ErrorLua("dev.register_toggle error: " + std::string(err.what()));
-                                         }
-                                       },
-                                       /*isLuaOwned=*/true);
-                                 });
+        debugReg->RegisterToggle(
+            menuPath,
+            [getter]() -> bool {
+              auto res = getter();
+              return res.valid() && res.get_type() == sol::type::boolean && res.get<bool>();
+            },
+            [setter](bool enabled) {
+              auto res = setter(enabled);
+              if (!res.valid()) {
+                const auto err = res.get<sol::error>();
+                Logger::ErrorLua("dev.register_toggle error: " + std::string(err.what()));
+              }
+            },
+            /*isLuaOwned=*/true, shortcut.value_or(""));
+      });
 }
 
 std::string FormatWatchValue(const sol::protected_function& valueFn) {

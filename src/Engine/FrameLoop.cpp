@@ -48,6 +48,9 @@
 #endif
 
 #ifdef OCTARINE_WITH_IMGUI
+#include "Debug/DebugMenuRegistry.h"
+#include "Debug/DebugShortcut.h"
+#include "Engine/SceneLoader.h"
 #include "Systems/RenderDebugGUISystem.h"
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
@@ -279,7 +282,7 @@ bool FrameLoop::MatchesDebugToggleKey(const SDL_KeyboardEvent& key, const std::s
 }
 
 bool FrameLoop::TryToggleDebugGui(const SDL_KeyboardEvent& key) {
-  constexpr auto kChordMods = static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI);
+  constexpr auto kChordMods = static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_SHIFT);
   if (key.repeat || (key.mod & kChordMods) != 0 || game_ == nullptr || registry_ == nullptr) {
     return false;
   }
@@ -300,6 +303,75 @@ bool FrameLoop::TryToggleDebugGui(const SDL_KeyboardEvent& key) {
     game_->ReturnFocusToGame();
   }
   return true;
+}
+
+namespace {
+bool DispatchPanelShortcut(const SDL_KeyboardEvent& key, EngineOptions& opts,
+                           octarine::debug::DebugMenuRegistry& debugReg) {
+  for (auto& panel : debugReg.Panels()) {
+    if (!panel.parsedShortcut.valid) continue;
+    if (!octarine::debug::MatchesDebugShortcut(key, panel.parsedShortcut)) continue;
+    if (!opts.showDebugGUI) {
+      opts.showDebugGUI = true;
+      panel.isOpen = true;
+    } else {
+      panel.isOpen = !panel.isOpen;
+    }
+    return true;
+  }
+  return false;
+}
+
+bool DispatchToggleShortcut(const SDL_KeyboardEvent& key, octarine::debug::DebugMenuRegistry& debugReg) {
+  return std::ranges::any_of(debugReg.Toggles(), [&](const auto& toggle) {
+    if (!toggle.parsedShortcut.valid || !toggle.getter || !toggle.setter ||
+        !octarine::debug::MatchesDebugShortcut(key, toggle.parsedShortcut)) {
+      return false;
+    }
+    toggle.setter(!toggle.getter());
+    return true;
+  });
+}
+
+bool DispatchActionShortcut(const SDL_KeyboardEvent& key, Registry& registry,
+                            octarine::debug::DebugMenuRegistry& debugReg) {
+  return std::ranges::any_of(debugReg.Actions(), [&](const auto& action) {
+    if (!action.parsedShortcut.valid || !action.callback ||
+        !octarine::debug::MatchesDebugShortcut(key, action.parsedShortcut)) {
+      return false;
+    }
+    action.callback(registry);
+    return true;
+  });
+}
+
+bool DispatchRegisteredDebugShortcut(const SDL_KeyboardEvent& key, Registry& registry, EngineOptions& opts,
+                                     octarine::debug::DebugMenuRegistry& debugReg) {
+  return DispatchPanelShortcut(key, opts, debugReg) || DispatchToggleShortcut(key, debugReg) ||
+         DispatchActionShortcut(key, registry, debugReg);
+}
+}  // namespace
+
+bool FrameLoop::TryDispatchDebugShortcut(const SDL_KeyboardEvent& key) {
+  if (key.repeat || game_ == nullptr || registry_ == nullptr) return false;
+  if (!game_->IsDevMode() && !game_->IsUiPreviewMode()) return false;
+
+  auto& opts = registry_->Get<GameConfig>().GetEngineOptions();
+  if (opts.showDebugGUI && ImGui::GetIO().WantTextInput) return false;
+
+  RenderDebugGUISystem::EnsureBuiltInsInstalled(*registry_);
+  auto* debugReg = registry_->TryGet<octarine::debug::DebugMenuRegistry>();
+  if (debugReg == nullptr) return false;
+
+  static const auto kReloadShortcut = octarine::debug::ParseDebugShortcut("Ctrl+R");
+  if (octarine::debug::MatchesDebugShortcut(key, kReloadShortcut)) {
+    if (auto* loader = registry_->TryGet<SceneLoader*>(); loader != nullptr && *loader != nullptr) {
+      (*loader)->ReloadScene();
+    }
+    return true;
+  }
+
+  return DispatchRegisteredDebugShortcut(key, *registry_, opts, *debugReg);
 }
 #endif
 
@@ -333,7 +405,7 @@ void FrameLoop::ProcessInput() {
 
       case SDL_EVENT_KEY_DOWN:
 #if defined(OCTARINE_WITH_IMGUI) && !defined(OCTARINE_SHIPPED)
-        if (TryToggleDebugGui(event.key)) {
+        if (TryToggleDebugGui(event.key) || TryDispatchDebugShortcut(event.key)) {
           break;
         }
         [[fallthrough]];

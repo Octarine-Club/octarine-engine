@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "Debug/DebugShortcut.h"
 #include "ECS/Entity.h"
 
 class Registry;
@@ -15,10 +16,11 @@ class Registry;
 namespace octarine::debug {
 
 struct DebugPanelDescriptor {
-  std::string id{};         // Stable ID, e.g. "engine.entity_inspector"
-  std::string category{};   // Top menu category: "Engine", "ECS", "World", "Assets", "UI", "Game"
-  std::string title{};      // Window title: "Entity Inspector"
-  std::string shortcut{};   // Optional shortcut hint in menu
+  std::string id{};        // Stable ID, e.g. "engine.entity_inspector"
+  std::string category{};  // Top menu category: "Engine", "ECS", "World", "Assets", "UI", "Game"
+  std::string title{};     // Window title: "Entity Inspector"
+  std::string shortcut{};  // Optional shortcut hint in menu
+  ParsedDebugShortcut parsedShortcut{};
   bool isOpen = false;      // Closed by default; restored from per-project imgui.ini if saved
   bool autoWindow = true;   // Wrap drawCallback in ImGui::Begin(title, &isOpen) / ImGui::End()
   bool isLuaOwned = false;  // Updated in-place on hot-reload; cleared on scene teardown
@@ -30,6 +32,7 @@ struct DebugMenuActionDescriptor {
   std::string category{};  // Parsed top-level menu ("Game")
   std::string label{};     // Parsed item label ("Cheats/Refill Health" or leaf)
   std::string shortcut{};
+  ParsedDebugShortcut parsedShortcut{};
   bool isLuaOwned = false;
   std::function<void(Registry&)> callback{};
 };
@@ -38,6 +41,8 @@ struct DebugMenuToggleDescriptor {
   std::string menuPath{};  // e.g. "Game/Cheats/God Mode"
   std::string category{};
   std::string label{};
+  std::string shortcut{};
+  ParsedDebugShortcut parsedShortcut{};
   bool isLuaOwned = false;
   std::function<bool()> getter{};
   std::function<void(bool)> setter{};
@@ -66,9 +71,10 @@ class DebugMenuRegistry {
   void RegisterAction(std::string_view menuPath, std::function<void(Registry&)> callback,
                       std::string_view shortcut = "", bool isLuaOwned = false);
   void RegisterToggle(std::string_view menuPath, std::function<bool()> getter, std::function<void(bool)> setter,
-                      bool isLuaOwned = false);
+                      bool isLuaOwned = false, std::string_view shortcut = "");
   [[nodiscard]] const std::vector<DebugMenuActionDescriptor>& Actions() const { return actions_; }
   [[nodiscard]] const std::vector<DebugMenuToggleDescriptor>& Toggles() const { return toggles_; }
+  [[nodiscard]] const std::vector<std::string>& CollectCustomCategories() const { return custom_categories_; }
 
   void RegisterWatch(std::string_view label, std::function<std::string()> formatter, bool isLuaOwned = false);
   bool UnregisterWatch(std::string_view label);
@@ -112,10 +118,13 @@ class DebugMenuRegistry {
   void MarkBuiltInsInstalled() { built_ins_installed_ = true; }
 
  private:
+  void RebuildCustomCategories();
+
   std::vector<DebugPanelDescriptor> panels_{};
   std::vector<DebugMenuActionDescriptor> actions_{};
   std::vector<DebugMenuToggleDescriptor> toggles_{};
   std::vector<DebugWatchDescriptor> watches_{};
+  std::vector<std::string> custom_categories_{};
   std::unordered_map<std::string, bool> persisted_open_states_{};
 
   Entity selected_entity_{};

@@ -29,6 +29,7 @@ set(OCTARINE_CORE_SOURCES
         General/SaveStore.cpp
         General/SystemMemory.cpp
         Debug/DebugMenuRegistry.cpp
+        Debug/DebugShortcut.cpp
         Debug/SystemProfilerTracker.cpp
         ECS/Registry.cpp
         ECS/StateInspector.cpp

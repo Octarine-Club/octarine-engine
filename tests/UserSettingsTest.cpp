@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "Components/CameraComponents.h"
+#include "Debug/DebugMenuRegistry.h"
 #include "ECS/Registry.h"
 #include "Game/EngineContext.h"
 #include "Game/Game.h"
@@ -828,7 +829,7 @@ void TestDebugOverlayToggleKeyInFrameLoop() {
     std::ofstream cfgOut(projDir / "config.ini");
     cfgOut << "Title = Debug Toggle Test\n"
            << "StartupScript = main.lua\n"
-           << "DebugOverlayToggleKey = F1\n"
+           << "DebugOverlayToggleKey = F9\n"
            << "FpsTarget = 0\n";
     std::ofstream luaOut(projDir / "main.lua");
     luaOut << "-- minimal startup script for debug toggle test\n";
@@ -859,39 +860,72 @@ void TestDebugOverlayToggleKeyInFrameLoop() {
       opts.showDebugGUI = false;
 
       // Repeat and chord-modified key presses must not toggle.
-      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1, true, static_cast<SDL_Keymod>(SDL_KMOD_NONE));
-      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1, false, static_cast<SDL_Keymod>(SDL_KMOD_CTRL));
+      pushKeyDown(SDLK_F9, SDL_SCANCODE_F9, true, static_cast<SDL_Keymod>(SDL_KMOD_NONE));
+      pushKeyDown(SDLK_F9, SDL_SCANCODE_F9, false, static_cast<SDL_Keymod>(SDL_KMOD_CTRL));
+      pushKeyDown(SDLK_F9, SDL_SCANCODE_F9, false, static_cast<SDL_Keymod>(SDL_KMOD_LSHIFT));
       pushKeyDown(SDLK_A, SDL_SCANCODE_A, false, static_cast<SDL_Keymod>(SDL_KMOD_NONE));
       game.Step(1.0F / 60.0F);
       Check(!opts.showDebugGUI, "repeat, chord-modified, and non-matching keys do not toggle debug GUI");
 
       // Valid toggle key opens overlay, second press closes it and returns focus.
-      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1);
+      pushKeyDown(SDLK_F9, SDL_SCANCODE_F9);
       game.Step(1.0F / 60.0F);
 #if defined(OCTARINE_WITH_IMGUI) && !defined(OCTARINE_SHIPPED)
       Check(opts.showDebugGUI, "DebugOverlayToggleKey opens debug GUI in dev mode");
-      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1);
+      pushKeyDown(SDLK_F9, SDL_SCANCODE_F9);
       game.Step(1.0F / 60.0F);
       Check(!opts.showDebugGUI, "second DebugOverlayToggleKey press closes debug GUI");
+
+      // Registered panel shortcut (built-in F1) auto-opens overlay when hidden, and toggles panel when visible.
+      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1);
+      game.Step(1.0F / 60.0F);
+      Check(opts.showDebugGUI, "built-in F1 panel shortcut auto-opens debug GUI when hidden");
+      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1);
+      game.Step(1.0F / 60.0F);
+
+      // Shift+Grave (~) reaches Lua Console shortcut even when DebugOverlayToggleKey is backtick (`).
+      opts.showDebugGUI = false;
+      opts.debugOverlayToggleKey = "`";
+      pushKeyDown(SDLK_GRAVE, SDL_SCANCODE_GRAVE, false, static_cast<SDL_Keymod>(SDL_KMOD_LSHIFT));
+      game.Step(1.0F / 60.0F);
+      auto* debugReg = game.GetRegistry()->TryGet<octarine::debug::DebugMenuRegistry>();
+      Check(opts.showDebugGUI && debugReg != nullptr && debugReg->IsPanelOpen("engine.lua_console"),
+            "Shift+Grave (~) opens Lua Console instead of being swallowed by backtick toggle key");
+
+      // Registered toggle and action shortcuts + Ctrl+R reload shortcut dispatch cleanly.
+      bool toggleVal = false;
+      int actionCount = 0;
+      if (debugReg != nullptr) {
+        debugReg->RegisterToggle("Test/Flag", [&]() { return toggleVal; }, [&](bool v) { toggleVal = v; }, false, "F6");
+        debugReg->RegisterAction("Test/Act", [&](Registry&) { ++actionCount; }, "F7", false);
+      }
+      pushKeyDown(SDLK_F6, SDL_SCANCODE_F6);
+      pushKeyDown(SDLK_F7, SDL_SCANCODE_F7);
+      pushKeyDown(SDLK_R, SDL_SCANCODE_R, false, static_cast<SDL_Keymod>(SDL_KMOD_LCTRL));
+      game.Step(1.0F / 60.0F);
+      Check(toggleVal && actionCount == 1, "registered toggle and action shortcuts dispatch via FrameLoop");
+      opts.showDebugGUI = false;
+      opts.debugOverlayToggleKey = "F9";
 #endif
 
       // Unrecognized and empty toggle key names disable toggling cleanly.
       opts.debugOverlayToggleKey = "NotARealKeyName";
-      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1);
+      pushKeyDown(SDLK_F9, SDL_SCANCODE_F9);
       game.Step(1.0F / 60.0F);
       Check(!opts.showDebugGUI, "unrecognized DebugOverlayToggleKey does not toggle");
 
       opts.debugOverlayToggleKey.clear();
-      pushKeyDown(SDLK_F1, SDL_SCANCODE_F1);
+      pushKeyDown(SDLK_F9, SDL_SCANCODE_F9);
       game.Step(1.0F / 60.0F);
       Check(!opts.showDebugGUI, "empty DebugOverlayToggleKey does not toggle");
 
-      // Non-dev, non-ui-preview mode ignores toggle key (exercises IsUiPreviewMode()).
-      opts.debugOverlayToggleKey = "F1";
+      // Non-dev, non-ui-preview mode ignores toggle key and shortcuts.
+      opts.debugOverlayToggleKey = "F9";
       game.SetDevMode(false);
+      pushKeyDown(SDLK_F9, SDL_SCANCODE_F9);
       pushKeyDown(SDLK_F1, SDL_SCANCODE_F1);
       game.Step(1.0F / 60.0F);
-      Check(!opts.showDebugGUI, "non-dev mode ignores DebugOverlayToggleKey");
+      Check(!opts.showDebugGUI, "non-dev mode ignores DebugOverlayToggleKey and debug shortcuts");
     }
     game.Destroy();
   }

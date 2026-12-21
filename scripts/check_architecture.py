@@ -45,6 +45,7 @@ def get_layer(rel_path: str) -> str:
             "UI/OssParser",
             "UI/OxmlParser",
             "Debug/DebugMenuRegistry",
+            "Debug/DebugShortcut",
             "Debug/SystemProfilerTracker",
         ]
     ):

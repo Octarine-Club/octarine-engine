@@ -1772,7 +1772,8 @@ function dev.register_panel(arg1, arg2) end
 ---@param arg1 string
 ---@param arg2 fun(...)
 ---@param arg3 fun(...)
-function dev.register_toggle(arg1, arg2, arg3) end
+---@param arg4? string
+function dev.register_toggle(arg1, arg2, arg3, arg4) end
 
 ---@return boolean
 function dev.reload_preview_ui() end
