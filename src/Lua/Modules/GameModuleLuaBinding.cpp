@@ -10,17 +10,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#ifndef OCTARINE_SHIPPED
-#include <cstdio>
-#endif
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <glm/glm.hpp>
 #include <iomanip>
-#ifndef OCTARINE_SHIPPED
-#include <mutex>
-#endif
 #include <optional>
 #include <set>
 #include <sstream>
@@ -420,6 +414,18 @@ void BindWorldAndCamera(sol::state& lua, LuaBindingContext& ctx) {
     if (!camera) return 1.0;
     return static_cast<double>(camera->zoom);
   });
+
+  LuaSchemaRegistry::SetFunction(
+      lua, "set_layer_y_sort",
+      [&ctx](const int layer, const bool enabled, const sol::optional<float> bandPxOpt) -> bool {
+        if (layer < 0 || layer >= static_cast<int>(RenderQueue::kMaxConfiguredLayers)) return false;
+        auto* registry = ctx.GetRegistry();
+        if (registry == nullptr) return false;
+        auto* rq = registry->TryGet<RenderQueue>();
+        if (rq == nullptr) return false;
+        rq->SetLayerYSort(static_cast<unsigned int>(layer), enabled, bandPxOpt.value_or(RenderKey::kDefaultYBandPx));
+        return true;
+      });
 }
 
 SDL_Window* TryGetWindow(LuaBindingContext& ctx) {
@@ -1787,6 +1793,26 @@ void BindWindowAndDisplay(sol::state& lua, LuaBindingContext& ctx) {
   LuaSchemaRegistry::SetFunction(lua, "set_window_display", [&ctx](const int displayIndex) -> bool {
     return SetWindowDisplayState(ctx, displayIndex);
   });
+  LuaSchemaRegistry::SetFunction(lua, "get_render_target_size", [&ctx]() -> std::tuple<float, float> {
+    int logicalW = Constants::kDefaultWindowWidth;
+    int logicalH = Constants::kDefaultWindowHeight;
+    PresentationMode mode = PresentationMode::Expand;
+    bool headless = false;
+    if (auto* registry = ctx.GetRegistry()) {
+      if (const auto* config = registry->TryGet<GameConfig>()) {
+        logicalW = std::max(1, config->windowWidth);
+        logicalH = std::max(1, config->windowHeight);
+        const auto& opts = config->GetEngineOptions();
+        mode = opts.presentationMode;
+        headless = opts.headless;
+      }
+    }
+    if (headless) {
+      return {static_cast<float>(logicalW), static_cast<float>(logicalH)};
+    }
+    const auto [w, h] = Renderer::ComputeCompositeSize(logicalW, logicalH, ctx.GetRenderer(), mode);
+    return {w, h};
+  });
 }
 
 void BindAudioSettings(sol::state& lua, LuaBindingContext& ctx) {
@@ -1815,27 +1841,13 @@ bool IsHeadlessMode(const LuaBindingContext& ctx) {
 
 #ifndef OCTARINE_SHIPPED
 std::atomic<bool> g_verifyFailed{false};
-std::once_flag g_verifyExitHandlerOnce;
-
-void VerifyFailedExitHandler() {
-  if (g_verifyFailed.load(std::memory_order_relaxed)) {
-    std::fflush(stdout);
-    std::fflush(stderr);
-    std::_Exit(1);
-  }
-}
-
-void RegisterVerifyExitHandler() {
-  std::call_once(g_verifyExitHandlerOnce, []() { std::atexit(VerifyFailedExitHandler); });
-}
 
 void InstallVerifyBindings(sol::state& lua, LuaBindingContext& ctx) {
-  RegisterVerifyExitHandler();
   g_verifyFailed.store(false, std::memory_order_relaxed);
   LuaSchemaRegistry::SetFunction(lua, "mark_verify_failed", [&ctx](const std::string& reason) {
-    RegisterVerifyExitHandler();
     g_verifyFailed.store(true, std::memory_order_relaxed);
     Logger::Error("[VERIFY_FAILED] " + reason);
+    ctx.MarkFatalError();
     ctx.RequestQuit();
   });
   LuaSchemaRegistry::SetFunction(lua, "has_verify_failed",

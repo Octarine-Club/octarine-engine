@@ -916,6 +916,8 @@ void TestSandboxedIoDofileImportTagsAndXy(sol::state& lua, Game& game) {
   CheckEq(lua["imp_bad2_ok"].get<bool>(), false, "retried failing import still fails");
   Check(lua["imp_bad2_err"].get<std::string>().find("runtime_boom") != std::string::npos,
         "retried failing import does not poison loading guard with false circular error");
+  Check(lua["imp_bad2_err"].get<std::string>().find("stack traceback:") != std::string::npos,
+        "failing import error includes Lua stack traceback");
   {
     std::ofstream f(tempProj / "scripts" / "cyc_b.lua", std::ios::trunc);
     f << "return { repaired = true }\n";
@@ -955,6 +957,169 @@ void TestSandboxedIoDofileImportTagsAndXy(sol::state& lua, Game& game) {
   std::filesystem::remove_all(tempProj, ec);
 }
 
+void TestLuaExceptionHandlerAndTraceback() {
+  std::cout << "[Lua: LuaHandler pcall & luaL_traceback]\n";
+  Game tbGame;
+  tbGame.GetRegistry()->Set<GameConfig>(GameConfig{});
+  sol::state& tbLua = tbGame.GetLua();
+  engine_bootstrap::InstallLuaLibraries(tbLua);
+  ScriptSystem scriptSystem;
+  scriptSystem.CreateLuaBindings(tbLua);
+  RegisterAllLuaModules(tbLua, tbGame);
+
+  // 1. Throwing C++ binding inside pcall must return a string error message and NOT increment ErrorSequence.
+  const Entity testEnt = tbGame.GetRegistry()->CreateEntity();
+  tbLua["test_ent"] = testEnt;
+  const std::uint64_t seqBefore = Logger::ErrorSequence();
+  Check(RunLua(tbLua, R"LUA(
+    pcall_ok, pcall_err = pcall(function()
+      return registry.get_position(test_ent)
+    end)
+    pcall_err_type = type(pcall_err)
+  )LUA"),
+        "pcall over throwing C++ binding executes cleanly");
+  tbGame.GetRegistry()->BlamEntity(testEnt);
+  tbGame.GetRegistry()->ValidateInvariants();
+  CheckEq(tbLua["pcall_ok"].get<bool>(), false, "pcall catches throwing C++ binding");
+  CheckEq(tbLua["pcall_err_type"].get<std::string>(), std::string("string"),
+          "LuaHandler pushes error string onto Lua stack");
+  Check(!tbLua["pcall_err"].get<std::string>().empty(), "pcall error string is non-empty");
+  CheckEq(Logger::ErrorSequence(), seqBefore, "caught pcall does not increment Logger::ErrorSequence");
+
+  // 2. Uncaught error in sol::protected_function must include stack traceback.
+  Check(RunLua(tbLua, R"LUA(
+    local function inner_boom()
+      error("intentional_traceback_boom")
+    end
+    function outer_boom()
+      inner_boom()
+    end
+  )LUA"),
+        "define traceback test functions");
+  sol::protected_function outerFn = tbLua["outer_boom"];
+  const auto res = outerFn();
+  Check(!res.valid(), "outer_boom fails as expected");
+  if (!res.valid()) {
+    const sol::error err = res;
+    const std::string what = err.what();
+    Check(what.find("intentional_traceback_boom") != std::string::npos, "error message contains original text");
+    Check(what.find("stack traceback:") != std::string::npos, "sol::protected_function attaches stack traceback");
+    Check(what.find("inner_boom") != std::string::npos, "stack traceback names inner_boom frame");
+  }
+
+  // 3. Non-string error objects in sol::protected_function (__tostring and fallback).
+  Check(RunLua(tbLua, R"LUA(
+    function err_with_tostring()
+      error(setmetatable({}, { __tostring = function() return "custom_tostring_err" end }))
+    end
+    function err_plain_table()
+      error({})
+    end
+  )LUA"),
+        "define non-string error test functions");
+  {
+    sol::protected_function fn = tbLua["err_with_tostring"];
+    const auto errRes = fn();
+    Check(!errRes.valid(), "err_with_tostring fails as expected");
+    if (!errRes.valid()) {
+      const sol::error err = errRes;
+      const std::string what = err.what();
+      Check(what.find("custom_tostring_err") != std::string::npos, "non-string __tostring error message preserved");
+      Check(what.find("stack traceback:") != std::string::npos, "non-string __tostring error includes traceback");
+    }
+  }
+  {
+    sol::protected_function fn = tbLua["err_plain_table"];
+    const auto errRes = fn();
+    Check(!errRes.valid(), "err_plain_table fails as expected");
+    if (!errRes.valid()) {
+      const sol::error err = errRes;
+      const std::string what = err.what();
+      Check(what.find("error object is a table value") != std::string::npos,
+            "plain table error formats typename fallback");
+      Check(what.find("stack traceback:") != std::string::npos, "plain table error includes traceback");
+    }
+  }
+
+  // 4. dofile error includes stack traceback.
+  const auto tempDir = std::filesystem::temp_directory_path() / "octarine_traceback_test";
+  std::error_code ec;
+  std::filesystem::create_directories(tempDir, ec);
+  const auto badScript = tempDir / "bad_dofile.lua";
+  {
+    std::ofstream f(badScript, std::ios::trunc);
+    f << "local function leaf() error('dofile_leaf_boom') end\nleaf()\n";
+  }
+  tbLua["bad_dofile_path"] = badScript.string();
+  Check(RunLua(tbLua, "df_ok, df_err = pcall(dofile, bad_dofile_path)"), "pcall(dofile) executes");
+  CheckEq(tbLua["df_ok"].get<bool>(), false, "dofile error caught by pcall");
+  const std::string dfErr = tbLua["df_err"].get<std::string>();
+  Check(dfErr.find("dofile_leaf_boom") != std::string::npos, "dofile error carries message");
+  Check(dfErr.find("stack traceback:") != std::string::npos, "dofile error carries stack traceback");
+  std::filesystem::remove_all(tempDir, ec);
+}
+
+void TestRenderTargetSizeLayerYSortAndVerifyFailed(sol::state& lua, Game& game) {
+  std::cout << "[Lua: get_render_target_size, set_layer_y_sort & mark_verify_failed]\n";
+  auto* reg = game.GetRegistry();
+  reg->Get<GameConfig>().windowWidth = 1280;
+  reg->Get<GameConfig>().windowHeight = 720;
+  if (!reg->TryGet<RenderQueue>()) {
+    reg->Set<RenderQueue>(RenderQueue(64));
+  }
+
+  Check(RunLua(lua, R"LUA(
+    rt_w, rt_h = get_render_target_size()
+    ysort_ok = set_layer_y_sort(2, true, 8.0)
+    ysort_neg = set_layer_y_sort(-1, true)
+    ysort_oob = set_layer_y_sort(2048, true)
+  )LUA"),
+        "get_render_target_size and set_layer_y_sort execute");
+  Check(std::abs(lua["rt_w"].get<float>() - 1280.0F) < 1e-3F && std::abs(lua["rt_h"].get<float>() - 720.0F) < 1e-3F,
+        "get_render_target_size falls back to logical resolution without SDL_Renderer");
+  CheckEq(lua["ysort_ok"].get<bool>(), true, "set_layer_y_sort accepts non-negative layer");
+  CheckEq(lua["ysort_neg"].get<bool>(), false, "set_layer_y_sort rejects negative layer");
+  CheckEq(lua["ysort_oob"].get<bool>(), false, "set_layer_y_sort rejects out-of-range layer");
+
+  const auto ySortEnabled = reg->Get<RenderQueue>().GetLayerYSort(2);
+  CheckEq(ySortEnabled.enabled, true, "set_layer_y_sort enables layer Y-sort in RenderQueue");
+  Check(std::abs(ySortEnabled.bandPx - 8.0F) < 1e-3F, "set_layer_y_sort updates bandPx in RenderQueue");
+
+  Check(RunLua(lua, "ysort_off = set_layer_y_sort(2, false)"), "set_layer_y_sort disables layer Y-sort");
+  CheckEq(lua["ysort_off"].get<bool>(), true, "set_layer_y_sort returns true when disabling");
+  const auto ySortDisabled = reg->Get<RenderQueue>().GetLayerYSort(2);
+  CheckEq(ySortDisabled.enabled, false, "set_layer_y_sort persists enabled=false in RenderQueue");
+  Check(std::abs(ySortDisabled.bandPx - RenderKey::kDefaultYBandPx) < 1e-3F,
+        "set_layer_y_sort defaults bandPx when omitted");
+
+  // Headless mode returns logical size directly without compositing.
+  reg->Get<GameConfig>().GetEngineOptions().headless = true;
+  Check(RunLua(lua, "rt_hl_w, rt_hl_h = get_render_target_size()"), "get_render_target_size executes in headless mode");
+  Check(
+      std::abs(lua["rt_hl_w"].get<float>() - 1280.0F) < 1e-3F && std::abs(lua["rt_hl_h"].get<float>() - 720.0F) < 1e-3F,
+      "get_render_target_size returns logical resolution in headless mode");
+  reg->Get<GameConfig>().GetEngineOptions().headless = false;
+
+  // Verify Logger::Error increments ErrorSequence and mark_verify_failed sets Game::HasFatalError cleanly.
+  const std::uint64_t seqBefore = Logger::ErrorSequence();
+  Logger::Error("intentional_unit_test_cpp_error");
+  Check(Logger::ErrorSequence() > seqBefore, "Logger::Error increments ErrorSequence");
+
+  CheckEq(game.HasFatalError(), false, "Game::HasFatalError starts false");
+#ifndef OCTARINE_SHIPPED
+  Check(RunLua(lua, R"LUA(
+    mark_verify_failed("intentional_unit_test_verify_failure")
+    vf_after = has_verify_failed()
+  )LUA"),
+        "mark_verify_failed executes cleanly without std::_Exit");
+  CheckEq(lua["vf_after"].get<bool>(), true, "has_verify_failed becomes true after mark_verify_failed");
+  CheckEq(game.HasFatalError(), true, "mark_verify_failed sets Game::HasFatalError()");
+#else
+  Check(lua["mark_verify_failed"] == sol::nil && lua["has_verify_failed"] == sol::nil,
+        "mark_verify_failed and has_verify_failed are omitted in shipped builds");
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -992,6 +1157,8 @@ int main() {
   TestHotReloadTrackerBindings(lua, game);
   TestAudioGainRegistryBindings(lua, game);
   TestSandboxedIoDofileImportTagsAndXy(lua, game);
+  TestLuaExceptionHandlerAndTraceback();
+  TestRenderTargetSizeLayerYSortAndVerifyFailed(lua, game);
 
   std::filesystem::remove_all(testSaveDir);
   return octarine::test::ReportSummary("OctarineLuaModulesTest");

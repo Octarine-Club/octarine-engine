@@ -433,6 +433,22 @@ SDL_FRect Renderer::ComputeCompositeRect(const int sceneW, const int sceneH, con
   return {x, y, w, h};
 }
 
+std::pair<float, float> Renderer::ComputeCompositeSize(const int logicalW, const int logicalH,
+                                                       SDL_Renderer* sdlRenderer, const PresentationMode mode) {
+  const int safeW = std::max(1, logicalW);
+  const int safeH = std::max(1, logicalH);
+  if (sdlRenderer != nullptr) {
+    int outPixelW = 0;
+    int outPixelH = 0;
+    if (SDL_GetRenderOutputSize(sdlRenderer, &outPixelW, &outPixelH) && outPixelW > 0 && outPixelH > 0) {
+      const SDL_FRect composite = ComputeCompositeRect(safeW, safeH, outPixelW, outPixelH, mode);
+      return {std::max(1.0F, static_cast<float>(std::lround(composite.w))),
+              std::max(1.0F, static_cast<float>(std::lround(composite.h)))};
+    }
+  }
+  return {static_cast<float>(safeW), static_cast<float>(safeH)};
+}
+
 namespace {
 inline int RoundToEven(const float v) {
   const int n = static_cast<int>(std::lround(v));
