@@ -325,12 +325,12 @@ void TestPhase2FocusZOrderClipAndStyleStates() {
   Check(registry.GetComponent<UIFocusComponent>(upper).isFocused, "Clicked button receives focus");
 
   // Tab navigation cycles focus to lower (tabIndex 1) then back to upper (tabIndex 2)
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_TAB, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_TAB, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   Check(registry.GetComponent<UIFocusComponent>(lower).isFocused, "Tab moves focus to lower button");
   Check(!registry.GetComponent<UIFocusComponent>(upper).isFocused, "Upper button loses focus on Tab");
 
   // Pressing Enter triggers the currently focused button (lower)
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_RETURN, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_RETURN, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   CheckEq(lowerClicks, 1, "Pressing Return activates focused button");
 
   // Check :checked style state resolution on upper
@@ -923,7 +923,7 @@ void TestQ1DebugWireframeAndAudioHooks() {
   }
 
   // Tab to btn2 -> emits sfx_focus_oss from Button:focus pseudo-rule
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_TAB, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_TAB, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   CheckEq(audioListener.clips.size(), static_cast<size_t>(4), "Tab focus change to btn2 emits focus sound");
   if (audioListener.clips.size() >= 4) {
     CheckEq(audioListener.clips[3], std::string("sfx_focus_oss"), "btn2 focus sound resolved from Button:focus rule");
@@ -1160,7 +1160,7 @@ void TestSceneClearAndMenuLifecycleNoDoubleBlam() {
 
   Check(lua.script("return modal_view:is_mounted()").get<bool>(), "Modal view mounted before Escape key");
   Logger::ClearHistory();
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
 
   bool foundModalBlamWarning = false;
   for (const std::string& entry : Logger::GetHistory()) {
@@ -1457,7 +1457,7 @@ void TestViewSetInertSuspendsInputAndPreservesVisuals() {
 
   // Pressing Escape fires ONLY modal_view's button (1 click sound, 0 bg_clicks, 1 modal_clicks)
   audioListener.clips.clear();
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   CheckEq(lua.get<int>("bg_clicks"), 0, "Inert background button ignores Escape key shortcut");
   CheckEq(lua.get<int>("modal_clicks"), 1, "Active modal button receives Escape key shortcut");
   CheckEq(audioListener.clips.size(), static_cast<size_t>(1), "Only active modal button emits click sound on Escape");
@@ -1476,7 +1476,7 @@ void TestViewSetInertSuspendsInputAndPreservesVisuals() {
   lua.script("modal_view:unmount(); bg_view:set_inert(false)");
   Check(registry.GetComponent<UIButtonComponent>(bgBtnEnt).isActive,
         "set_inert(false) restores isActive on non-disabled button");
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   CheckEq(lua.get<int>("bg_clicks"), 1, "Restored background button responds to Escape key shortcut");
   lua.script("bg_view:unmount()");
 }
@@ -1584,7 +1584,7 @@ void TestCheckedHoverPressPseudoStatesAndControllerParenStrip() {
     ]], { controller = ctrl })
   )lua");
   registry.Update(0.016f);
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   CheckEq(lua.get<int>("paren_calls"), 1, "on-click=\"on_action()\" strips parens and invokes controller.on_action");
   lua.script("paren_view:unmount()");
 }
@@ -1654,12 +1654,12 @@ void TestGamepadAndFocusNavigationFixes() {
 
   // Focusing BtnA and pressing Space must NOT trigger BtnA
   btnSys.SetFocus(btnA);
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   CheckEq(lua.get<int>("clicks_a"), 0, "Spacebar does NOT trigger focused button via focus navigation");
 
   // Focusing BtnB (which has key="escape") and pressing Enter or Gamepad South triggers BtnB, not BtnA!
   btnSys.SetFocus(btnB);
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_RETURN, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_RETURN, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   CheckEq(lua.get<int>("clicks_b"), 1, "Enter triggers focused BtnB even when BtnB has key='escape'");
   CheckEq(lua.get<int>("clicks_a"), 0, "Enter does NOT fall through to BtnA when BtnB is focused");
 
@@ -1668,7 +1668,7 @@ void TestGamepadAndFocusNavigationFixes() {
 
   // Focusing slider and pressing Right/Left steps value
   btnSys.SetFocus(slider);
-  eventBus->EmitEvent<KeyInputEvent>(SDLK_RIGHT, SDL_KMOD_NONE, true);
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_RIGHT, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
   Check(std::abs(lua.get<float>("slider_val") - 0.6f) < 0.01f, "Right arrow steps focused Slider up by step");
   eventBus->EmitEvent<GamepadButtonEvent>(0, SDL_GAMEPAD_BUTTON_DPAD_LEFT, "dpad_left", true);
   Check(std::abs(lua.get<float>("slider_val") - 0.5f) < 0.01f, "D-Pad Left steps focused Slider down by step");

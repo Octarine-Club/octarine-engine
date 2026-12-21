@@ -1076,7 +1076,7 @@ int main() {
     lua["clicked_btn1"] = false;
 
     // 2. Keyboard key press (space) triggers btn1 on_click directly
-    eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, SDL_KMOD_NONE, true);
+    eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
     Check(lua["clicked_btn1"] == true, "btn1 on_click triggered by keyboard key (space)");
     lua["clicked_btn1"] = false;
 
@@ -1087,12 +1087,12 @@ int main() {
 
     // 4. Action trigger: bind action "submit" to key "return", then press Return
     inputSystem->Bind("submit", "return");
-    eventBus->EmitEvent<KeyInputEvent>(SDLK_RETURN, SDL_KMOD_NONE, true);
+    eventBus->EmitEvent<KeyInputEvent>(SDLK_RETURN, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
     Check(lua["clicked_btn1"] == true, "btn1 on_click triggered by action 'submit' bound to return");
     lua["clicked_btn1"] = false;
 
     // 5. btn2 triggers on_click via key 'escape' and controller 'east' -> 'b'
-    eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, SDL_KMOD_NONE, true);
+    eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
     Check(lua["clicked_btn2"] == true, "btn2 on_click triggered by key 'escape'");
     lua["clicked_btn2"] = false;
 
@@ -1102,7 +1102,7 @@ int main() {
 
     // 6. Inactive button does not fire on_click
     comp2.isActive = false;
-    eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, SDL_KMOD_NONE, true);
+    eventBus->EmitEvent<KeyInputEvent>(SDLK_ESCAPE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
     Check(lua["clicked_btn2"] == false, "inactive button does not fire on_click on key press");
     comp2.isActive = true;
 
@@ -1135,9 +1135,9 @@ int main() {
 
     // 1. Simulate debug overlay open and holding focus: viewport is unfocused
     viewport->isFocused = false;
-    eventBus->EmitEvent<KeyInputEvent>(SDLK_LEFT, SDL_KMOD_NONE, true);
+    eventBus->EmitEvent<KeyInputEvent>(SDLK_LEFT, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
     Check(!inputSystem->IsKeyDown("left"), "left arrow input is eaten while overlay holds focus");
-    eventBus->EmitEvent<KeyInputEvent>(SDLK_LEFT, SDL_KMOD_NONE, false);
+    eventBus->EmitEvent<KeyInputEvent>(SDLK_LEFT, static_cast<SDL_Keymod>(SDL_KMOD_NONE), false);
 
     // 2. Closing the debug overlay calls ReturnFocusToGame, returning focus to game window
     if (!reg->TryGet<GameConfig>()) {
@@ -1153,21 +1153,21 @@ int main() {
     Check(viewport->isFocused, "ReturnFocusToGame restored focus to game window");
 
     // 3. Directional inputs are now received by the game, not eaten
-    eventBus->EmitEvent<KeyInputEvent>(SDLK_LEFT, SDL_KMOD_NONE, true);
+    eventBus->EmitEvent<KeyInputEvent>(SDLK_LEFT, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
     Check(inputSystem->IsKeyDown("left"), "left arrow input is received by game after overlay is closed");
-    eventBus->EmitEvent<KeyInputEvent>(SDLK_LEFT, SDL_KMOD_NONE, false);
+    eventBus->EmitEvent<KeyInputEvent>(SDLK_LEFT, static_cast<SDL_Keymod>(SDL_KMOD_NONE), false);
 
-    eventBus->EmitEvent<KeyInputEvent>(SDLK_RIGHT, SDL_KMOD_NONE, true);
+    eventBus->EmitEvent<KeyInputEvent>(SDLK_RIGHT, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
     Check(inputSystem->IsKeyDown("right"), "right arrow input is received by game after overlay is closed");
-    eventBus->EmitEvent<KeyInputEvent>(SDLK_RIGHT, SDL_KMOD_NONE, false);
+    eventBus->EmitEvent<KeyInputEvent>(SDLK_RIGHT, static_cast<SDL_Keymod>(SDL_KMOD_NONE), false);
 
-    eventBus->EmitEvent<KeyInputEvent>(SDLK_UP, SDL_KMOD_NONE, true);
+    eventBus->EmitEvent<KeyInputEvent>(SDLK_UP, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
     Check(inputSystem->IsKeyDown("up"), "up arrow input is received by game after overlay is closed");
-    eventBus->EmitEvent<KeyInputEvent>(SDLK_UP, SDL_KMOD_NONE, false);
+    eventBus->EmitEvent<KeyInputEvent>(SDLK_UP, static_cast<SDL_Keymod>(SDL_KMOD_NONE), false);
 
-    eventBus->EmitEvent<KeyInputEvent>(SDLK_DOWN, SDL_KMOD_NONE, true);
+    eventBus->EmitEvent<KeyInputEvent>(SDLK_DOWN, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
     Check(inputSystem->IsKeyDown("down"), "down arrow input is received by game after overlay is closed");
-    eventBus->EmitEvent<KeyInputEvent>(SDLK_DOWN, SDL_KMOD_NONE, false);
+    eventBus->EmitEvent<KeyInputEvent>(SDLK_DOWN, static_cast<SDL_Keymod>(SDL_KMOD_NONE), false);
   }
 
   std::cout << "[lifetime component Lua binding and helpers]\n";
