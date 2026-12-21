@@ -38,4 +38,7 @@ class Logger {
 
   // Returns snapshot of recent script errors for debug overlay.
   static std::vector<ScriptError> RecentScriptErrors();
+
+  // Monotonic count of all Logger::Error and Logger::ErrorLua calls.
+  static std::uint64_t ErrorSequence() noexcept;
 };

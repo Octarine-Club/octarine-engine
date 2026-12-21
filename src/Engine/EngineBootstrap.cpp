@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <unordered_map>
 
 #include "AssetManager/AssetManager.h"
 #include "AssetManager/SdlFileReader.h"
@@ -26,6 +27,7 @@
 #include "General/Rect.h"
 #include "Lua/Bindings/RegisterAllBindings.h"
 #include "Lua/HotReload/ScriptHotReload.h"
+#include "Lua/LuaTraceback.h"
 #include "Lua/Modules/RegisterAllModules.h"
 #include "Renderer/MaterialRegistry.h"
 #include "Renderer/RenderQueue.h"
@@ -71,7 +73,8 @@ int LuaDofileViaSDL(lua_State* L) {
   }
 
   lua_settop(L, 0);
-  const int topBefore = lua_gettop(L);
+  lua_pushcfunction(L, &octarine::lua_util::LuaTracebackHandler);
+  const int msghIdx = lua_gettop(L);
   const std::string chunkname = "@" + path;
   const char* loadMode = wasScrambledOct ? "b" : "t";
   const int loadRc = luaL_loadbufferx(L, bytes->data(), bytes->size(), chunkname.c_str(), loadMode);
@@ -80,11 +83,35 @@ int LuaDofileViaSDL(lua_State* L) {
   if (loadRc != 0) {
     return luaL_error(L, "dofile load '%s': %s", path.c_str(), lua_tostring(L, -1));
   }
-  if (lua_pcall(L, 0, LUA_MULTRET, 0) != 0) {
+  if (lua_pcall(L, 0, LUA_MULTRET, msghIdx) != 0) {
     return luaL_error(L, "dofile run '%s': %s", path.c_str(), lua_tostring(L, -1));
   }
-  return lua_gettop(L) - topBefore;
+  lua_remove(L, msghIdx);
+  return lua_gettop(L);
 }
+
+#ifndef OCTARINE_SHIPPED
+std::unordered_map<std::string, sol::object> SnapshotGlobalValues(sol::state& lua) {
+  std::unordered_map<std::string, sol::object> out;
+  for (const auto& [k, v] : lua.globals()) {
+    if (k.get_type() == sol::type::string) {
+      out.emplace(k.as<std::string>(), v);
+    }
+  }
+  return out;
+}
+
+void CheckGameModuleGlobalOverwrites(sol::state& lua,
+                                     const std::unordered_map<std::string, sol::object>& engineGlobals) {
+  for (const auto& [name, beforeVal] : engineGlobals) {
+    const sol::object afterVal = lua.globals().raw_get<sol::object>(name);
+    if (afterVal != beforeVal) {
+      Logger::Error("game_module::InstallLuaFunctions overwrote engine-owned Lua global '" + name +
+                    "'. Remove the duplicate game-module binding.");
+    }
+  }
+}
+#endif
 }  // namespace
 
 namespace engine_bootstrap {
@@ -96,6 +123,14 @@ void InstallLuaLibraries(sol::state& lua) {
   lua_State* L = lua.lua_state();
   lua_pushcfunction(L, &LuaDofileViaSDL);
   lua_setglobal(L, "dofile");
+
+  // Install shipped-safe C traceback handler for all sol::protected_function calls.
+  // Installed before LuaApiManifest::SnapshotGlobals so sol2's internal handler global
+  // stays out of generated API manifests.
+  lua_pushcfunction(L, &octarine::lua_util::LuaTracebackHandler);
+  sol::stack_reference handlerRef(L, -1);
+  sol::protected_function::set_default_handler(handlerRef);
+  lua_pop(L, 1);
 
 #ifdef OCTARINE_SHIPPED
   // In shipped builds, disable string.dump and stock load/loadfile to prevent runtime script dumping
@@ -170,7 +205,13 @@ void RegisterAllComponentBindings() {
 
 void InstallLuaModules(sol::state& lua, Game& game) {
   RegisterAllLuaModules(lua, game);
+#ifndef OCTARINE_SHIPPED
+  const auto engineGlobals = SnapshotGlobalValues(lua);
+#endif
   game_module::InstallLuaFunctions(lua, game);
+#ifndef OCTARINE_SHIPPED
+  CheckGameModuleGlobalOverwrites(lua, engineGlobals);
+#endif
 }
 
 void SetCommonLuaGlobals(sol::state& lua, const GameConfig& config, const std::string& startupMode, bool devMode) {

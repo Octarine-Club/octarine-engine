@@ -4,6 +4,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <deque>
 #include <memory>
@@ -24,6 +25,7 @@ std::deque<std::string> g_history;
 std::mutex g_history_mutex;
 std::vector<Logger::ScriptError> g_script_errors;
 std::uint64_t g_script_error_sequence = 0;
+std::atomic<std::uint64_t> g_error_sequence{0};
 
 void PushHistory(std::string entry) {
   // Cap history to prevent unbounded growth from per-frame logging.
@@ -86,6 +88,7 @@ void Logger::SetLevel(const std::string& level) {
 }
 
 void Logger::Error(const std::string& message) {
+  g_error_sequence.fetch_add(1, std::memory_order_relaxed);
   spdlog::error(message);
   PushHistory("[Error] " + message);
 }
@@ -112,6 +115,7 @@ void Logger::LogLua(const std::string& message) {
 }
 
 void Logger::ErrorLua(const std::string& message) {
+  g_error_sequence.fetch_add(1, std::memory_order_relaxed);
   if (g_lua_logger) {
     g_lua_logger->error(message);
   } else {
@@ -168,3 +172,5 @@ std::vector<Logger::ScriptError> Logger::RecentScriptErrors() {
   std::lock_guard<std::mutex> lock(g_history_mutex);
   return g_script_errors;
 }
+
+std::uint64_t Logger::ErrorSequence() noexcept { return g_error_sequence.load(std::memory_order_relaxed); }

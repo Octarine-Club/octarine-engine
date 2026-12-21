@@ -10,17 +10,14 @@
 namespace {
 using octarine::lua_schema::LuaSchemaRegistry;
 
-int LuaHandler(lua_State* /*lua_state*/, sol::optional<const std::exception&> exception,
-               const sol::string_view string_view) {
+int LuaHandler(lua_State* L, sol::optional<const std::exception&> exception, const sol::string_view description) {
   if (exception) {
-    const std::exception& err = exception.value();
-    Logger::ErrorLua(std::string(err.what()));
-  } else if (!string_view.empty()) {
-    Logger::ErrorLua(std::string(string_view.data(), string_view.size()));
-  } else {
-    Logger::ErrorLua("Unknown Lua Error!");
+    return sol::stack::push(L, exception->what());
   }
-  return 0;
+  if (!description.empty()) {
+    return sol::stack::push(L, description);
+  }
+  return sol::stack::push(L, "Unknown C++ exception in Lua binding");
 }
 
 int ProtectedTolString(lua_State* L) {
