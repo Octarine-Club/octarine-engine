@@ -29,6 +29,7 @@
 #include "AssetManager/GlyphAtlas.h"
 #include "AssetManager/SceneAssetScanner.h"
 #include "AssetManager/TextureAtlasBaker.h"
+#include "Game/GameConfig.h"
 #include "stb/stb_image_write.h"  // header-only; IMPL lives in AtlasBaker.cpp
 
 namespace {
@@ -155,17 +156,56 @@ int main() {
         << "return { sizes = { { id = \"ui-heading\", size = 20 }, 30 } }\n";
     std::filesystem::create_directories(tmpDir / "assets" / "maps", ec);
     std::ofstream(tmpDir / "assets" / "maps" / "world.ldtk") << "{}";
-    // Generated bake artifacts that must be ignored by ScanFilesystem:
+    // Generated bake artifacts and non-asset workspace dirs that must be ignored by ScanFilesystem:
+    std::filesystem::create_directories(tmpDir / "build" / "verify-logs", ec);
+    std::filesystem::create_directories(tmpDir / "reports", ec);
+    std::filesystem::create_directories(tmpDir / "docs", ec);
+    std::filesystem::create_directories(tmpDir / ".worktrees" / "old", ec);
     std::ofstream(tmpDir / "assets" / "atlases" / "ui-heading.atlas.png") << "stub";
     std::ofstream(tmpDir / "_atlases" / "packed.png") << "stub";
     std::ofstream(tmpDir / "normalized" / "sfx.wav") << "stub";
+    std::ofstream(tmpDir / "build" / "verify-logs" / "shot.png") << "stub";
+    std::ofstream(tmpDir / "reports" / "chart.png") << "stub";
+    std::ofstream(tmpDir / "docs" / "diagram.png") << "stub";
+    std::ofstream(tmpDir / ".worktrees" / "old" / "stale.png") << "stub";
 
     sol::state lua;
     lua.open_libraries(sol::lib::base, sol::lib::table);
     AssetCatalog catalog;
     Check(catalog.Build(tmpDir.string(), lua, std::optional<ScaleMode>(ScaleMode::Nearest)),
-          "catalog builds with table-based font sizes, .ldtk tilemap, and generated bake dirs present");
-    Check(catalog.Size() == 3, "only the 2 font size entries + 1 tilemap are cataloged (generated bake dirs ignored)");
+          "catalog builds with table-based font sizes, .ldtk tilemap, and skipped dirs present");
+    Check(catalog.Size() == 3, "only the 2 font size entries + 1 tilemap are cataloged (skipped dirs ignored)");
+    Check(!catalog.Contains("shot") && !catalog.Contains("chart") && !catalog.Contains("diagram") &&
+              !catalog.Contains("stale"),
+          "non-asset build/reports/docs/.worktrees dirs are excluded from catalog");
+
+    // Explicit AssetScanDirs allowlist scopes scanning strictly to configured subdirectories.
+    // Nested asset folders named after root-only workspace dirs (e.g. assets/sprites/cloud) must still be scanned.
+    std::filesystem::create_directories(tmpDir / "assets" / "sprites" / "cloud", ec);
+    std::filesystem::create_directories(tmpDir / "art", ec);
+    std::filesystem::create_directories(tmpDir / "shaders", ec);
+    std::ofstream(tmpDir / "assets" / "sprites" / "cloud" / "puff.png") << "stub";
+    std::ofstream(tmpDir / "art" / "concept.png") << "stub";
+    std::ofstream(tmpDir / "shaders" / "fx.shader.json") << "{}";
+    GameConfig scopedCfg;
+    scopedCfg.LoadConfig({{"Title", "ScopedTest"},
+                          {"StartupScript", "game.lua"},
+                          {"AssetScanDirs", "assets, assets, shaders, missing_dir, ../escape, /abs_escape"}});
+    Check(scopedCfg.GetAssetScanDirs().size() == 3,
+          "AssetScanDirs deduplicates entries and rejects traversal and absolute paths");
+    AssetCatalog scopedCatalog;
+    Check(scopedCatalog.ScanFilesystem(tmpDir.string(), lua, scopedCfg), "AssetScanDirs scan succeeds");
+    Check(scopedCatalog.Contains("ui-heading") && scopedCatalog.Contains("puff") &&
+              scopedCatalog.Contains("fx.shader.json") && !scopedCatalog.Contains("concept"),
+          "AssetScanDirs indexes assets/ (including nested cloud/) and shaders/ while skipping art/");
+
+    // Direct ScanFilesystem callers also enforce containment and deduplication.
+    AssetCatalog directCatalog;
+    Check(directCatalog.ScanFilesystem(tmpDir.string(), lua, std::optional<ScaleMode>(ScaleMode::Nearest),
+                                       {"../escape", "/abs_escape", "assets", "assets"}),
+          "direct ScanFilesystem rejects invalid scan dirs and deduplicates repeated entries");
+    Check(directCatalog.Contains("ui-heading") && directCatalog.Contains("puff") && !directCatalog.Contains("concept"),
+          "direct ScanFilesystem indexes only contained valid scan dirs");
     const CatalogEntry* heading = catalog.Find("ui-heading");
     Check(heading != nullptr && heading->type == AssetType::Font && heading->fontSize == 20.0F,
           "table font size entry uses explicit id 'ui-heading' and size 20");

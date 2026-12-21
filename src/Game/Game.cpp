@@ -401,6 +401,20 @@ bool LoadProjectConfig(Registry& registry, GameConfig& gameConfig, const std::st
   return false;
 }
 
+bool ShouldDumpCatalogEnv() {
+#ifdef _MSC_VER
+  char* env = nullptr;
+  size_t len = 0;
+  const bool found = _dupenv_s(&env, &len, "OCTARINE_DUMP_CATALOG") == 0 && env != nullptr;
+  const std::string val = found ? std::string(env) : std::string();
+  free(env);
+  return val == "1" || val == "true";
+#else
+  const char* env = std::getenv("OCTARINE_DUMP_CATALOG");
+  return env != nullptr && (std::string_view(env) == "1" || std::string_view(env) == "true");
+#endif
+}
+
 void SetupAssetCatalogAndPak(Registry& registry, AssetManager& assetManager, sol::state& lua,
                              const GameConfig& gameConfig, bool useManifest) {
   assetManager.LoadGameConfig(gameConfig);
@@ -428,7 +442,9 @@ void SetupAssetCatalogAndPak(Registry& registry, AssetManager& assetManager, sol
   }
 
   assetManager.GetCatalog().Build(assetManager.GetBasePath(), lua, gameConfig, allowManifest, activePak);
-  assetManager.GetCatalog().DumpToLog();
+  if (ShouldDumpCatalogEnv()) {
+    assetManager.GetCatalog().DumpToLog();
+  }
   assetManager.GetCatalog().InstallLuaIdTable(lua);
 }
 }  // namespace
