@@ -5,6 +5,7 @@
 //
 // Headless Game (constructor allocates Registry/EventBus/Lua, opens no SDL window/renderer).
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -515,11 +516,20 @@ void TestComponentAccessorsInputXyCollisionCacheAndTypedManifest(sol::state& lua
 #ifndef OCTARINE_SHIPPED
   // ENG-LUA-03: Verify LuaApiManifest::Write emits typed fields, methods, params, returns, and scalar constants.
   const auto manifestPath = std::filesystem::temp_directory_path() / "octarine_typed_manifest_test.lua";
+  std::error_code ec;
+  std::filesystem::remove(manifestPath, ec);
   Check(LuaApiManifest::Write(lua, preBinding, manifestPath.string()), "LuaApiManifest::Write succeeds");
+  const auto firstWriteTime = std::filesystem::last_write_time(manifestPath, ec);
+  const auto backdatedTime = firstWriteTime - std::chrono::seconds(60);
+  std::filesystem::last_write_time(manifestPath, backdatedTime, ec);
+  const auto stampedTime = std::filesystem::last_write_time(manifestPath, ec);
+  Check(LuaApiManifest::Write(lua, preBinding, manifestPath.string()),
+        "LuaApiManifest::Write succeeds on unchanged content");
+  Check(std::filesystem::last_write_time(manifestPath, ec) == stampedTime,
+        "LuaApiManifest::Write skips rewriting file when generated content is unchanged");
   std::ifstream mf(manifestPath);
   const std::string content((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
   mf.close();
-  std::error_code ec;
   std::filesystem::remove(manifestPath, ec);
 
   Check(content.find("---@class position_component\n---@field value vec2\n---@field x number\n---@field y number") !=
