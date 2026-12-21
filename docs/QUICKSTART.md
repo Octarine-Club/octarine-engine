@@ -34,18 +34,18 @@ Run `./scripts/octarine-init-build.sh` inside a game project directory (or with 
 
 ### Linux build prerequisites
 
-vcpkg builds SDL3 (and its `alsa` dependency) **from source** on first configure, so the host needs the windowing/audio dev headers and autotools **before** that build runs. If they are absent, SDL3 silently disables the missing backends and the engine later exits with `SDL_Init Error: No available video device` (or `No available audio device`). Because vcpkg caches that build, installing packages afterward is not enough on its own.
+vcpkg builds SDL3 **from source** on first configure, so the host needs the windowing/audio dev headers and autotools **before** that build runs. If they are absent, SDL3 silently disables the missing backends and the engine later exits with `SDL_Init Error: No available video device` (or `No available audio device`). Because vcpkg caches that build, installing packages afterward is not enough on its own.
 
 On Debian/Ubuntu:
 
 ```bash
-sudo apt install cmake ninja-build \
+sudo apt install cmake ninja-build pkg-config \
   autoconf autoconf-archive automake libtool \
   wayland-protocols libwayland-bin libxkbcommon-dev \
   libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
   libxfixes-dev libxtst-dev libxss-dev libxrender-dev \
   libegl1-mesa-dev libgles2-mesa-dev \
-  libasound2-dev libpulse-dev libdbus-1-dev libdrm-dev libgbm-dev
+  libasound2-dev libpipewire-0.3-dev libpulse-dev libdbus-1-dev libdrm-dev libgbm-dev
 ```
 
 If you already configured with missing packages, force a clean rebuild:
@@ -58,7 +58,7 @@ VCPKG_BINARY_SOURCES=clear cmake --preset <preset>
 To confirm the backends compiled in:
 
 ```bash
-for s in wayland x11 alsa; do strings build/<preset>/bin/debug/OctarineEngine* | grep -qx "$s" && echo "present: $s"; done
+for s in wayland x11 alsa pipewire; do strings build/<preset>/bin/debug/OctarineEngine* | grep -qx "$s" && echo "present: $s"; done
 ```
 
 ## 2. Run

@@ -213,6 +213,72 @@ jobs:
       - name: Build
         run: cmake --build build/${{ matrix.preset }} --config ${{ contains(matrix.preset, 'debug') && 'Debug' || 'Release' }} --parallel
 
+      - name: Verify Linux audio linkage (no static ALSA, dynamic dlopen only)
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          vcpkg_dir="build/${{ matrix.preset }}/vcpkg_installed/x64-linux"
+          if [ -e "$vcpkg_dir/share/alsa" ] || [ -e "$vcpkg_dir/lib/libasound.a" ] || [ -e "$vcpkg_dir/debug/lib/libasound.a" ]; then
+            echo "::error::vcpkg installed the alsa port or libasound.a under $vcpkg_dir"
+            exit 1
+          fi
+
+          cfg="${{ contains(matrix.preset, 'debug') && 'debug' || 'release' }}"
+          exe="$(find "build/${{ matrix.preset }}/bin/$cfg" -maxdepth 1 -type f \( -name 'OctarineEngine' -o -name 'OctarineEngine-player' \) -print -quit)"
+          if [ -z "$exe" ] || [ ! -x "$exe" ]; then
+            echo "::error::Could not locate built Linux OctarineEngine binary under build/${{ matrix.preset }}/bin/$cfg"
+            exit 1
+          fi
+
+          ldd_out="$(ldd "$exe")"
+          if grep -E 'libasound|libpipewire' <<< "$ldd_out"; then
+            echo "::error::$exe must not have direct dynamic linkage to libasound or libpipewire (expected dlopen only)"
+            exit 1
+          fi
+          readelf_out="$(readelf -d "$exe")"
+          if grep -E 'libasound|libpipewire' <<< "$readelf_out"; then
+            echo "::error::$exe must not have DT_NEEDED entries for libasound or libpipewire"
+            exit 1
+          fi
+
+          exe_strings="$RUNNER_TEMP/exe-strings.txt"
+          strings "$exe" > "$exe_strings"
+          for soname in libasound.so.2 libpipewire-0.3.so.0; do
+            if ! grep -Fq "$soname" "$exe_strings"; then
+              echo "::error::$exe is missing expected dynamic audio dlopen target: $soname"
+              exit 1
+            fi
+          done
+
+          if [ "${{ matrix.preset }}" = "player-debug" ]; then
+            exe_defined="$RUNNER_TEMP/exe-nm-defined.txt"
+            nm --defined-only "$exe" > "$exe_defined"
+            if grep -E '[[:space:]](snd_pcm_open|pw_init)(@|$)' "$exe_defined"; then
+              echo "::error::$exe defines snd_pcm_open or pw_init (statically linked ALSA/PipeWire detected)"
+              exit 1
+            fi
+          fi
+
+          checked_sdl=0
+          sdl_undef="$RUNNER_TEMP/sdl-nm-undef.txt"
+          for sdl_lib in "$vcpkg_dir/lib/libSDL3.a" "$vcpkg_dir/debug/lib/libSDL3.a"; do
+            if [ -f "$sdl_lib" ]; then
+              checked_sdl=1
+              nm -u "$sdl_lib" > "$sdl_undef"
+              if grep -E '[[:space:]](snd_pcm_open|pw_init)(@|$)' "$sdl_undef"; then
+                echo "::error::$sdl_lib has direct undefined reference to snd_pcm_open or pw_init (expected dlopen only)"
+                exit 1
+              fi
+            fi
+          done
+          if [ "$checked_sdl" -eq 0 ]; then
+            echo "::error::No libSDL3.a found under $vcpkg_dir"
+            exit 1
+          fi
+
+          echo "Verified $exe: no static ALSA, no DT_NEEDED for ALSA/PipeWire, dynamic dlopen targets present."
+
       - name: Setup prebuilt shader tools (Linux player-debug, soft fallback)
         if: matrix.platform == 'linux' && matrix.preset == 'player-debug'
         uses: ./.github/actions/setup-shader-tools
