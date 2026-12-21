@@ -1,3 +1,5 @@
+#include <SDL3/SDL.h>
+
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -5,6 +7,7 @@
 #include <glm/glm.hpp>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "AssetManager/AssetManager.h"
@@ -453,9 +456,34 @@ void TestAudioPlayEventPitchAndTrackPruning() {
   }
 }
 
+void TestAudioDriversEnumerated() {
+  const int numDrivers = SDL_GetNumAudioDrivers();
+  Check(numDrivers > 0, "SDL3 enumerates at least one audio driver");
+
+#if defined(__linux__) && !defined(__ANDROID__)
+  bool hasAlsa = false;
+  bool hasPipewire = false;
+  for (int i = 0; i < numDrivers; ++i) {
+    const char* name = SDL_GetAudioDriver(i);
+    if (name == nullptr) {
+      continue;
+    }
+    const std::string_view driver(name);
+    if (driver == "alsa") {
+      hasAlsa = true;
+    } else if (driver == "pipewire") {
+      hasPipewire = true;
+    }
+  }
+  Check(hasAlsa, "Linux SDL3 build enumerates the dynamic ALSA audio driver");
+  Check(hasPipewire, "Linux SDL3 build enumerates the dynamic PipeWire audio driver");
+#endif
+}
+
 }  // namespace
 
 int main() {
+  TestAudioDriversEnumerated();
   TestUpdateListenerTransformSystem();
   TestSpatialAudioMath();
   TestAudioCullingSystem();

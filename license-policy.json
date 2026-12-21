@@ -49,12 +49,6 @@
     "SSPL-1.0"
   ],
   "package_exceptions": {
-    "alsa": {
-      "allowed_licenses": [
-        "LGPL-2.1-or-later"
-      ],
-      "reason": "Temporary exception: Linux-only transitive dependency of sdl3[alsa] (currently built as static libasound.a via vcpkg); tracked for replacement with dlopen system libasound.so.2 / PipeWire."
-    },
     "dbus": {
       "allowed_licenses": [
         "AFL-2.1"
