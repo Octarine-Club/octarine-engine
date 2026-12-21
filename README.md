@@ -42,8 +42,8 @@ Octarine Engine is a lightweight, high-performance 2D game engine built with C++
 
 ## Third-Party Licenses
 
-Octarine Engine itself is MIT-licensed (see [`LICENSE`](LICENSE)). Every shipped package
-(desktop ZIP/TGZ/DMG, Android AAB) ships a build-time-aggregated
+Octarine Engine itself is MIT-licensed (see [`LICENSE`](LICENSE)) and tracks file-level provenance via [`REUSE.toml`](REUSE.toml) and [`LICENSES/`](LICENSES). License policy enforcement and CycloneDX SBOM generation live in [`license-policy.json`](license-policy.json) and [`scripts/check_licenses.py`](scripts/check_licenses.py). Every shipped package
+(desktop ZIP/TGZ/DMG, Android AAB, SDK archive) ships a build-time-aggregated
 `THIRD_PARTY_LICENSES.txt` covering every linked dependency. Aggregation lives in
 [`cmake/octarine-licenses.cmake`](cmake/octarine-licenses.cmake).
 

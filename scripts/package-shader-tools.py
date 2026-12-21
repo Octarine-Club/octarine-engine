@@ -170,24 +170,79 @@ def collect_runtime_libs(tool_paths: list[Path], plat: str, staging: Path) -> No
                     copy_preserving_symlink(entry, dst)
 
 
-def write_notices(repo_root: Path, staging: Path) -> None:
+def _copy_upstream_notices(notice_dirs: list[Path], upstream_dst: Path) -> list[str]:
+    """Copy LICENSE/NOTICE/COPYRIGHT files from staged tool directories."""
+    copied: list[str] = []
+    seen_names: set[str] = set()
+    for base in notice_dirs:
+        if not base.is_dir():
+            continue
+        for root, dirs, files in os.walk(base):
+            rel_root = Path(root).relative_to(base)
+            if len(rel_root.parts) > 3:
+                dirs[:] = []
+                continue
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for fname in sorted(files):
+                upper = fname.upper()
+                if not any(tok in upper for tok in ("LICENSE", "COPYING", "NOTICE", "COPYRIGHT")):
+                    continue
+                src = Path(root) / fname
+                if src.suffix.lower() in (".h", ".hpp", ".c", ".cpp", ".slang", ".spv", ".exe", ".dll", ".so", ".dylib", ".a", ".lib"):
+                    continue
+                prefix = base.name.lstrip("_") or base.name
+                rel_name = "_".join(rel_root.parts + (fname,)) if rel_root.parts else fname
+                out_name = f"{prefix}-{rel_name}" if not rel_name.lower().startswith(prefix.lower()) else rel_name
+                if out_name in seen_names:
+                    continue
+                seen_names.add(out_name)
+                upstream_dst.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, upstream_dst / out_name)
+                copied.append(out_name)
+    return copied
+
+
+def write_notices(repo_root: Path, staging: Path, notice_dirs: list[Path] | None = None) -> None:
     notices_dir = staging / "THIRD_PARTY_NOTICES"
     notices_dir.mkdir(parents=True, exist_ok=True)
-    spv_lic = repo_root / "tools" / "octarine-shaderc" / "third_party" / "spirv-reflect" / "LICENSE"
-    if spv_lic.is_file():
-        shutil.copy2(spv_lic, notices_dir / "spirv-reflect-LICENSE.txt")
 
-    summary = """Octarine Engine Shader Toolchain Bundle - Third-Party Notices
+    canonical_copies = [
+        (repo_root / "LICENSE", "OctarineEngine-LICENSE.txt"),
+        (repo_root / "LICENSES" / "Apache-2.0.txt", "Apache-2.0.txt"),
+        (repo_root / "LICENSES" / "MIT.txt", "MIT.txt"),
+        (repo_root / "LICENSES" / "Zlib.txt", "Zlib.txt"),
+        (
+            repo_root / "tools" / "octarine-shaderc" / "third_party" / "spirv-reflect" / "LICENSE",
+            "spirv-reflect-LICENSE.txt",
+        ),
+    ]
+    for src, dst_name in canonical_copies:
+        if src.is_file():
+            shutil.copy2(src, notices_dir / dst_name)
+
+    upstream_files = _copy_upstream_notices(notice_dirs or [], notices_dir / "upstream")
+    upstream_note = (
+        "\nUpstream component notices included in THIRD_PARTY_NOTICES/upstream/:\n"
+        + "\n".join(f"  - {name}" for name in upstream_files)
+        + "\n"
+        if upstream_files
+        else ""
+    )
+
+    summary = f"""Octarine Engine Shader Toolchain Bundle - Third-Party Notices
 
 This developer-only offline toolchain archive bundles the following third-party components
 (none of these libraries are linked into shipping Octarine Engine runtime binaries):
 
+- Octarine Engine (octarine-shaderc): MIT (see OctarineEngine-LICENSE.txt)
+- nlohmann/json (compiled into octarine-shaderc): MIT (see MIT.txt)
 - Slang (slangc, slangd, libslang): Apache-2.0 WITH LLVM-exception (https://github.com/shader-slang/slang)
-- SDL_shadercross (shadercross, libSDL3_shadercross, SPIRV-Cross, DXC): zlib / Apache-2.0 / NCSA (https://github.com/libsdl-org/SDL_shadercross)
-- SPIRV-Reflect (inside octarine-shaderc): Apache-2.0 (see spirv-reflect-LICENSE.txt)
-- shaderc (glslc): Apache-2.0 (https://github.com/google/shaderc)
-- SPIRV-Tools (spirv-val): Apache-2.0 (https://github.com/KhronosGroup/SPIRV-Tools)
-"""
+- SDL3 (libSDL3 runtime): Zlib (see Zlib.txt)
+- SDL_shadercross (shadercross, libSDL3_shadercross, SPIRV-Cross, DXC): Zlib / Apache-2.0 / NCSA (https://github.com/libsdl-org/SDL_shadercross)
+- SPIRV-Reflect (inside octarine-shaderc): Apache-2.0 AND MIT (see spirv-reflect-LICENSE.txt, MIT.txt)
+- shaderc (glslc): Apache-2.0 (see Apache-2.0.txt; https://github.com/google/shaderc)
+- SPIRV-Tools (spirv-val): Apache-2.0 (see Apache-2.0.txt; https://github.com/KhronosGroup/SPIRV-Tools)
+{upstream_note}"""
     (notices_dir / "THIRD_PARTY_NOTICES.txt").write_text(summary, encoding="utf-8")
 
 
@@ -223,6 +278,19 @@ def verify_archive(out_path: Path, repo_root: Path, plat: str) -> None:
         shaderc = extract_dir / "bin" / exe_name("octarine-shaderc", plat)
         if not shaderc.is_file():
             raise RuntimeError(f"Extracted archive missing {shaderc}")
+
+        notices_dir = extract_dir / "THIRD_PARTY_NOTICES"
+        for req_notice in (
+            "THIRD_PARTY_NOTICES.txt",
+            "OctarineEngine-LICENSE.txt",
+            "Apache-2.0.txt",
+            "MIT.txt",
+            "Zlib.txt",
+            "spirv-reflect-LICENSE.txt",
+        ):
+            notice_path = notices_dir / req_notice
+            if not notice_path.is_file() or notice_path.stat().st_size == 0:
+                raise RuntimeError(f"Extracted archive missing or empty notice file: {notice_path}")
 
         # Run with stripped PATH and without OCTARINE_SHADER_TOOLS_DIR / VULKAN_SDK
         # to prove the extracted bundle is 100% self-contained and relocatable.
@@ -305,6 +373,12 @@ def main() -> int:
     parser.add_argument("--version", default="dev", help="Release version string")
     parser.add_argument("--platform", default="", help="Platform tag (linux, macos, windows)")
     parser.add_argument("--repo-root", default=str(Path(__file__).resolve().parent.parent))
+    parser.add_argument(
+        "--notice-dir",
+        action="append",
+        default=[],
+        help="Optional directory to collect upstream LICENSE/NOTICE files from (repeatable)",
+    )
     parser.add_argument("--verify", action="store_true", help="Extract and smoke-test the produced archive")
     args = parser.parse_args()
 
@@ -363,7 +437,8 @@ def main() -> int:
         shaders_lib_src = repo_root / "shaders" / "lib"
         if shaders_lib_src.is_dir():
             shutil.copytree(shaders_lib_src, staging / "share" / "octarine" / "shaders" / "lib")
-        write_notices(repo_root, staging)
+        notice_dirs = [Path(d).resolve() for d in args.notice_dir if d]
+        write_notices(repo_root, staging, notice_dirs=notice_dirs)
 
         manifest = {
             "schema_version": 1,

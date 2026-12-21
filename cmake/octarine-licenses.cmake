@@ -74,19 +74,40 @@ function(_octarine_licenses_required_from_vcpkg OUT_VAR ENGINE_ROOT TRIPLET)
             # Windows. Only the qualifiers this manifest actually uses are evaluated; an
             # unrecognized expression falls through as "required" (the safe default).
             #
-            # linux/windows/osx are matched on CMAKE_SYSTEM_NAME (set at desktop configure time).
-            # android/!android are matched on the vcpkg TRIPLET instead: this aggregator also runs
-            # under `cmake -P scripts/run-licenses.cmake` (the Android/iOS path), where CMAKE_SYSTEM_NAME
-            # is not the target — but the triplet (e.g. arm64-android) always is.
+            # Match platform qualifiers against the vcpkg TRIPLET first so `cmake -P` script mode
+            # (where CMAKE_SYSTEM_NAME is empty) and cross-compiles evaluate the target OS
+            # accurately. Fall back to CMAKE_SYSTEM_NAME only when TRIPLET has no OS token.
             string(JSON _plat ERROR_VARIABLE _plat_err GET "${_manifest_json}" dependencies ${_i} platform)
             if (NOT _plat_err AND _plat)
                 set(_plat_matches TRUE)
-                if (_plat STREQUAL "linux" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-                    set(_plat_matches FALSE)
-                elseif (_plat STREQUAL "windows" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Windows")
-                    set(_plat_matches FALSE)
-                elseif (_plat STREQUAL "osx" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-                    set(_plat_matches FALSE)
+                set(_triplet_has_os FALSE)
+                if (TRIPLET MATCHES "linux|windows|mingw|osx|darwin|android|ios")
+                    set(_triplet_has_os TRUE)
+                endif ()
+                if (_plat STREQUAL "linux")
+                    if (_triplet_has_os)
+                        if (NOT TRIPLET MATCHES "linux")
+                            set(_plat_matches FALSE)
+                        endif ()
+                    elseif (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                        set(_plat_matches FALSE)
+                    endif ()
+                elseif (_plat STREQUAL "windows")
+                    if (_triplet_has_os)
+                        if (NOT TRIPLET MATCHES "windows|mingw")
+                            set(_plat_matches FALSE)
+                        endif ()
+                    elseif (NOT CMAKE_SYSTEM_NAME STREQUAL "Windows")
+                        set(_plat_matches FALSE)
+                    endif ()
+                elseif (_plat STREQUAL "osx")
+                    if (_triplet_has_os)
+                        if (NOT TRIPLET MATCHES "osx|darwin")
+                            set(_plat_matches FALSE)
+                        endif ()
+                    elseif (NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+                        set(_plat_matches FALSE)
+                    endif ()
                 elseif (_plat STREQUAL "android" AND NOT TRIPLET MATCHES "android")
                     set(_plat_matches FALSE)
                 elseif (_plat STREQUAL "!android" AND TRIPLET MATCHES "android")
@@ -235,6 +256,7 @@ function(octarine_collect_licenses OUT_FILE)
     list(REMOVE_DUPLICATES _port_entries)
 
     set(_found_ports "")
+    set(_needs_apache2_full_text FALSE)
     foreach (_entry IN LISTS _port_entries)
         string(REPLACE "|" ";" _parts "${_entry}")
         list(GET _parts 0 _port_lc)
@@ -242,6 +264,22 @@ function(octarine_collect_licenses OUT_FILE)
         list(GET _parts 2 _path)
         list(APPEND _found_ports "${_port_lc}")
         _octarine_licenses_append_section("${OUT_FILE}" "${_port_name}" "${_path}")
+
+        if (EXISTS "${_path}")
+            file(READ "${_path}" _copy_text)
+            if ((_copy_text MATCHES "Apache-2\\.0" OR _copy_text MATCHES "licenses/LICENSE-2\\.0")
+                    AND NOT _copy_text MATCHES "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION")
+                set(_needs_apache2_full_text TRUE)
+            endif ()
+        endif ()
+
+        get_filename_component(_port_share_dir "${_path}" DIRECTORY)
+        foreach (_notice_cand IN ITEMS "NOTICE" "NOTICE.txt" "NOTICE.md")
+            set(_notice_path "${_port_share_dir}/${_notice_cand}")
+            if (EXISTS "${_notice_path}")
+                _octarine_licenses_append_section("${OUT_FILE}" "${_port_name} (${_notice_cand})" "${_notice_path}")
+            endif ()
+        endforeach ()
     endforeach ()
 
     # Required-port whitelist — catches a misconfigured triplet that silently drops a dep.
@@ -290,6 +328,18 @@ function(octarine_collect_licenses OUT_FILE)
             _octarine_licenses_append_section("${OUT_FILE}" "${_xf_stem} (project)" "${_xf}")
         endforeach ()
     endforeach ()
+
+    # 4b. Append full Apache-2.0 text when a port's copyright cites Apache-2.0 only by URL.
+    if (_needs_apache2_full_text)
+        set(_apache2_full "${OCL_ENGINE_ROOT}/LICENSES/Apache-2.0.txt")
+        if (EXISTS "${_apache2_full}")
+            _octarine_licenses_append_section("${OUT_FILE}"
+                    "Apache License, Version 2.0 (referenced by third-party components)"
+                    "${_apache2_full}")
+        else ()
+            message(WARNING "octarine_collect_licenses: Apache-2.0 full text required by a port but missing at ${_apache2_full}")
+        endif ()
+    endif ()
 
     # 5. Footer — build metadata + sol2 overlay note (legal transparency, not requirement).
     file(APPEND "${OUT_FILE}"

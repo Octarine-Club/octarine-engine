@@ -10,6 +10,23 @@
 # discovery). For whole-file stages — the common case — that's the same content being committed.
 set -euo pipefail
 
+# Check ALL staged files for license/copyright policy violations before the C/C++-only early exit
+# so commits touching libs/, tools/, android/, shaders/, docs/, scripts/, or vcpkg manifests never skip it.
+staged_all=()
+while IFS= read -r -d '' line; do
+  [ -n "$line" ] && staged_all+=("$line")
+done < <(git -c core.quotePath=false diff -z --cached --name-only --diff-filter=ACMR || true)
+
+if [ ${#staged_all[@]} -gt 0 ] && command -v python3 >/dev/null 2>&1 && [ -f "scripts/check_licenses.py" ]; then
+  if ! license_out=$(python3 scripts/check_licenses.py --static-only --files "${staged_all[@]}" 2>&1); then
+    echo >&2
+    echo "pre-commit: license or copyright compliance violation detected:" >&2
+    printf '%s\n' "$license_out" >&2
+    echo "  Bypass:  git commit --no-verify" >&2
+    exit 1
+  fi
+fi
+
 # Match CI's filter exactly: staged add/copy/modify/rename under src/ or tests/, C/C++ extensions.
 files=()
 while IFS= read -r line; do

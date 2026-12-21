@@ -1,6 +1,6 @@
 # Thin wrapper so non-CMake drivers (Gradle, shell) can invoke the license aggregator via
-# `cmake -P scripts/run-licenses.cmake -DOCTARINE_LICENSES_OUT=<file> -DVCPKG_TARGET_TRIPLET=<t>
-#   -DVCPKG_INSTALLED_DIR=<dir> [-DOCTARINE_LICENSES_EXTRA_DIRS=dir1;dir2]`.
+# `cmake -DOCTARINE_LICENSES_OUT=<file> -DVCPKG_TARGET_TRIPLET=<t> -DVCPKG_INSTALLED_DIR=<dir>
+#   [-DOCTARINE_LICENSES_EXTRA_DIRS=dir1;dir2] -P scripts/run-licenses.cmake`.
 #
 # `-P` does NOT process top-level set()/include() args before script execution, but it DOES define
 # -D cache vars before running the script (CMake quirk: in -P mode the cache is in-memory, accessible

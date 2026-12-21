@@ -1,0 +1,113 @@
+name: License Compliance
+
+# Intentionally has NO `paths:` filter so changes to tools/, android/, shaders/, docs/,
+# REUSE.toml, LICENSES/, or manifests can never bypass license & copyright checks.
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: license-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  reuse-and-policy:
+    name: REUSE 3.3 & License Policy
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: REUSE Compliance Check
+        uses: fsfe/reuse-action@v6
+
+      - name: Run license scanner unit tests and full policy/source scan
+        run: |
+          python3 -m unittest -v scripts/test_check_licenses.py
+          python3 scripts/check_licenses.py --static-only --scan-source
+
+  scancode:
+    name: ScanCode Toolkit Content Scan
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        id: setup-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install system libmagic for ScanCode
+        run: sudo apt-get update && sudo apt-get install -y libmagic1
+
+      - name: Restore ScanCode virtualenv cache
+        id: cache-scancode
+        uses: actions/cache@v4
+        with:
+          path: /tmp/scancode-venv
+          key: scancode-venv-ubuntu24-py${{ steps.setup-python.outputs.python-version }}-32.5.0-pluggy1.4.0
+
+      - name: Install ScanCode Toolkit (on cache miss)
+        if: steps.cache-scancode.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv /tmp/scancode-venv
+          /tmp/scancode-venv/bin/pip install --upgrade pip
+          /tmp/scancode-venv/bin/pip install "scancode-toolkit==32.5.0" "pluggy==1.4.0"
+          /tmp/scancode-venv/bin/scancode-reindex-licenses || true
+
+      - name: Stage target files for scanning
+        shell: bash
+        run: |
+          rm -rf /tmp/scancode-target
+          mkdir -p /tmp/scancode-target
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+            while IFS= read -r -d '' f; do
+              if [ -f "$f" ]; then
+                mkdir -p "/tmp/scancode-target/$(dirname "$f")"
+                cp "$f" "/tmp/scancode-target/$f"
+              fi
+            done < <(git -c core.quotePath=false diff -z --name-only --diff-filter=ACMR "$base"...HEAD)
+          else
+            git archive HEAD | tar -x -C /tmp/scancode-target
+          fi
+          rm -rf /tmp/scancode-target/LICENSES
+          if [ -z "$(find /tmp/scancode-target -type f | head -n 1)" ]; then
+            echo "SKIP_SCANCODE=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run ScanCode Toolkit
+        if: env.SKIP_SCANCODE != '1'
+        run: |
+          /tmp/scancode-venv/bin/scancode \
+            --license \
+            --copyright \
+            --strip-root \
+            --processes 4 \
+            --json-pp /tmp/scancode-report.json \
+            /tmp/scancode-target
+
+      - name: Enforce license policy on ScanCode results
+        if: env.SKIP_SCANCODE != '1'
+        run: python3 scripts/check_licenses.py --static-only --scancode /tmp/scancode-report.json
+
+      - name: Upload ScanCode report artifact
+        if: always() && env.SKIP_SCANCODE != '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scancode-report-${{ github.run_id }}
+          path: /tmp/scancode-report.json
+          if-no-files-found: ignore
+          retention-days: 14

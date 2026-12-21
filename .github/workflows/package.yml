@@ -97,6 +97,18 @@ jobs:
       - name: Build
         run: cmake --build build/${{ matrix.preset }} --config Release --parallel
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Check license compliance and generate SBOM
+        shell: bash
+        run: |
+          py="python3"
+          [ "${{ matrix.platform }}" = "windows" ] && py="python"
+          "$py" scripts/check_licenses.py --build-dir "build/${{ matrix.preset }}" --require-vcpkg --sbom "build/${{ matrix.preset }}/sbom.cdx.json"
+
       # Stage the binary (+ any runtime dylibs/DLLs for dynamic triplets) into a flat directory
       # and pack it. Linux/macOS default vcpkg triplets are static so the lib glob hits nothing;
       # on Windows DLLs are always copied beside the exe by vcpkg app-local.
@@ -106,8 +118,11 @@ jobs:
         if: matrix.platform != 'windows'
         shell: bash
         run: |
+          set -e
           bin_dir="build/${{ matrix.preset }}/bin/release"
+          vcpkg_dir="build/${{ matrix.preset }}/vcpkg_installed"
           staging="_sdk_staging"
+          rm -rf "$staging"
           mkdir -p "$staging"
           bin=$(find "$bin_dir" -maxdepth 1 -type f -name "OctarineEngine*" ! -name "*.so*" ! -name "*.dylib" | head -n 1)
           [ -n "$bin" ] || { echo "ERROR: engine binary not found in $bin_dir"; ls -la "$bin_dir"; exit 1; }
@@ -115,19 +130,50 @@ jobs:
           for f in "$bin_dir"/*.so* "$bin_dir"/*.dylib; do
             [ -f "$f" ] && cp "$f" "$staging/" || true
           done
+          triplet=$(find "$vcpkg_dir" -mindepth 1 -maxdepth 1 -type d ! -name "vcpkg" -exec basename {} \; | head -n 1)
+          [ -n "$triplet" ] || { echo "ERROR: vcpkg triplet dir not found in $vcpkg_dir"; exit 1; }
+          cmake \
+            "-DOCTARINE_LICENSES_OUT=$staging/THIRD_PARTY_LICENSES.txt" \
+            "-DVCPKG_TARGET_TRIPLET=$triplet" \
+            "-DVCPKG_INSTALLED_DIR=$vcpkg_dir" \
+            -P scripts/run-licenses.cmake
+          cp LICENSE "$staging/LICENSE"
+          cp "build/${{ matrix.preset }}/sbom.cdx.json" "$staging/sbom.cdx.json"
+          test -s "$staging/LICENSE"
+          test -s "$staging/THIRD_PARTY_LICENSES.txt"
+          test -s "$staging/sbom.cdx.json"
           tar -czf "OctarineEngine-sdk.tar.gz" -C "$staging" .
 
       - name: Archive SDK binary (Windows)
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $binDir = "build\${{ matrix.preset }}\bin\release"
+          $vcpkgDir = "build\${{ matrix.preset }}\vcpkg_installed"
           $staging = "_sdk_staging"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $staging
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
           $bin = Get-ChildItem "$binDir\OctarineEngine*.exe" | Select-Object -First 1
           if (-not $bin) { Write-Error "Engine binary not found in $binDir"; exit 1 }
           Copy-Item $bin.FullName "$staging\OctarineEngine.exe"
           Get-ChildItem "$binDir\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "$staging\"
+          $tripletDir = Get-ChildItem $vcpkgDir -Directory | Where-Object { $_.Name -ne 'vcpkg' } | Select-Object -First 1
+          if (-not $tripletDir) { Write-Error "vcpkg triplet dir not found in $vcpkgDir"; exit 1 }
+          cmake `
+            "-DOCTARINE_LICENSES_OUT=$staging\THIRD_PARTY_LICENSES.txt" `
+            "-DVCPKG_TARGET_TRIPLET=$($tripletDir.Name)" `
+            "-DVCPKG_INSTALLED_DIR=$vcpkgDir" `
+            -P scripts/run-licenses.cmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "LICENSE" "$staging\LICENSE"
+          Copy-Item "build\${{ matrix.preset }}\sbom.cdx.json" "$staging\sbom.cdx.json"
+          foreach ($req in @("$staging\LICENSE", "$staging\THIRD_PARTY_LICENSES.txt", "$staging\sbom.cdx.json")) {
+            if (-not (Test-Path $req) -or (Get-Item $req).Length -eq 0) {
+              Write-Error "Missing or empty license/SBOM file: $req"
+              exit 1
+            }
+          }
           Compress-Archive -Path "$staging\*" -DestinationPath "OctarineEngine-sdk.zip" -Force
 
       - name: Upload SDK artifact
@@ -147,7 +193,7 @@ jobs:
     if: needs.check-branch.outputs.is_main == 'true' || github.event_name == 'workflow_dispatch'
     env:
       SLANG_VERSION: '2025.24.2'
-      SDL_SHADERCROSS_CACHE_VER: 'v1'
+      SDL_SHADERCROSS_CACHE_VER: 'v2'
       SDL3_VERSION: 'release-3.4.20'
       NLOHMANN_JSON_VERSION: '3.11.3'
     strategy:
@@ -266,6 +312,15 @@ jobs:
           cmake --build _deps/SDL_shadercross/build --parallel
           cmake --install _deps/SDL_shadercross/build
 
+          mkdir -p _shadercross_install/share/licenses
+          cp _deps/SDL/LICENSE.txt _shadercross_install/share/licenses/SDL3-LICENSE.txt
+          cp _deps/SDL_shadercross/LICENSE.txt _shadercross_install/share/licenses/SDL_shadercross-LICENSE.txt
+          find _deps/SDL_shadercross/external -maxdepth 3 \( -iname 'LICENSE*' -o -iname 'NOTICE*' \) -type f | while IFS= read -r f; do
+            rel="${f#_deps/SDL_shadercross/external/}"
+            safe="${rel//\//-}"
+            cp "$f" "_shadercross_install/share/licenses/$safe"
+          done
+
       - name: Save prebuilt SDL_shadercross CLI cache
         if: steps.cache-shadercross.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -291,6 +346,7 @@ jobs:
           set -e
           mkdir -p _json_inc/nlohmann
           curl -fL "https://github.com/nlohmann/json/releases/download/v${NLOHMANN_JSON_VERSION}/json.hpp" -o _json_inc/nlohmann/json.hpp
+          curl -fL "https://raw.githubusercontent.com/nlohmann/json/v${NLOHMANN_JSON_VERSION}/LICENSE.MIT" -o _json_inc/nlohmann-json-LICENSE.MIT
           cmake -S tools/octarine-shaderc -B _shaderc_build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DOCTARINE_NLOHMANN_JSON_INCLUDE_DIR="$PWD/_json_inc"
@@ -306,11 +362,16 @@ jobs:
           [ "$version" = "$GITHUB_REF" ] && version="dev"
           extra_vk=()
           [ -d "$PWD/_vk_bin" ] && extra_vk=(--tool-dir "$PWD/_vk_bin")
-          python3 scripts/package-shader-tools.py \
+          py="python3"
+          [ "${{ matrix.platform }}" = "windows" ] && py="python"
+          "$py" scripts/package-shader-tools.py \
             --shaderc "$exe" \
             --tool-dir "$PWD/_slang/bin" \
             --tool-dir "$PWD/_shadercross_install/bin" \
             "${extra_vk[@]}" \
+            --notice-dir "$PWD/_shadercross_install/share/licenses" \
+            --notice-dir "$PWD/_slang" \
+            --notice-dir "$PWD/_json_inc" \
             --platform "${{ matrix.platform }}" \
             --version "$version" \
             --out "OctarineEngine-shader-tools.${{ matrix.ext }}" \

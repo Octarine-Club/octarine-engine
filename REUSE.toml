@@ -1,0 +1,78 @@
+version = 1
+
+# Default first-party license and copyright for Octarine Engine files.
+# Using central REUSE.toml keeps source, shader, test, and script files free
+# of per-file boilerplate headers while remaining 100% REUSE 3.3 compliant.
+[[annotations]]
+path = "**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Octarine Club"
+SPDX-License-Identifier = "MIT"
+
+# Vendored third-party libraries and external assets
+[[annotations]]
+path = "libs/stb/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2017 Sean Barrett"
+SPDX-License-Identifier = "MIT OR Unlicense"
+
+[[annotations]]
+path = "tools/octarine-shaderc/third_party/spirv-reflect/**"
+precedence = "override"
+SPDX-FileCopyrightText = "Google Inc."
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "tools/octarine-shaderc/third_party/spirv-reflect/include/spirv/unified1/spirv.h"
+precedence = "override"
+SPDX-FileCopyrightText = "2014-2020 The Khronos Group Inc."
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "docs/theme/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2021 - 2025 jothepro"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "android/app/src/main/java/org/libsdl/app/**"
+precedence = "override"
+SPDX-FileCopyrightText = "1997-2026 Sam Lantinga <slouken@libsdl.org>"
+SPDX-License-Identifier = "Zlib"
+
+[[annotations]]
+path = [
+    "android/gradle/wrapper/**",
+    "android/gradlew",
+    "android/gradlew.bat",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "Gradle Inc."
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "vcpkg-overlay-ports/lua/**"
+precedence = "override"
+SPDX-FileCopyrightText = "1994-2026 Lua.org, PUC-Rio and Octarine Club"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "vcpkg-overlay-ports/fmt/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2012 - present Victor Zverovich and {fmt} contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "vcpkg-overlay-ports/spdlog/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2016 Gabi Melman and spdlog contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = [
+    "vcpkg-overlay-ports/sol2-imgui-bindings/**",
+    "android/vcpkg-overlay-ports/sol2/**",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2013-2026 ThePhD and Octarine Club"
+SPDX-License-Identifier = "MIT"
