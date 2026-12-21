@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "Game/EngineOptions.h"
 #include "General/Constants.h"
@@ -47,6 +48,7 @@ class GameConfig {
   void SetMaxAspectRatio(float maxAspect);
   [[nodiscard]] int GetDefaultWidth() const;
   [[nodiscard]] int GetDefaultHeight() const;
+  [[nodiscard]] const std::vector<std::string>& GetAssetScanDirs() const;
 
   int windowWidth{};
   int windowHeight{};
@@ -131,6 +133,7 @@ class GameConfig {
   void SetAngleUnit(const std::string& unit);
   void SetRenderQueueCapacity(int capacity);
   void SetRendererBackend(const std::string& backend);
+  void SetAssetScanDirs(const std::string& csv);
   // Runtime override of the compile-time default log level. Invoked from LoadConfig; pushes the
   // value straight into spdlog via Logger::SetLevel, so subsequent Logger calls honor it.
   void SetLogLevel(const std::string& logLevel);
@@ -142,6 +145,7 @@ class GameConfig {
   std::string game_title_;
   std::string startup_script_;
   std::optional<std::string> default_scaling_mode_;
+  std::vector<std::string> asset_scan_dirs_;
   int base_width_ = 0;
   int base_height_ = 0;
   int default_width_ = 0;

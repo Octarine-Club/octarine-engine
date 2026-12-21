@@ -76,6 +76,7 @@ class FrameLoop {
   };
   bool MatchesDebugToggleKey(const SDL_KeyboardEvent& key, const std::string& keyName);
   bool TryToggleDebugGui(const SDL_KeyboardEvent& key);
+  bool TryDispatchDebugShortcut(const SDL_KeyboardEvent& key);
 #endif
   void UpdateViewportInfo(bool showDebugGUI);
   void CheckHeadlessCapture();

@@ -229,11 +229,12 @@ std::optional<CatalogEntry> ParseManifestEntry(const std::string& id, const sol:
 
 bool AssetCatalog::Build(const std::string& basePath, sol::state& lua, const GameConfig& gameConfig, bool allowManifest,
                          const AssetPak* pak) {
-  return Build(basePath, lua, DefaultScaleModeFromConfig(gameConfig), allowManifest, pak);
+  return Build(basePath, lua, DefaultScaleModeFromConfig(gameConfig), allowManifest, pak,
+               gameConfig.GetAssetScanDirs());
 }
 
 bool AssetCatalog::Build(const std::string& basePath, sol::state& lua, std::optional<ScaleMode> defaultScaleMode,
-                         bool allowManifest, const AssetPak* pak) {
+                         bool allowManifest, const AssetPak* pak, const std::vector<std::string>& scanDirs) {
   // Shipped builds (allowManifest) carry a baked manifest at the root (or embedded in asset_bundle.pak).
   // Check the pak first so shipped games can run with zero loose files on disk.
   if (allowManifest) {
@@ -259,11 +260,11 @@ bool AssetCatalog::Build(const std::string& basePath, sol::state& lua, std::opti
     Logger::Warn(std::string("AssetCatalog: manifest load allowed but no ") + kManifestFilename +
                  " at root; scanning.");
   }
-  return ScanFilesystem(basePath, lua, defaultScaleMode);
+  return ScanFilesystem(basePath, lua, defaultScaleMode, scanDirs);
 }
 
 bool AssetCatalog::ScanFilesystem(const std::string& basePath, sol::state& lua, const GameConfig& gameConfig) {
-  return ScanFilesystem(basePath, lua, DefaultScaleModeFromConfig(gameConfig));
+  return ScanFilesystem(basePath, lua, DefaultScaleModeFromConfig(gameConfig), gameConfig.GetAssetScanDirs());
 }
 
 namespace {
@@ -272,12 +273,22 @@ bool IsGeneratedBakeDirectory(const fs::path& dirPath) {
   return name == "atlases" || name == "_atlases" || name == "normalized";
 }
 
-bool ShouldSkipCatalogDirectory(const fs::path& dirPath) {
+bool ShouldSkipCatalogDirectory(const fs::path& dirPath, const int depth, const bool scanningProjectRoot) {
   if (IsGeneratedBakeDirectory(dirPath)) {
     return true;
   }
   const std::string name = dirPath.filename().string();
-  return name == "backups" || name == ".git";
+  if (name.empty() || name[0] == '.' || name == "node_modules" || name == "backups") {
+    return true;
+  }
+  if (!scanningProjectRoot || depth > 0) {
+    return false;
+  }
+  static constexpr std::string_view kRootOnlySkippedDirs[] = {
+      "build", "cloud", "dist", "docs", "generated", "lua_types", "native", "reports", "saves", "tools", "types",
+  };
+  return std::find(std::begin(kRootOnlySkippedDirs), std::end(kRootOnlySkippedDirs), name) !=
+         std::end(kRootOnlySkippedDirs);
 }
 
 bool IsGeneratedAtlasArtifact(const fs::path& path) {
@@ -375,10 +386,62 @@ void WriteTextureManifestFields(std::ostream& out, const CatalogEntry& entry) {
         << ", w = " << static_cast<int>(s.w) << ", h = " << static_cast<int>(s.h) << " }";
   }
 }
+
+bool IsPathWithinRoot(const fs::path& candidate, const fs::path& canonicalRoot) {
+  auto rootIt = canonicalRoot.begin();
+  auto candIt = candidate.begin();
+  for (; rootIt != canonicalRoot.end(); ++rootIt, ++candIt) {
+    if (candIt == candidate.end() || *candIt != *rootIt) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::optional<fs::path> ResolveContainedScanDir(const fs::path& root, const fs::path& canonicalRoot,
+                                                const std::string& relDir) {
+  const fs::path rel = fs::path(relDir).lexically_normal();
+  if (rel.is_absolute() || rel.has_root_path() || rel.empty() || *rel.begin() == "..") {
+    Logger::Warn("AssetCatalog: ignoring invalid scan dir '" + relDir + "' (must be relative to project root).");
+    return std::nullopt;
+  }
+  std::error_code ec;
+  const fs::path sub = root / rel;
+  if (!fs::exists(sub, ec) || !fs::is_directory(sub, ec)) {
+    Logger::Warn("AssetCatalog: configured AssetScanDirs entry does not exist: " + sub.string());
+    return std::nullopt;
+  }
+  fs::path canonicalSub = fs::weakly_canonical(sub, ec);
+  if (ec || !IsPathWithinRoot(canonicalSub, canonicalRoot)) {
+    Logger::Warn("AssetCatalog: ignoring scan dir outside project root: " + relDir);
+    return std::nullopt;
+  }
+  return canonicalSub;
+}
+
+template <typename InsertFn>
+void WalkCatalogTree(const fs::path& scanRoot, sol::state& lua, const std::optional<ScaleMode> defaultScaleMode,
+                     const bool scanningProjectRoot, InsertFn&& insert) {
+  std::error_code ec;
+  for (auto it = fs::recursive_directory_iterator(scanRoot, fs::directory_options::skip_permission_denied, ec);
+       it != fs::recursive_directory_iterator(); it.increment(ec)) {
+    if (ec) {
+      Logger::Warn("AssetCatalog: directory iteration error: " + ec.message());
+      ec.clear();
+      continue;
+    }
+    if (it->is_directory(ec) && ShouldSkipCatalogDirectory(it->path(), it.depth(), scanningProjectRoot)) {
+      it.disable_recursion_pending();
+      continue;
+    }
+    if (!it->is_regular_file(ec)) continue;
+    ScanCatalogFile(it->path(), lua, defaultScaleMode, insert);
+  }
+}
 }  // namespace
 
 bool AssetCatalog::ScanFilesystem(const std::string& basePath, sol::state& lua,
-                                  std::optional<ScaleMode> defaultScaleMode) {
+                                  std::optional<ScaleMode> defaultScaleMode, const std::vector<std::string>& scanDirs) {
   entries_.clear();
   from_manifest_ = false;
 
@@ -402,19 +465,18 @@ bool AssetCatalog::ScanFilesystem(const std::string& basePath, sol::state& lua,
     entries_.emplace(entry.id, std::move(entry));
   };
 
-  for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
-       it != fs::recursive_directory_iterator(); it.increment(ec)) {
-    if (ec) {
-      Logger::Warn("AssetCatalog: directory iteration error: " + ec.message());
-      ec.clear();
-      continue;
+  if (scanDirs.empty()) {
+    WalkCatalogTree(root, lua, defaultScaleMode, true, insert);
+  } else {
+    const fs::path canonicalRoot = fs::weakly_canonical(root, ec);
+    std::vector<fs::path> visitedDirs;
+    for (const auto& relDir : scanDirs) {
+      const auto resolved = ResolveContainedScanDir(root, canonicalRoot, relDir);
+      if (!resolved) continue;
+      if (std::find(visitedDirs.begin(), visitedDirs.end(), *resolved) != visitedDirs.end()) continue;
+      visitedDirs.push_back(*resolved);
+      WalkCatalogTree(*resolved, lua, defaultScaleMode, false, insert);
     }
-    if (it->is_directory(ec) && ShouldSkipCatalogDirectory(it->path())) {
-      it.disable_recursion_pending();
-      continue;
-    }
-    if (!it->is_regular_file(ec)) continue;
-    ScanCatalogFile(it->path(), lua, defaultScaleMode, insert);
   }
 
   Logger::Info("AssetCatalog: built " + std::to_string(entries_.size()) + " entries from " + basePath +

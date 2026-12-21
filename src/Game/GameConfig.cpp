@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <filesystem>
 #include <sstream>
 #include <unordered_map>
 
@@ -144,6 +145,7 @@ bool GameConfig::LoadConfig(const std::unordered_map<std::string, std::string>& 
   success &= SetValue(settings, "AngleUnit", &GameConfig::SetAngleUnit, false);
   success &= SetValue(settings, "RenderQueueCapacity", &GameConfig::SetRenderQueueCapacity, false);
   success &= SetValue(settings, "RendererBackend", &GameConfig::SetRendererBackend, false);
+  success &= SetValue(settings, "AssetScanDirs", &GameConfig::SetAssetScanDirs, false);
 
   if (base_width_ < 0 || base_height_ < 0) {
     Logger::Error("BaseResolutionWidth and BaseResolutionHeight cannot be negative (got " +
@@ -390,5 +392,31 @@ void GameConfig::SetRendererBackend(const std::string& backend) {
     Logger::Info("Renderer backend set to: " + std::string(RendererBackendToString(*parsed)));
   } else {
     Logger::Warn("Unknown RendererBackend '" + backend + "' (expected gpu|auto|standard|software); keeping current.");
+  }
+}
+
+const std::vector<std::string>& GameConfig::GetAssetScanDirs() const { return asset_scan_dirs_; }
+
+void GameConfig::SetAssetScanDirs(const std::string& csv) {
+  asset_scan_dirs_.clear();
+  std::stringstream ss(csv);
+  std::string item;
+  while (std::getline(ss, item, ',')) {
+    const auto first = item.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) continue;
+    const auto last = item.find_last_not_of(" \t\r\n");
+    const std::string trimmed = item.substr(first, last - first + 1);
+    const std::filesystem::path rel = std::filesystem::path(trimmed).lexically_normal();
+    if (rel.is_absolute() || rel.has_root_path() || rel.empty() || *rel.begin() == "..") {
+      Logger::Warn("Ignoring invalid AssetScanDirs entry '" + trimmed + "' (must be relative to project root).");
+      continue;
+    }
+    const std::string normalized = rel.generic_string();
+    if (std::find(asset_scan_dirs_.begin(), asset_scan_dirs_.end(), normalized) == asset_scan_dirs_.end()) {
+      asset_scan_dirs_.push_back(normalized);
+    }
+  }
+  if (!asset_scan_dirs_.empty()) {
+    Logger::Info("AssetScanDirs configured with " + std::to_string(asset_scan_dirs_.size()) + " directory filter(s).");
   }
 }

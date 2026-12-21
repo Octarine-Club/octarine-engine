@@ -8,6 +8,14 @@
 
 class Logger {
  public:
+  enum class LogLevel : std::uint8_t { Info, Warn, Error };
+
+  struct HistoryEntry {
+    LogLevel level = LogLevel::Info;
+    bool isLua = false;
+    std::string text;
+  };
+
   // Captured Lua script error for debug toast notifications.
   struct ScriptError {
     std::uint64_t sequence{};
@@ -34,6 +42,7 @@ class Logger {
 
   static std::vector<std::string> GetHistory();
   static void ForEachHistory(const std::function<void(const std::string&)>& callback);
+  static void ForEachHistoryEntry(const std::function<void(const HistoryEntry&)>& callback);
   static void ClearHistory();
 
   // Returns snapshot of recent script errors for debug overlay.

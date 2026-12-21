@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <glm/glm.hpp>
+#include <sstream>
 #include <utility>
 #include <vector>
 
@@ -67,7 +68,7 @@ std::string InferObjectScalarType(lua_State* L, const sol::object& value) {
 #endif
 }
 
-void EmitScalar(std::ofstream& out, lua_State* L, const std::string& name, const sol::object& value) {
+void EmitScalar(std::ostream& out, lua_State* L, const std::string& name, const sol::object& value) {
   switch (value.get_type()) {
     case sol::type::number: {
       const std::string numType = InferObjectScalarType(L, value);
@@ -109,7 +110,7 @@ std::string FormatOverloadType(const LuaFunctionSchema& ov) {
   return s;
 }
 
-std::string EmitParamAnnotations(std::ofstream& out, const std::vector<LuaParamSchema>& params) {
+std::string EmitParamAnnotations(std::ostream& out, const std::vector<LuaParamSchema>& params) {
   std::string argList;
   for (std::size_t i = 0; i < params.size(); ++i) {
     const auto& p = params[i];
@@ -124,7 +125,7 @@ std::string EmitParamAnnotations(std::ofstream& out, const std::vector<LuaParamS
   return argList;
 }
 
-void EmitReturnAnnotation(std::ofstream& out, const std::vector<std::string>& returns) {
+void EmitReturnAnnotation(std::ostream& out, const std::vector<std::string>& returns) {
   if (returns.empty()) return;
   out << "---@return ";
   for (std::size_t i = 0; i < returns.size(); ++i) {
@@ -134,7 +135,7 @@ void EmitReturnAnnotation(std::ofstream& out, const std::vector<std::string>& re
   out << "\n";
 }
 
-void EmitFunctionWithSchema(std::ofstream& out, const std::string& headerName, const LuaFunctionSchema* schema) {
+void EmitFunctionWithSchema(std::ostream& out, const std::string& headerName, const LuaFunctionSchema* schema) {
   if (schema == nullptr) {
     out << "function " << headerName << "(...) end\n\n";
     return;
@@ -147,7 +148,7 @@ void EmitFunctionWithSchema(std::ofstream& out, const std::string& headerName, c
   out << "function " << headerName << "(" << argList << ") end\n\n";
 }
 
-void EmitClass(std::ofstream& out, const LuaClassSchema& cls) {
+void EmitClass(std::ostream& out, const LuaClassSchema& cls) {
   out << "---@class " << cls.name << "\n";
   for (const auto& [fieldName, fieldType] : cls.fields) {
     out << "---@field " << fieldName << " " << fieldType << "\n";
@@ -230,7 +231,7 @@ void EnrichIntrospectedComponentSchemas() {
 }
 #endif
 
-void EmitFunction(std::ofstream& out, const std::string& qualifiedName) {
+void EmitFunction(std::ostream& out, const std::string& qualifiedName) {
 #ifndef OCTARINE_SHIPPED
   EmitFunctionWithSchema(out, qualifiedName, LuaSchemaRegistry::FindFunction(qualifiedName));
 #else
@@ -240,7 +241,7 @@ void EmitFunction(std::ofstream& out, const std::string& qualifiedName) {
 
 // Emits a namespace table and its member fields/functions.
 // LuaLS requires every ---@field to sit between ---@class and the table statement.
-void EmitTable(std::ofstream& out, lua_State* L, const std::string& name, const sol::table& table) {
+void EmitTable(std::ostream& out, lua_State* L, const std::string& name, const sol::table& table) {
   const auto entries = SortedEntries(table);
   const auto skip = [](const NamedObject& member) {
     return member.name.rfind("__", 0) == 0 || IsSolInternalName(member.name);
@@ -256,6 +257,30 @@ void EmitTable(std::ofstream& out, lua_State* L, const std::string& name, const 
     EmitFunction(out, name + "." + member.name);
   }
   out << "\n";
+}
+bool WriteBufferIfChanged(const std::string& outPath, const std::string& generated, const std::size_t entryCount) {
+  std::ifstream existing(outPath, std::ios::binary);
+  if (existing.is_open()) {
+    std::ostringstream cur;
+    cur << existing.rdbuf();
+    if (cur.str() == generated) {
+      Logger::Info("LuaApiManifest: up-to-date (" + outPath + ")");
+      return true;
+    }
+  }
+  std::ofstream file(outPath, std::ios::binary | std::ios::trunc);
+  if (!file.is_open()) {
+    Logger::Error("LuaApiManifest: could not open '" + outPath + "' for writing.");
+    return false;
+  }
+  file.write(generated.data(), static_cast<std::streamsize>(generated.size()));
+  file.flush();
+  if (!file) {
+    Logger::Error("LuaApiManifest: failed writing '" + outPath + "'.");
+    return false;
+  }
+  Logger::Info("LuaApiManifest: wrote " + std::to_string(entryCount) + " entries to " + outPath);
+  return true;
 }
 }  // namespace
 
@@ -275,11 +300,6 @@ bool Write(sol::state& lua, const std::unordered_set<std::string>& before, const
     std::error_code ec;
     std::filesystem::create_directories(parent, ec);
   }
-  std::ofstream out(outPath);
-  if (!out.is_open()) {
-    Logger::Error("LuaApiManifest: could not open '" + outPath + "' for writing.");
-    return false;
-  }
 
 #ifndef OCTARINE_SHIPPED
   SeedKnownSchemas();
@@ -297,6 +317,7 @@ bool Write(sol::state& lua, const std::unordered_set<std::string>& before, const
   }
   std::sort(added.begin(), added.end(), [](const NamedObject& a, const NamedObject& b) { return a.name < b.name; });
 
+  std::ostringstream out;
   out << "-- AUTO-GENERATED Octarine Lua API surface. Do not edit by hand.\n"
       << "-- Introspected from the live sol::state after all bindings install.\n"
       << "-- Refreshed automatically on every dev launch (types/octarine_api.lua);\n"
@@ -330,8 +351,7 @@ bool Write(sol::state& lua, const std::unordered_set<std::string>& before, const
     }
   }
 
-  Logger::Info("LuaApiManifest: wrote " + std::to_string(added.size()) + " entries to " + outPath);
-  return true;
+  return WriteBufferIfChanged(outPath, out.str(), added.size());
 }
 
 bool MaybeDumpFromEnv(sol::state& lua, const std::unordered_set<std::string>& before) {

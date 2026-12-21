@@ -21,20 +21,20 @@
 namespace {
 
 std::shared_ptr<spdlog::logger> g_lua_logger;
-std::deque<std::string> g_history;
+std::deque<Logger::HistoryEntry> g_history;
 std::mutex g_history_mutex;
 std::vector<Logger::ScriptError> g_script_errors;
 std::uint64_t g_script_error_sequence = 0;
 std::atomic<std::uint64_t> g_error_sequence{0};
 
-void PushHistory(std::string entry) {
+void PushHistory(const Logger::LogLevel level, const bool isLua, std::string text) {
   // Cap history to prevent unbounded growth from per-frame logging.
   constexpr size_t kMaxHistory = 1000;
   std::lock_guard<std::mutex> lock(g_history_mutex);
   if (g_history.size() >= kMaxHistory) {
     g_history.pop_front();
   }
-  g_history.push_back(std::move(entry));
+  g_history.push_back(Logger::HistoryEntry{.level = level, .isLua = isLua, .text = std::move(text)});
 }
 
 // Parses log level string, returning spdlog::level::n_levels on invalid input.
@@ -90,18 +90,18 @@ void Logger::SetLevel(const std::string& level) {
 void Logger::Error(const std::string& message) {
   g_error_sequence.fetch_add(1, std::memory_order_relaxed);
   spdlog::error(message);
-  PushHistory("[Error] " + message);
+  PushHistory(LogLevel::Error, false, "[Error] " + message);
 }
 
 void Logger::Warn(const std::string& message) {
   spdlog::warn(message);
-  PushHistory("[Warn] " + message);
+  PushHistory(LogLevel::Warn, false, "[Warn] " + message);
 }
 
 #ifndef OCTARINE_SHIPPED
 void Logger::Info(const std::string& message) {
   spdlog::info(message);
-  PushHistory("[Info] " + message);
+  PushHistory(LogLevel::Info, false, "[Info] " + message);
 }
 #endif
 
@@ -111,7 +111,7 @@ void Logger::LogLua(const std::string& message) {
   } else {
     spdlog::info(message);
   }
-  PushHistory(message);
+  PushHistory(LogLevel::Info, true, message);
 }
 
 void Logger::ErrorLua(const std::string& message) {
@@ -121,7 +121,7 @@ void Logger::ErrorLua(const std::string& message) {
   } else {
     spdlog::error(message);
   }
-  PushHistory("[Error] [Lua] " + message);
+  PushHistory(LogLevel::Error, true, "[Error] [Lua] " + message);
   // Cap toast history ring buffer.
   constexpr size_t kMaxScriptErrors = 8;
   std::lock_guard<std::mutex> lock(g_history_mutex);
@@ -137,7 +137,7 @@ void Logger::WarnLua(const std::string& message) {
   } else {
     spdlog::warn(message);
   }
-  PushHistory("[Warn] [Lua] " + message);
+  PushHistory(LogLevel::Warn, true, "[Warn] [Lua] " + message);
 }
 
 #ifndef OCTARINE_SHIPPED
@@ -147,19 +147,31 @@ void Logger::InfoLua(const std::string& message) {
   } else {
     spdlog::info(message);
   }
-  PushHistory("[Info] [Lua] " + message);
+  PushHistory(LogLevel::Info, true, "[Info] [Lua] " + message);
 }
 #endif
 
 std::vector<std::string> Logger::GetHistory() {
   std::lock_guard<std::mutex> lock(g_history_mutex);
-  return {g_history.begin(), g_history.end()};
+  std::vector<std::string> result;
+  result.reserve(g_history.size());
+  for (const auto& entry : g_history) {
+    result.push_back(entry.text);
+  }
+  return result;
 }
 
 void Logger::ForEachHistory(const std::function<void(const std::string&)>& callback) {
   std::lock_guard<std::mutex> lock(g_history_mutex);
-  for (const auto& line : g_history) {
-    callback(line);
+  for (const auto& entry : g_history) {
+    callback(entry.text);
+  }
+}
+
+void Logger::ForEachHistoryEntry(const std::function<void(const HistoryEntry&)>& callback) {
+  std::lock_guard<std::mutex> lock(g_history_mutex);
+  for (const auto& entry : g_history) {
+    callback(entry);
   }
 }
 

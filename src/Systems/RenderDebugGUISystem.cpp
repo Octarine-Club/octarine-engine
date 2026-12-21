@@ -223,6 +223,15 @@ void RunDebugScriptCallbacks(Registry& registry) {
 }
 }  // namespace
 
+void RenderDebugGUISystem::EnsureBuiltInsInstalled(Registry& registry) {
+  auto* debugReg = registry.TryGet<octarine::debug::DebugMenuRegistry>();
+  if (debugReg != nullptr && !debugReg->BuiltInsInstalled()) {
+    octarine::debug::DebugComponentInspectorRegistry::InstallBuiltInComponentInspectors();
+    InstallBuiltInDebugPanels(*debugReg);
+    debugReg->MarkBuiltInsInstalled();
+  }
+}
+
 void RenderDebugGUISystem::DrawDebugOverlays(Registry* registry, const EngineOptions& engineOptions,
                                              const bool showGameOverlays, const bool projectLoaded,
                                              const float deltaTime) {
@@ -230,12 +239,8 @@ void RenderDebugGUISystem::DrawDebugOverlays(Registry* registry, const EngineOpt
     return;
   }
 
+  EnsureBuiltInsInstalled(*registry);
   auto* debugReg = registry->TryGet<octarine::debug::DebugMenuRegistry>();
-  if (debugReg != nullptr && !debugReg->BuiltInsInstalled()) {
-    octarine::debug::DebugComponentInspectorRegistry::InstallBuiltInComponentInspectors();
-    InstallBuiltInDebugPanels(*debugReg);
-    debugReg->MarkBuiltInsInstalled();
-  }
 
   const bool hasCustomBg = (engineOptions.debugOverlayBackgroundColor.a > 0);
   if (hasCustomBg) {

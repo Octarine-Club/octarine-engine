@@ -3,6 +3,7 @@
 #ifdef OCTARINE_WITH_IMGUI
 #include <algorithm>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,31 +29,110 @@ void DrawCategoryPanels(DebugMenuRegistry& debugReg, std::string_view category) 
   }
 }
 
-void DrawCategoryToggles(DebugMenuRegistry& debugReg, std::string_view category) {
-  for (const auto& toggle : debugReg.Toggles()) {
-    if (toggle.category == category) {
-      bool state = toggle.getter();
-      if (ImGui::MenuItem(toggle.label.c_str(), nullptr, &state)) {
-        toggle.setter(state);
-      }
+struct MenuBranch {
+  struct Child {
+    std::string name;
+    std::unique_ptr<MenuBranch> branch;
+  };
+  std::vector<Child> submenus;
+  std::vector<std::pair<std::string, const DebugMenuToggleDescriptor*>> toggles;
+  std::vector<std::pair<std::string, const DebugMenuActionDescriptor*>> actions;
+
+  MenuBranch& GetOrAddSubmenu(std::string_view name) {
+    for (auto& c : submenus) {
+      if (c.name == name) return *c.branch;
+    }
+    submenus.push_back({std::string(name), std::make_unique<MenuBranch>()});
+    return *submenus.back().branch;
+  }
+};
+
+std::pair<MenuBranch*, std::string> ResolveMenuLeaf(MenuBranch& root, std::string_view path) {
+  MenuBranch* cur = &root;
+  size_t pos = 0;
+  while (true) {
+    const size_t slash = path.find('/', pos);
+    if (slash == std::string_view::npos) {
+      return {cur, std::string(path.substr(pos))};
+    }
+    const std::string_view seg = path.substr(pos, slash - pos);
+    if (!seg.empty()) {
+      cur = &cur->GetOrAddSubmenu(seg);
+    }
+    pos = slash + 1;
+  }
+}
+
+void RenderBranchLeaves(Registry& registry, const MenuBranch& branch, std::function<void()>& pendingCallback) {
+  for (const auto& [leafName, toggle] : branch.toggles) {
+    if (!toggle->getter || !toggle->setter) continue;
+    bool state = toggle->getter();
+    const char* shortcut = toggle->shortcut.empty() ? nullptr : toggle->shortcut.c_str();
+    if (ImGui::MenuItem(leafName.c_str(), shortcut, &state)) {
+      auto setter = toggle->setter;
+      pendingCallback = [setter = std::move(setter), state]() { setter(state); };
+    }
+  }
+  for (const auto& [leafName, action] : branch.actions) {
+    if (!action->callback) continue;
+    const char* shortcut = action->shortcut.empty() ? nullptr : action->shortcut.c_str();
+    if (ImGui::MenuItem(leafName.c_str(), shortcut)) {
+      auto callback = action->callback;
+      pendingCallback = [callback = std::move(callback), &registry]() { callback(registry); };
     }
   }
 }
 
-void DrawCategoryActions(Registry& registry, DebugMenuRegistry& debugReg, std::string_view category) {
-  for (const auto& action : debugReg.Actions()) {
-    if (action.category == category) {
-      if (ImGui::MenuItem(action.label.c_str(), action.shortcut.empty() ? nullptr : action.shortcut.c_str())) {
-        action.callback(registry);
+void RenderMenuBranch(Registry& registry, const MenuBranch& root) {
+  struct Frame {
+    const MenuBranch* branch;
+    size_t childIdx = 0;
+    bool closeMenu = false;
+  };
+  std::vector<Frame> stack;
+  stack.push_back({&root, 0, false});
+  std::function<void()> pendingCallback;
+
+  while (!stack.empty()) {
+    auto& top = stack.back();
+    if (top.childIdx < top.branch->submenus.size()) {
+      const auto& child = top.branch->submenus[top.childIdx++];
+      if (ImGui::BeginMenu(child.name.c_str())) {
+        stack.push_back({child.branch.get(), 0, true});
       }
+      continue;
     }
+    RenderBranchLeaves(registry, *top.branch, pendingCallback);
+    const bool close = top.closeMenu;
+    stack.pop_back();
+    if (close) {
+      ImGui::EndMenu();
+    }
+  }
+
+  // Invoke clicked callback after traversal so mutating DebugMenuRegistry cannot invalidate branch pointers.
+  if (pendingCallback) {
+    pendingCallback();
   }
 }
 
 void DrawCategoryPanelsAndActions(Registry& registry, DebugMenuRegistry& debugReg, std::string_view category) {
   DrawCategoryPanels(debugReg, category);
-  DrawCategoryToggles(debugReg, category);
-  DrawCategoryActions(registry, debugReg, category);
+
+  MenuBranch root;
+  for (const auto& toggle : debugReg.Toggles()) {
+    if (toggle.category != category) continue;
+    auto [leafBranch, leafName] = ResolveMenuLeaf(root, toggle.label);
+    if (leafName.empty()) continue;
+    leafBranch->toggles.emplace_back(std::move(leafName), &toggle);
+  }
+  for (const auto& action : debugReg.Actions()) {
+    if (action.category != category) continue;
+    auto [leafBranch, leafName] = ResolveMenuLeaf(root, action.label);
+    if (leafName.empty()) continue;
+    leafBranch->actions.emplace_back(std::move(leafName), &action);
+  }
+  RenderMenuBranch(registry, root);
 }
 
 void DrawEngineMenu(Registry& registry, DebugMenuRegistry& debugReg) {
@@ -305,6 +385,13 @@ void DrawDebugMainMenuBar(Registry& registry, float deltaTime) {
     DrawAssetsMenu(registry, *debugReg);
     DrawUIMenu(registry, *debugReg);
     DrawGameMenu(registry, *debugReg);
+
+    for (const auto& customCat : debugReg->CollectCustomCategories()) {
+      if (ImGui::BeginMenu(customCat.c_str())) {
+        DrawCategoryPanelsAndActions(registry, *debugReg, customCat);
+        ImGui::EndMenu();
+      }
+    }
 
     DrawTransportControls(registry, opts, deltaTime);
 

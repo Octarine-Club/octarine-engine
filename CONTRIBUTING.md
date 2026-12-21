@@ -12,6 +12,21 @@ on hygiene. If anything here is unclear or out of date, open an issue.
 - Commenting standards: [`docs/commenting-guide.md`](docs/commenting-guide.md).
 - Shipping artifacts: [`docs/device-builds.md`](docs/device-builds.md).
 
+### Verification & Layer Summary
+
+| Check | Command |
+|---|---|
+| Configure & Build | `cmake --preset player-debug -DOCTARINE_ENABLE_TESTS=ON && cmake --build --preset player-debug` |
+| Run All Tests | `SDL_VIDEODRIVER=dummy ctest --test-dir build/player-debug --output-on-failure` |
+| Fast / Full / PR Gate | `scripts/octarine-verify.sh --fast` (or `--full` / `--pr`) |
+| Format Check | `scripts/octarine-verify.sh --format-only` |
+| Changed-Lines Lint | `scripts/lint-diff.sh` |
+| Architecture & Catalogs | `python3 scripts/check_architecture.py && python3 scripts/gen_api_catalogs.py --check` |
+| Diff Coverage (`>= 80%`) | `SDL_VIDEODRIVER=dummy ./scripts/coverage.sh --diff origin/main --threshold 80.0 --exclude-pattern "src/Debug/Panels"` |
+
+Static library dependencies flow strictly upward (`src/`-rooted includes only, no `../`):
+`octarine_core -> octarine_assets -> octarine_renderer -> octarine_systems -> octarine_lua -> octarine_engine`.
+
 ## Workflow
 
 1. **Branch off `main`.** Feature branches live as long as they need to. Pull
@@ -42,7 +57,7 @@ cmake --build --preset player-debug
 ctest --test-dir build/player-debug --output-on-failure
 ```
 
-The test suite in `tests/` (`tests/CMakeLists.txt`) contains 38 CTest targets, including:
+The test suite in `tests/` (`tests/CMakeLists.txt`; list all targets with `ctest --test-dir build/player-debug -N`) includes:
 
 - **`LuaApiSmokeTest`** — replays `Game::Setup`'s Lua-binding sequence
   headlessly, asserts every component / module / system surface is reachable

@@ -80,14 +80,16 @@ class AssetCatalog {
   bool Build(const std::string& basePath, sol::state& lua, const GameConfig& gameConfig, bool allowManifest = true,
              const class AssetPak* pak = nullptr);
   bool Build(const std::string& basePath, sol::state& lua, std::optional<ScaleMode> defaultScaleMode,
-             bool allowManifest = true, const class AssetPak* pak = nullptr);
+             bool allowManifest = true, const class AssetPak* pak = nullptr,
+             const std::vector<std::string>& scanDirs = {});
 
   // Force a live filesystem scan, ignoring any baked manifest at the root. `Build` delegates here
   // when no manifest is present; the bake step calls it directly so it always re-derives the
   // catalog from the real files (rather than round-tripping a stale manifest). Returns false on an
   // id collision. Sets IsFromManifest() to false.
   bool ScanFilesystem(const std::string& basePath, sol::state& lua, const GameConfig& gameConfig);
-  bool ScanFilesystem(const std::string& basePath, sol::state& lua, std::optional<ScaleMode> defaultScaleMode);
+  bool ScanFilesystem(const std::string& basePath, sol::state& lua, std::optional<ScaleMode> defaultScaleMode,
+                      const std::vector<std::string>& scanDirs = {});
 
   // Load a baked manifest directly (the branch `Build` takes when `asset_manifest.lua` exists).
   // Each entry's relative `file` is re-rooted against `basePath` so the stored `fullPath` resolves
