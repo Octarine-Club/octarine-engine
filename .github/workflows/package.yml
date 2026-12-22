@@ -193,7 +193,8 @@ jobs:
     if: needs.check-branch.outputs.is_main == 'true' || github.event_name == 'workflow_dispatch'
     env:
       SLANG_VERSION: '2025.24.2'
-      SDL_SHADERCROSS_CACHE_VER: 'v2'
+      SDL_SHADERCROSS_COMMIT: '45ffcfb83004651755c816c196666d0d7456ee63'
+      SDL_SHADERCROSS_CACHE_VER: 'v3'
       SDL3_VERSION: 'release-3.4.20'
       NLOHMANN_JSON_VERSION: '3.11.3'
     strategy:
@@ -265,7 +266,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: _shadercross_install
-          key: sdl-shadercross-${{ matrix.platform }}-${{ env.SDL3_VERSION }}-${{ env.SDL_SHADERCROSS_CACHE_VER }}
+          key: sdl-shadercross-${{ matrix.platform }}-${{ env.SDL3_VERSION }}-${{ env.SDL_SHADERCROSS_COMMIT }}-${{ env.SDL_SHADERCROSS_CACHE_VER }}
 
       - name: Build SDL_shadercross CLI (on cache miss)
         if: steps.cache-shadercross.outputs.cache-hit != 'true'
@@ -293,7 +294,11 @@ jobs:
 
           for attempt in 1 2 3; do
             rm -rf _deps/SDL_shadercross
-            if git clone --depth 1 --recursive --shallow-submodules https://github.com/libsdl-org/SDL_shadercross.git _deps/SDL_shadercross; then
+            if git init _deps/SDL_shadercross \
+              && git -C _deps/SDL_shadercross remote add origin https://github.com/libsdl-org/SDL_shadercross.git \
+              && git -C _deps/SDL_shadercross fetch --depth 1 origin "${SDL_SHADERCROSS_COMMIT}" \
+              && git -C _deps/SDL_shadercross checkout --detach FETCH_HEAD \
+              && git -C _deps/SDL_shadercross submodule update --init --recursive --depth 1; then
               break
             fi
             echo "SDL_shadercross clone attempt ${attempt} failed; retrying..."
@@ -326,7 +331,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: _shadercross_install
-          key: sdl-shadercross-${{ matrix.platform }}-${{ env.SDL3_VERSION }}-${{ env.SDL_SHADERCROSS_CACHE_VER }}
+          key: sdl-shadercross-${{ matrix.platform }}-${{ env.SDL3_VERSION }}-${{ env.SDL_SHADERCROSS_COMMIT }}-${{ env.SDL_SHADERCROSS_CACHE_VER }}
 
       - name: Fetch pinned Slang release
         shell: bash
