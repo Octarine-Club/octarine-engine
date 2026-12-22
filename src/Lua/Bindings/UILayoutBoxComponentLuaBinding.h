@@ -13,6 +13,7 @@ template <>
 struct LuaBinding<UILayoutBoxComponent> {
   static constexpr const char* kLuaKey = "ui_layout_box";
   static constexpr const char* kUsertypeName = "ui_layout_box_component";
+  static constexpr bool kAcceptsNonTable = true;
 
   static std::pair<float, UIUnit> ParseLength(const sol::object& obj) {
     if (!obj.valid() || obj == sol::lua_nil) return {0.0f, UIUnit::Auto};

@@ -49,6 +49,7 @@ using octarine::tilemap::TilemapBuilder;
 using octarine::tilemap::TilemapData;
 using octarine::tilemap::TilemapLoaderRegistry;
 using octarine::tilemap::TilemapLoadOptions;
+using octarine::tilemap::TilemapParseOptions;
 using octarine::tilemap::TilemapStitcher;
 using octarine::tilemap::TileRaycastHit;
 using octarine::tilemap::WorldToChunk;
@@ -197,7 +198,125 @@ void ApplyUnremappedAtlasSlices(TilemapData& data, AssetManager& assetManager) {
   }
 }
 
+std::string ResolveCanonicalPath(const std::string& rawPath) {
+  if (rawPath.empty()) return {};
+  std::error_code ec;
+  const auto canon = std::filesystem::weakly_canonical(std::filesystem::path(rawPath), ec);
+  return ec ? rawPath : canon.string();
+}
+
+bool ReadFileStamp(const std::string& path, std::uintmax_t& outSize, std::filesystem::file_time_type& outMtime) {
+  if (path.empty()) return false;
+  std::error_code ec;
+  const auto sz = std::filesystem::file_size(path, ec);
+  if (ec) return false;
+  const auto mt = std::filesystem::last_write_time(path, ec);
+  if (ec) return false;
+  outSize = sz;
+  outMtime = mt;
+  return true;
+}
+
+template <typename StampVec>
+bool AreFileStampsCurrent(const StampVec& stamps) {
+  if (stamps.empty()) return false;
+  for (const auto& stamp : stamps) {
+    std::uintmax_t curSize = 0;
+    std::filesystem::file_time_type curMtime{};
+    if (!ReadFileStamp(stamp.path, curSize, curMtime) || curSize != stamp.fileSize || curMtime != stamp.mtime) {
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
+
+std::optional<TilemapData> TilemapSystem::TryTakeParsedCache(const std::string& cacheKey, const std::string& formatHint,
+                                                             const TilemapParseOptions& parseOptions,
+                                                             const bool fromPak) {
+  for (auto it = parsed_cache_.begin(); it != parsed_cache_.end(); ++it) {
+    if (it->cacheKey != cacheKey || it->formatHint != formatHint || it->fromPak != fromPak ||
+        !(it->parseOptions == parseOptions)) {
+      continue;
+    }
+    if (!fromPak && !AreFileStampsCurrent(it->stamps)) {
+      parsed_cache_.erase(it);
+      return std::nullopt;
+    }
+    TilemapData copy = it->data;
+    if (it != parsed_cache_.begin()) {
+      ParsedCacheEntry entry = std::move(*it);
+      parsed_cache_.erase(it);
+      parsed_cache_.insert(parsed_cache_.begin(), std::move(entry));
+    }
+    ++parse_cache_hits_;
+    return copy;
+  }
+  return std::nullopt;
+}
+
+void TilemapSystem::StoreParsedCache(const std::string& cacheKey, const std::string& fullPath,
+                                     const std::string& formatHint, const TilemapParseOptions& parseOptions,
+                                     const bool fromPak, const TilemapData& parsed) {
+  if (cacheKey.empty()) return;
+  ParsedCacheEntry entry;
+  entry.cacheKey = cacheKey;
+  entry.formatHint = formatHint;
+  entry.parseOptions = parseOptions;
+  entry.fromPak = fromPak;
+  if (!fromPak) {
+    std::uintmax_t sz = 0;
+    std::filesystem::file_time_type mt{};
+    if (!ReadFileStamp(fullPath, sz, mt)) {
+      return;
+    }
+    entry.stamps.push_back(ParsedFileStamp{fullPath, sz, mt});
+    for (const auto& depPath : parsed.dependencyPaths) {
+      if (!ReadFileStamp(depPath, sz, mt)) {
+        return;
+      }
+      entry.stamps.push_back(ParsedFileStamp{depPath, sz, mt});
+    }
+  }
+  entry.data = parsed;
+  std::erase_if(parsed_cache_, [&](const ParsedCacheEntry& e) {
+    return e.cacheKey == cacheKey && e.formatHint == formatHint && e.fromPak == fromPak &&
+           e.parseOptions == parseOptions;
+  });
+  parsed_cache_.insert(parsed_cache_.begin(), std::move(entry));
+  if (parsed_cache_.size() > kMaxParsedCacheEntries) {
+    parsed_cache_.resize(kMaxParsedCacheEntries);
+  }
+}
+
+void TilemapSystem::TrackWatchedFiles() {
+  file_watcher_ = FileWatcher{};
+  if (!loaded_full_path_.empty()) {
+    file_watcher_.Track(loaded_full_path_);
+  }
+  for (const auto& depPath : project_data_.dependencyPaths) {
+    if (!depPath.empty()) {
+      file_watcher_.Track(depPath);
+    }
+  }
+}
+
+void TilemapSystem::InvokeOnReloadCallback() {
+  const sol::protected_function cb = on_reload_callback_;
+  if (!cb.valid()) return;
+  const sol::protected_function_result res = cb(map_revision_, hot_reload_count_);
+  if (!res.valid()) {
+    const sol::error err = res;
+    Logger::ErrorLua("TilemapSystem::on_reload callback failed: " + std::string(err.what()));
+  }
+}
+
+void TilemapSystem::SetOnReload(sol::protected_function callback) { on_reload_callback_ = std::move(callback); }
+
+void TilemapSystem::ClearOnReload() { on_reload_callback_ = sol::lua_nil; }
+
+void TilemapSystem::ClearParseCache() { parsed_cache_.clear(); }
 
 bool TilemapSystem::LoadFromData(Registry& registry, TilemapData data, const TilemapLoadOptions& options,
                                  const std::string& sourceLabel) {
@@ -251,9 +370,19 @@ bool TilemapSystem::LoadFromDataInternal(Registry& registry, TilemapData data, c
 
 bool TilemapSystem::Load(Registry& registry, const std::string& path, const TilemapLoadOptions& options) {
   const auto* assetManager = registry.TryGet<AssetManager>();
-  auto parsed = TilemapLoaderRegistry::LoadFromFile(path, assetManager, options.formatHint, options.parseOptions);
+  const bool fromPak = (assetManager != nullptr && assetManager->GetAssetPak() != nullptr);
+  const std::string fullPath =
+      (assetManager != nullptr && !std::filesystem::path(path).is_absolute()) ? assetManager->GetFullPath(path) : path;
+  const std::string cacheKey = fromPak ? path : ResolveCanonicalPath(fullPath);
+
+  std::optional<TilemapData> parsed = TryTakeParsedCache(cacheKey, options.formatHint, options.parseOptions, fromPak);
   if (!parsed.has_value()) {
-    return false;
+    ++parse_cache_misses_;
+    parsed = TilemapLoaderRegistry::LoadFromFile(path, assetManager, options.formatHint, options.parseOptions);
+    if (!parsed.has_value()) {
+      return false;
+    }
+    StoreParsedCache(cacheKey, fullPath, options.formatHint, options.parseOptions, fromPak, *parsed);
   }
 
   const bool preSlicedForAtlas = (assetManager != nullptr && parsed->sourceFormat == "ldtk");
@@ -262,14 +391,10 @@ bool TilemapSystem::Load(Registry& registry, const std::string& path, const Tile
   }
 
   loaded_path_ = path;
-  loaded_full_path_ =
-      (assetManager != nullptr && !std::filesystem::path(path).is_absolute()) ? assetManager->GetFullPath(path) : path;
+  loaded_full_path_ = fullPath;
   loaded_format_hint_ = options.formatHint;
   loaded_parse_options_ = options.parseOptions;
-
-  if (!loaded_full_path_.empty()) {
-    file_watcher_.Track(loaded_full_path_);
-  }
+  TrackWatchedFiles();
   return true;
 }
 
@@ -311,12 +436,16 @@ bool TilemapSystem::Reload(Registry& registry) {
     return false;
   }
   const auto* assetManager = registry.TryGet<AssetManager>();
+  const bool fromPak = (assetManager != nullptr && assetManager->GetAssetPak() != nullptr);
+  ++parse_cache_misses_;
   auto parsed =
       TilemapLoaderRegistry::LoadFromFile(loaded_path_, assetManager, loaded_format_hint_, loaded_parse_options_);
   if (!parsed.has_value()) {
     Logger::Warn("TilemapSystem::Reload: keeping existing templates after parse failure in '" + loaded_path_ + "'");
     return false;
   }
+  const std::string cacheKey = fromPak ? loaded_path_ : ResolveCanonicalPath(loaded_full_path_);
+  StoreParsedCache(cacheKey, loaded_full_path_, loaded_format_hint_, loaded_parse_options_, fromPak, *parsed);
 
   std::vector<std::string> previousAcquired = std::move(acquired_tileset_ids_);
   acquired_tileset_ids_.clear();
@@ -335,9 +464,11 @@ bool TilemapSystem::Reload(Registry& registry) {
       am->ReleaseAll(previousAcquired);
     }
   }
+  TrackWatchedFiles();
   UpdateActiveWindow(registry, camera_chunk_x_, camera_chunk_y_);
   ++hot_reload_count_;
   ++map_revision_;
+  InvokeOnReloadCallback();
   Logger::Info("TilemapSystem: hot-reloaded '" + loaded_path_ + "'");
   return true;
 }

@@ -9,6 +9,7 @@ template <>
 struct LuaBinding<UIZIndexComponent> {
   static constexpr const char* kLuaKey = "ui_z_index";
   static constexpr const char* kUsertypeName = "ui_z_index_component";
+  static constexpr bool kAcceptsNonTable = true;
 
   static UIZIndexComponent fromLua(const sol::object& data) {
     using namespace LuaComponentHelpers;

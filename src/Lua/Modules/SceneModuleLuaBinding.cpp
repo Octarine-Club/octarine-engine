@@ -19,6 +19,7 @@
 #include "General/Logger.h"
 #include "Lua/LuaBindingContext.h"
 #include "Lua/LuaEntityLoader.h"
+#include "Lua/LuaSchemaRegistry.h"
 
 namespace {
 void LoadAsset(sol::table assetTable, AssetManager& assetManager, SDL_Renderer* renderer, MIX_Mixer* mixer) {
@@ -102,16 +103,23 @@ int AcquireSceneAssets(const sol::table& scene, LuaBindingContext& ctx) {
 }  // namespace
 
 void LuaModuleBinding<SceneModule>::install(sol::state& lua, LuaBindingContext& ctx) {
-  lua.set_function("load_asset", [&ctx](sol::table assetTable) { LoadAssetFromLua(std::move(assetTable), ctx); });
-  lua.set_function("acquire_scene_assets",
-                   [&ctx](const sol::table& scene) -> int { return AcquireSceneAssets(scene, ctx); });
+  using octarine::lua_schema::LuaSchemaRegistry;
+  LuaSchemaRegistry::SetFunction(lua, "load_asset",
+                                 [&ctx](sol::table assetTable) { LoadAssetFromLua(std::move(assetTable), ctx); },
+                                 {"descriptor"});
+  LuaSchemaRegistry::SetFunction(lua, "acquire_scene_assets",
+                                 [&ctx](const sol::table& scene) -> int { return AcquireSceneAssets(scene, ctx); },
+                                 {"scene"});
   // Returns the root entity handle so scripts can track what they spawned, or nil when the
   // table is invalid.
-  lua.set_function("load_entity", [&ctx](const sol::table& assetTable) -> std::optional<Entity> {
-    return LuaEntityLoader::LoadEntityFromLua(ctx.GetRegistry(), assetTable);
-  });
-  lua.set_function("clear_scene", [&ctx]() { ctx.StopScene(); });
-  lua.set_function("load_scene", [&ctx](const std::string& path) { ctx.LoadScene(path); });
-  lua.set_function("reload_scene", [&ctx]() { ctx.ReloadScene(); });
-  lua.set_function("stop_scene", [&ctx]() { ctx.StopScene(); });
+  LuaSchemaRegistry::SetFunction(lua, "load_entity",
+                                 [&ctx](const sol::table& assetTable) -> std::optional<Entity> {
+                                   return LuaEntityLoader::LoadEntityFromLua(ctx.GetRegistry(), assetTable);
+                                 },
+                                 {"entity_def"});
+  LuaSchemaRegistry::SetFunction(lua, "clear_scene", [&ctx]() { ctx.StopScene(); });
+  LuaSchemaRegistry::SetFunction(lua, "load_scene", [&ctx](const std::string& path) { ctx.LoadScene(path); },
+                                 {"scene_path"});
+  LuaSchemaRegistry::SetFunction(lua, "reload_scene", [&ctx]() { ctx.ReloadScene(); });
+  LuaSchemaRegistry::SetFunction(lua, "stop_scene", [&ctx]() { ctx.StopScene(); });
 }

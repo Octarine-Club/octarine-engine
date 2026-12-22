@@ -9,6 +9,7 @@ template <>
 struct LuaBinding<NameComponent> {
   static constexpr const char* kLuaKey = "name";
   static constexpr const char* kUsertypeName = "name_component";
+  static constexpr bool kAcceptsNonTable = true;
 
   // Accepts a bare string ( components.name = "foo" ) or a table ( components.name = { value = "foo" } ).
   static NameComponent fromLua(const sol::object& data) {

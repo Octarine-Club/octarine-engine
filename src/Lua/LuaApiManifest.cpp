@@ -177,13 +177,6 @@ void SeedKnownSchemas() {
   };
 
   registerFallbackFn("dofile", {{.name = "path", .type = "string"}}, {"any"});
-  registerFallbackFn("load_scene", {{.name = "scene_path", .type = "string"}}, {"boolean"});
-  registerFallbackFn("reload_scene", {}, {"boolean"});
-  registerFallbackFn("stop_scene", {}, {});
-  registerFallbackFn("clear_scene", {}, {});
-  registerFallbackFn("load_entity", {{.name = "entity_path", .type = "string"}}, {"entity"});
-  registerFallbackFn("load_asset", {{.name = "descriptor", .type = "table"}}, {"boolean"});
-  registerFallbackFn("acquire_scene_assets", {{.name = "scene_path", .type = "string", .optional = true}}, {"integer"});
 
   for (const auto& comp : LuaComponentRegistry::all()) {
     registerFallbackFn("registry.has_" + comp.luaKey, {{.name = "arg1", .type = "entity"}}, {"boolean"});

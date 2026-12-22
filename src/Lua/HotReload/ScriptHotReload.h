@@ -4,6 +4,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "General/FileWatcher.h"
 
@@ -12,9 +13,38 @@ struct ScriptComponent;
 
 namespace octarine {
 // Script-driven hot-reload tracker wrapping FileWatcher for Lua hot_reload.* bindings.
+// Lifecycle: app/boot-scoped (survives SceneLoader::clearSceneEntities() so boot-installed
+// watches and onReloadCallback stay active across scene swaps; cleared in ReleaseRegistryLuaOwnedState).
 struct LuaScriptHotReloadTracker {
   FileWatcher watcher{};
   float accum = 0.0F;
+  sol::protected_function onReloadCallback{};
+  // Set when Lua explicitly calls hot_reload.poll_scripts(); causes FrameLoop's Tick() to yield
+  // so manual callers do not race with automatic polling on the shared FileWatcher.
+  bool manualPollActive = false;
+
+#ifndef OCTARINE_SHIPPED
+  void SetOnReload(sol::protected_function cb) {
+    onReloadCallback = std::move(cb);
+    manualPollActive = false;
+  }
+  void ClearOnReload() { onReloadCallback = sol::lua_nil; }
+
+  static void EvictImportCacheForPath(const sol::state_view& luaView, const std::string& changedPath);
+  static bool ReloadModule(const sol::state_view& luaView, const std::string& absPath);
+
+  std::vector<std::string> Poll(const sol::state_view& luaView, float dt, float pollInterval);
+  void Tick(const sol::state_view& luaView, float dt, float pollInterval);
+  void NotifyFileChanged(const sol::state_view& luaView, const std::string& absPath) const;
+#else
+  void SetOnReload(const sol::protected_function&) {}
+  void ClearOnReload() {}
+  static void EvictImportCacheForPath(const sol::state_view&, const std::string&) {}
+  static bool ReloadModule(const sol::state_view&, const std::string&) { return false; }
+  std::vector<std::string> Poll(const sol::state_view&, float, float) { return {}; }
+  void Tick(const sol::state_view&, float, float) {}
+  void NotifyFileChanged(const sol::state_view&, const std::string&) const {}
+#endif
 };
 }  // namespace octarine
 

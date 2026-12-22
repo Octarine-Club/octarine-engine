@@ -10,6 +10,7 @@ template <>
 struct LuaBinding<ScaleComponent> {
   static constexpr const char* kLuaKey = "scale";
   static constexpr const char* kUsertypeName = "scale_component";
+  static constexpr bool kAcceptsNonTable = true;
 
   static ScaleComponent fromLua(const sol::object& data) {
     float x = 1.0f;

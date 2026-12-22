@@ -361,8 +361,8 @@ OCTARINE_TEST_SUITE(GameBakeTest) {
           "clearSceneEntities unmounted all UIRuntime views (ENG-LUA-05)");
     Check(reg->Get<octarine::debug::DebugMenuRegistry>().Actions().empty(),
           "clearSceneEntities cleared Lua-owned DebugMenuRegistry actions (ENG-LUA-06)");
-    CheckEq(reg->Get<octarine::LuaScriptHotReloadTracker>().watcher.TrackedCount(), size_t{0},
-            "clearSceneEntities cleared LuaScriptHotReloadTracker (ENG-LUA-06)");
+    CheckEq(reg->Get<octarine::LuaScriptHotReloadTracker>().watcher.TrackedCount(), size_t{1},
+            "clearSceneEntities preserves LuaScriptHotReloadTracker watches across scene swaps");
     Check(reg->Get<RenderQueue>().IsEmpty(), "clearSceneEntities cleared RenderQueue (ENG-RND-01)");
 
     // Arm deferral via FlushPendingSceneLoad, then verify StopScene defers until next FlushPendingSceneLoad.

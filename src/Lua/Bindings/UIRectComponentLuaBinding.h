@@ -9,6 +9,7 @@ template <>
 struct LuaBinding<UIRectComponent> {
   static constexpr const char* kLuaKey = "ui_rect";
   static constexpr const char* kUsertypeName = "ui_rect_component";
+  static constexpr bool kAcceptsNonTable = true;
 
   // UIRectComponent is written by UILayoutSystem; fromLua is a stub for registry accessor symmetry.
   static UIRectComponent fromLua(const sol::object&) { return UIRectComponent{}; }

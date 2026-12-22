@@ -9,6 +9,7 @@ template <>
 struct LuaBinding<UINineSliceComponent> {
   static constexpr const char* kLuaKey = "ui_nine_slice";
   static constexpr const char* kUsertypeName = "ui_nine_slice_component";
+  static constexpr bool kAcceptsNonTable = true;
 
   static UINineSliceComponent fromLua(const sol::object& data) {
     using namespace LuaComponentHelpers;

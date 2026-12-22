@@ -103,13 +103,17 @@ void HandlePushScript(Registry& registry, sol::state& lua, const std::vector<cha
     reply_body = ErrReply("malformed push body");
     return;
   }
-  if (WriteProjectFile(registry, path, bytes, len).empty()) {
+  const std::string abs = WriteProjectFile(registry, path, bytes, len);
+  if (abs.empty()) {
     reply_body = ErrReply("write failed: " + path);
     return;
   }
   // Force a reload so the new source is live this frame rather than waiting on the mtime poll.
   if (auto* hot = registry.TryGet<ScriptHotReload>()) {
     hot->ForceReloadAll(registry, lua);
+  }
+  if (auto* moduleTracker = registry.TryGet<octarine::LuaScriptHotReloadTracker>()) {
+    moduleTracker->NotifyFileChanged(sol::state_view(lua.lua_state()), abs);
   }
   reply_body = OkReply(path);
 }

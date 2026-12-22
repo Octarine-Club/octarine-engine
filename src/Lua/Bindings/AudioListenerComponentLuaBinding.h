@@ -9,6 +9,7 @@ template <>
 struct LuaBinding<AudioListenerComponent> {
   static constexpr const char* kLuaKey = "audio_listener";
   static constexpr const char* kUsertypeName = "audio_listener_component";
+  static constexpr bool kAcceptsNonTable = true;
 
   static AudioListenerComponent fromLua(const sol::object& data) {
     using namespace LuaComponentHelpers;

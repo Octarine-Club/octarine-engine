@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "AssetManager/AssetManager.h"
+#include "AssetManager/AssetPak.h"
 #include "AssetManager/SdlFileReader.h"
 #include "Crypto/LuaProtect.h"
 #include "ECS/Registry.h"
@@ -15,6 +16,7 @@
 #include "Game/GameConfig.h"
 #include "General/FileSandbox.h"
 #include "General/Logger.h"
+#include "Lua/HotReload/ScriptHotReload.h"
 #include "Lua/LuaBindingContext.h"
 #include "Lua/LuaSchemaRegistry.h"
 #include "Lua/LuaTraceback.h"
@@ -117,13 +119,69 @@ std::vector<std::string> ReadFileLines(LuaBindingContext& ctx, const std::string
   return lines;
 }
 
+bool EndsWithLuaExtension(const std::string& path) {
+  if (path.size() < 4) return false;
+  const std::string_view tail(path.data() + path.size() - 4, 4);
+  return tail == ".lua" || tail == ".LUA";
+}
+
+bool IsDottedModuleId(const std::string& modulePath) {
+  return !modulePath.empty() && !EndsWithLuaExtension(modulePath) && modulePath.find('/') == std::string::npos &&
+         modulePath.find('\\') == std::string::npos;
+}
+
 std::string NormalizeImportPath(const std::string& modulePath) {
   if (modulePath.empty()) return {};
-  const std::filesystem::path p(modulePath);
-  if (!p.has_extension()) {
-    return modulePath + ".lua";
+  if (EndsWithLuaExtension(modulePath)) {
+    return modulePath;
   }
-  return modulePath;
+  if (IsDottedModuleId(modulePath)) {
+    std::string converted = modulePath;
+    std::replace(converted.begin(), converted.end(), '.', '/');
+    return converted + ".lua";
+  }
+  return modulePath + ".lua";
+}
+
+bool CanReadImportCandidate(const std::string& relPath, const std::string& fullPath, const AssetManager* assets) {
+  if (fullPath.empty()) return false;
+  if (assets != nullptr && assets->GetAssetPak() != nullptr && assets->GetAssetPak()->IsOpen()) {
+    if (assets->GetAssetPak()->Contains(relPath) || assets->GetAssetPak()->Contains(fullPath)) {
+      return true;
+    }
+  }
+  std::error_code ec;
+  return std::filesystem::is_regular_file(fullPath, ec);
+}
+
+std::string ResolveImportFullPath(LuaBindingContext& ctx, const AssetManager* assets, const std::string& relPath) {
+  const std::string normalizedReq = NormalizeImportPath(relPath);
+  std::string primary = ResolveSandboxedAssetPath(ctx, assets, normalizedReq, "import");
+  if (!primary.empty() && CanReadImportCandidate(normalizedReq, primary, assets)) {
+    return primary;
+  }
+  if (IsDottedModuleId(relPath) && normalizedReq.rfind("scripts/", 0) != 0) {
+    const std::string scriptsReq = "scripts/" + normalizedReq;
+    std::string fallback = ResolveSandboxedAssetPath(ctx, assets, scriptsReq, "import");
+    if (!fallback.empty() && CanReadImportCandidate(scriptsReq, fallback, assets)) {
+      return fallback;
+    }
+  }
+  return primary;
+}
+
+void AutoTrackImportedPath(LuaBindingContext& ctx, const std::string& fullPath) {
+#ifndef OCTARINE_SHIPPED
+  if (fullPath.empty()) return;
+  if (auto* reg = ctx.GetRegistry()) {
+    if (auto* tracker = reg->TryGet<octarine::LuaScriptHotReloadTracker>()) {
+      tracker->watcher.Track(fullPath);
+    }
+  }
+#else
+  static_cast<void>(ctx);
+  static_cast<void>(fullPath);
+#endif
 }
 
 sol::table EnsureRegistryTable(sol::state_view lua, const char* regKey) {
@@ -184,8 +242,7 @@ sol::object ImportModule(LuaBindingContext& ctx, const std::string& relPath, con
   lua_State* L = s;
   sol::state_view lua(s);
   const AssetManager* assets = TryGetAssetManager(ctx);
-  const std::string normalizedReq = NormalizeImportPath(relPath);
-  const std::string fullPath = ResolveSandboxedAssetPath(ctx, assets, normalizedReq, "import");
+  const std::string fullPath = ResolveImportFullPath(ctx, assets, relPath);
   if (fullPath.empty()) {
     luaL_error(L, "import: rejected path '%s'", relPath.c_str());
     return sol::lua_nil;
@@ -232,6 +289,7 @@ sol::object ImportModule(LuaBindingContext& ctx, const std::string& relPath, con
     return sol::lua_nil;
   }
   cache.raw_set(fullPath, result);
+  AutoTrackImportedPath(ctx, fullPath);
   return result;
 }
 
@@ -245,7 +303,7 @@ void ClearImportCache(LuaBindingContext& ctx, const sol::optional<std::string>& 
     return;
   }
   const AssetManager* assets = TryGetAssetManager(ctx);
-  const std::string fullPath = ResolveSandboxedAssetPath(ctx, assets, NormalizeImportPath(*relPath), "import");
+  const std::string fullPath = ResolveImportFullPath(ctx, assets, *relPath);
   if (!fullPath.empty()) {
     cache.raw_set(fullPath, sol::lua_nil);
   }

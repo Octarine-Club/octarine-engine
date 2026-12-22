@@ -1905,31 +1905,6 @@ octarine::LuaScriptHotReloadTracker* EnsureHotReloadTracker(LuaBindingContext& c
   return &registry->Set<octarine::LuaScriptHotReloadTracker>(octarine::LuaScriptHotReloadTracker{});
 }
 
-void EvictImportCacheForChangedPath(sol::state_view& luaView, const std::string& changedPath) {
-  sol::object cacheObj = luaView.registry().get<sol::object>("__octarine_import_cache");
-  if (!cacheObj.is<sol::table>()) return;
-  sol::table cache = cacheObj.as<sol::table>();
-  cache.raw_set(changedPath, sol::lua_nil);
-  const std::string norm = std::filesystem::path(changedPath).lexically_normal().string();
-  cache.raw_set(norm, sol::lua_nil);
-
-  std::error_code ec;
-  const auto changedCanon = std::filesystem::weakly_canonical(changedPath, ec);
-  if (ec) return;
-  std::vector<std::string> matchingKeys;
-  for (const auto& [k, _] : cache) {
-    if (!k.is<std::string>()) continue;
-    const std::string keyStr = k.as<std::string>();
-    std::error_code kEc;
-    if (std::filesystem::weakly_canonical(keyStr, kEc) == changedCanon && !kEc) {
-      matchingKeys.push_back(keyStr);
-    }
-  }
-  for (const auto& keyStr : matchingKeys) {
-    cache.raw_set(keyStr, sol::lua_nil);
-  }
-}
-
 sol::table PollTrackedScripts(sol::this_state s, LuaBindingContext& ctx, const sol::optional<double> dtOpt) {
   sol::state_view luaView(s);
   sol::table out = luaView.create_table();
@@ -1938,22 +1913,32 @@ sol::table PollTrackedScripts(sol::this_state s, LuaBindingContext& ctx, const s
   const auto* config = registry->TryGet<GameConfig>();
   if (config == nullptr || !config->GetEngineOptions().hotReloadEnabled) return out;
   auto* tracker = EnsureHotReloadTracker(ctx);
-  if (tracker == nullptr || tracker->watcher.Empty()) return out;
+  if (tracker == nullptr) return out;
   const auto dt = static_cast<float>(dtOpt.value_or(0.0));
   const float pollInterval = config->GetEngineOptions().hotReloadPollSeconds;
-  if (dt > 0.0F) {
-    tracker->accum += dt;
-    if (tracker->accum < pollInterval) return out;
-    tracker->accum = 0.0F;
-  } else {
-    tracker->accum = 0.0F;
-  }
-  const auto changed = tracker->watcher.Poll();
+  const auto changed = tracker->Poll(luaView, dt, pollInterval);
   for (std::size_t i = 0; i < changed.size(); ++i) {
-    EvictImportCacheForChangedPath(luaView, changed[i]);
     out[i + 1] = changed[i];
   }
   return out;
+}
+
+void SetHotReloadOnReload(LuaBindingContext& ctx, const sol::object& fnObj) {
+  auto* tracker = EnsureHotReloadTracker(ctx);
+  if (tracker == nullptr) return;
+  if (fnObj.is<sol::protected_function>()) {
+    tracker->SetOnReload(fnObj.as<sol::protected_function>());
+  } else {
+    tracker->ClearOnReload();
+  }
+}
+
+bool ReloadTrackedModule(sol::this_state s, LuaBindingContext& ctx, const std::string& absPath) {
+  auto* registry = ctx.GetRegistry();
+  if (registry == nullptr) return false;
+  const auto* config = registry->TryGet<GameConfig>();
+  if (config == nullptr || !config->GetEngineOptions().hotReloadEnabled) return false;
+  return octarine::LuaScriptHotReloadTracker::ReloadModule(sol::state_view(s), absPath);
 }
 #endif
 
@@ -2038,6 +2023,25 @@ void BindHotReload(sol::state& lua, LuaBindingContext& ctx) {
                                    return sol::state_view(s).create_table();
 #else
                                    return PollTrackedScripts(s, ctx, dtOpt);
+#endif
+                                 });
+  LuaSchemaRegistry::SetFunction(hotReloadTable, "hot_reload", "set_on_reload", [&ctx](const sol::object& fnObj) {
+#ifdef OCTARINE_SHIPPED
+    (void)ctx;
+    (void)fnObj;
+#else
+    SetHotReloadOnReload(ctx, fnObj);
+#endif
+  });
+  LuaSchemaRegistry::SetFunction(hotReloadTable, "hot_reload", "reload_module",
+                                 [&ctx](sol::this_state s, const std::string& absPath) -> bool {
+#ifdef OCTARINE_SHIPPED
+                                   (void)s;
+                                   (void)ctx;
+                                   (void)absPath;
+                                   return false;
+#else
+                                   return ReloadTrackedModule(s, ctx, absPath);
 #endif
                                  });
 }

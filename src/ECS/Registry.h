@@ -129,6 +129,7 @@ class Registry {
     }
     entity_locations_[id] = location;
     ++user_entity_count_;
+    ++structural_epoch_;
 
     PlaceBundle(archetype, location, componentEntities, std::forward_as_tuple(components...),
                 std::index_sequence_for<TComponents...>{});
@@ -313,6 +314,25 @@ class Registry {
     }
 
     return componentArray[indexInChunk];
+  }
+
+  template <typename T>
+  [[nodiscard]] T* TryGetComponentPtr(const Entity entity) const noexcept {
+    const std::uint32_t id = entity.GetId();
+    if (id >= entity_locations_.size() || !entity_manager_->IsValid(entity) || !entity_locations_[id].archetype) {
+      return nullptr;
+    }
+    const auto componentEntity = TryComponent<T>();
+    if (!componentEntity.has_value()) {
+      return nullptr;
+    }
+    const auto [archetype, chunkIndex, indexInChunk] = entity_locations_[id];
+    const auto compIdx = archetype->GetComponentIndex(componentEntity->GetId());
+    if (compIdx == Archetype::kInvalidComponentIndex) {
+      return nullptr;
+    }
+    auto* componentArray = archetype->GetComponentArrayByIndex<T>(chunkIndex, compIdx);
+    return componentArray != nullptr ? &componentArray[indexInChunk] : nullptr;
   }
 
   template <typename T>
@@ -697,6 +717,9 @@ class Registry {
   // Incremented when a new archetype is registered.
   [[nodiscard]] uint64_t ArchetypeGeneration() const { return archetype_generation_; }
 
+  // Incremented on any structural ECS mutation that may relocate chunk slots or destroy entities.
+  [[nodiscard]] uint64_t StructuralEpoch() const noexcept { return structural_epoch_; }
+
   // Creation-ordered log of archetypes for incremental query matching.
   [[nodiscard]] const std::vector<Archetype*>& ArchetypeLog() const { return archetype_log_; }
 
@@ -768,6 +791,7 @@ class Registry {
   float delta_time_{};
   uint64_t archetype_generation_{0};
   uint64_t hierarchy_generation_{0};
+  uint64_t structural_epoch_{0};
   std::uint64_t user_entity_count_{0};
   std::unordered_set<std::uint32_t> internal_entity_ids_;
 };

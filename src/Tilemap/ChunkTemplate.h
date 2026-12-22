@@ -52,6 +52,7 @@ constexpr uint8_t kTileMaskProjectileBlocked = static_cast<uint8_t>(kTileMaskSol
 struct CollisionLayerRule {
   std::string layerMatch{};
   uint8_t overrideTileValue = 0;  // 0 = preserve cell's raw IntGrid value
+  bool operator==(const CollisionLayerRule&) const = default;
 };
 
 struct TilemapParseOptions {
@@ -60,6 +61,7 @@ struct TilemapParseOptions {
   std::vector<std::string> paletteMatches{"palette"};
   uint8_t socketAnchorTileValue = kTileSurface;
   bool sliceMultiChunkLevels = true;
+  bool operator==(const TilemapParseOptions&) const = default;
 };
 
 constexpr int32_t kDefaultTileSize = 16;
@@ -233,6 +235,8 @@ struct TilemapData {
   ChunkTemplate borderTemplate = ChunkTemplate::CreateSolidBorder();
   // Pairs of (tilesetAssetId, resolvedRelativePath) discovered in the tilemap source.
   std::vector<std::pair<std::string, std::string>> tilesetAssets{};
+  // External dependency file paths (e.g. LDtk .ldtkl level files) discovered during parse.
+  std::vector<std::string> dependencyPaths{};
 };
 
 using LdtkProjectData = TilemapData;

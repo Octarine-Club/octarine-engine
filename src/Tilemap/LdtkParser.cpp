@@ -986,7 +986,7 @@ std::string ResolveSafeExternalLevelPath(std::string extRel, const std::string& 
 
 std::optional<Json> LoadExternalLevelJson(const Json& level, const std::string& ldtkDirRelPath,
                                           const std::string& ldtkDiskParentDir, const AssetManager* assetManager,
-                                          bool& outHadExternalError) {
+                                          bool& outHadExternalError, std::string* outResolvedPath = nullptr) {
   const bool inlineMissing = !level.contains("layerInstances") || level["layerInstances"].is_null();
   if (!inlineMissing || !level.contains("externalRelPath") || !level["externalRelPath"].is_string()) {
     return std::nullopt;
@@ -1010,6 +1010,9 @@ std::optional<Json> LoadExternalLevelJson(const Json& level, const std::string& 
     Logger::Error("LdtkParser: invalid JSON in external level '" + readPath + "'");
     outHadExternalError = true;
     return std::nullopt;
+  }
+  if (outResolvedPath != nullptr) {
+    *outResolvedPath = readPath;
   }
   return std::optional<Json>(std::in_place, std::move(parsed));
 }
@@ -1046,9 +1049,15 @@ bool ParseAllLevels(const Json& levelsArray, const std::unordered_map<int, Tiles
   for (const auto& level : levelsArray) {
     if (!level.is_object()) continue;
     bool externalError = false;
-    const auto extJson = LoadExternalLevelJson(level, ldtkDirRelPath, ldtkDiskParentDir, assetManager, externalError);
+    std::string extPath;
+    const auto extJson =
+        LoadExternalLevelJson(level, ldtkDirRelPath, ldtkDiskParentDir, assetManager, externalError, &extPath);
     if (externalError) {
       return false;
+    }
+    if (!extPath.empty() &&
+        std::ranges::find(projectData.dependencyPaths, extPath) == projectData.dependencyPaths.end()) {
+      projectData.dependencyPaths.push_back(std::move(extPath));
     }
     const Json* extPtr = extJson.has_value() ? &(*extJson) : nullptr;
     ParsedLevelRaw raw =

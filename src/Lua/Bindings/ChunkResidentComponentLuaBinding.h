@@ -9,6 +9,7 @@ template <>
 struct LuaBinding<ChunkResidentComponent> {
   static constexpr const char* kLuaKey = "chunk_resident";
   static constexpr const char* kUsertypeName = "chunk_resident_component";
+  static constexpr bool kAcceptsNonTable = true;
 
   static ChunkResidentComponent fromLua(const sol::object& data) {
     if (data.is<sol::table>()) {

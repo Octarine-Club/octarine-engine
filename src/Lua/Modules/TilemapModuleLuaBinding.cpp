@@ -441,7 +441,10 @@ void BindLoadFunctions(sol::table& tm, LuaBindingContext& ctx) {
     Registry* r = ctx.GetRegistry();
     if (auto* sys = EnsureTilemap(r)) sys->Unload(*r);
   });
+}
 
+void BindReloadFunctions(sol::table& tm, LuaBindingContext& ctx) {
+  using octarine::lua_schema::LuaSchemaRegistry;
   LuaSchemaRegistry::SetFunction(tm, "tilemap", "reload", [&ctx]() -> bool {
     Registry* r = ctx.GetRegistry();
     auto* sys = EnsureTilemap(r);
@@ -451,6 +454,21 @@ void BindLoadFunctions(sol::table& tm, LuaBindingContext& ctx) {
   LuaSchemaRegistry::SetFunction(tm, "tilemap", "is_loaded", [&ctx]() -> bool {
     const auto* sys = EnsureTilemap(ctx.GetRegistry());
     return (sys != nullptr) && sys->IsLoaded();
+  });
+
+  LuaSchemaRegistry::SetFunction(tm, "tilemap", "on_reload", [&ctx](const sol::object& fnObj) {
+    auto* sys = EnsureTilemap(ctx.GetRegistry());
+    if (sys == nullptr) return;
+    if (fnObj.is<sol::protected_function>()) {
+      sys->SetOnReload(fnObj.as<sol::protected_function>());
+    } else {
+      sys->ClearOnReload();
+    }
+  });
+
+  LuaSchemaRegistry::SetFunction(tm, "tilemap", "get_revision", [&ctx]() -> uint64_t {
+    const auto* sys = EnsureTilemap(ctx.GetRegistry());
+    return sys != nullptr ? sys->GetMapRevision() : 0u;
   });
 }
 
@@ -743,6 +761,7 @@ void LuaModuleBinding<TilemapModule>::install(sol::state& lua, LuaBindingContext
   tm.set("MASK_PROJECTILE_BLOCKED", static_cast<int>(kTileMaskProjectileBlocked));
 
   BindLoadFunctions(tm, ctx);
+  BindReloadFunctions(tm, ctx);
   BindStitchFunctions(tm, ctx);
   BindMaterialFunctions(tm, ctx);
   BindPropFunctions(tm, ctx);
