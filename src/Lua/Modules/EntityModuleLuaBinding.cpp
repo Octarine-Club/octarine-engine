@@ -393,8 +393,8 @@ void LuaModuleBinding<EntityModule>::install(sol::state& lua, LuaBindingContext&
     return cs != nullptr && *cs != nullptr && (*cs)->IsOverlapping(a, b);
   });
 
-  if (sol::object entityObj = lua["entity"]; entityObj.valid() && entityObj != sol::lua_nil) {
-    sol::usertype<Entity> entityType = lua["entity"];
+  if (const sol::object entityObj = lua["entity"].get<sol::object>(); entityObj.valid() && entityObj != sol::lua_nil) {
+    auto entityType = lua["entity"].get<sol::usertype<Entity>>();
     auto isAliveFn = [&ctx](const Entity entity) -> bool {
       const Registry* registry = ctx.GetRegistry();
       return registry != nullptr && registry->IsAlive(entity);
