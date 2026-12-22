@@ -20,4 +20,22 @@ void LuaModuleBinding<AssetsModule>::install(sol::state& lua, LuaBindingContext&
     if (assetManager == nullptr) return false;
     return assetManager->GetCatalog().Find(assetId) != nullptr;
   });
+  LuaSchemaRegistry::SetFunction(lua, "rescan_asset_catalog", [&ctx, &lua]() -> bool {
+#ifdef OCTARINE_SHIPPED
+    static_cast<void>(ctx);
+    static_cast<void>(lua);
+    return false;
+#else
+    auto* registry = ctx.GetRegistry();
+    if (registry == nullptr) return false;
+    auto* assetManager = registry->TryGet<AssetManager>();
+    if (assetManager == nullptr) return false;
+    auto& catalog = assetManager->GetCatalog();
+    const bool ok = catalog.Rescan(lua);
+    if (ok) {
+      catalog.InstallLuaIdTable(lua);
+    }
+    return ok;
+#endif
+  });
 }

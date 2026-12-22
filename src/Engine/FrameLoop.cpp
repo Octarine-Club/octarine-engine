@@ -633,6 +633,9 @@ void FrameLoop::PollHotReload([[maybe_unused]] const EngineOptions& options, [[m
   if (auto* hotReload = registry_->TryGet<ScriptHotReload>()) {
     hotReload->Tick(*registry_, lua_, deltaTime, options.hotReloadPollSeconds);
   }
+  if (auto* moduleReload = registry_->TryGet<octarine::LuaScriptHotReloadTracker>()) {
+    moduleReload->Tick(sol::state_view(lua_.lua_state()), deltaTime, options.hotReloadPollSeconds);
+  }
   if (auto* assetReload = registry_->TryGet<AssetHotReload>()) {
     auto& ctx = registry_->Get<EngineContext>();
     assetReload->Tick(registry_->Get<AssetManager>(), ctx.sdlRenderer, ctx.mixer, deltaTime,

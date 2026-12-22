@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "AssetManager/AssetMetadata.h"
 
@@ -91,6 +92,11 @@ class AssetCatalog {
   bool ScanFilesystem(const std::string& basePath, sol::state& lua, std::optional<ScaleMode> defaultScaleMode,
                       const std::vector<std::string>& scanDirs = {});
 
+  // Re-run ScanFilesystem with the most recent scan parameters so newly created dev assets become
+  // discoverable without restarting. Returns false without modifying entries when loaded from a
+  // baked manifest or when no prior filesystem scan has occurred.
+  bool Rescan(sol::state& lua);
+
   // Load a baked manifest directly (the branch `Build` takes when `asset_manifest.lua` exists).
   // Each entry's relative `file` is re-rooted against `basePath` so the stored `fullPath` resolves
   // the same way the directory scan's does. Exposed for tests (manifest-vs-scan parity); the
@@ -140,4 +146,7 @@ class AssetCatalog {
  private:
   std::map<std::string, CatalogEntry> entries_;
   bool from_manifest_{false};
+  std::string last_base_path_;
+  std::optional<ScaleMode> last_default_scale_mode_;
+  std::vector<std::string> last_scan_dirs_;
 };

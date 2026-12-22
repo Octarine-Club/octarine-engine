@@ -444,6 +444,9 @@ bool AssetCatalog::ScanFilesystem(const std::string& basePath, sol::state& lua,
                                   std::optional<ScaleMode> defaultScaleMode, const std::vector<std::string>& scanDirs) {
   entries_.clear();
   from_manifest_ = false;
+  last_base_path_ = basePath;
+  last_default_scale_mode_ = defaultScaleMode;
+  last_scan_dirs_ = scanDirs;
 
   std::error_code ec;
   const fs::path root(basePath);
@@ -484,6 +487,16 @@ bool AssetCatalog::ScanFilesystem(const std::string& basePath, sol::state& lua,
   return ok;
 }
 
+bool AssetCatalog::Rescan(sol::state& lua) {
+  if (from_manifest_ || last_base_path_.empty()) {
+    return false;
+  }
+  const std::string basePath = last_base_path_;
+  const std::optional<ScaleMode> defaultScaleMode = last_default_scale_mode_;
+  const std::vector<std::string> scanDirs = last_scan_dirs_;
+  return ScanFilesystem(basePath, lua, defaultScaleMode, scanDirs);
+}
+
 bool AssetCatalog::LoadManifest(const std::string& manifestPath, sol::state& lua, const std::string& basePath) {
   // Read manifest bytes through SDL_IO so the same path works inside an APK / .app bundle (where
   // Lua's stock fopen-based loader cannot reach AAssetManager / bundle Resources).
@@ -499,6 +512,9 @@ bool AssetCatalog::LoadManifestFromStream(SDL_IOStream* io, sol::state& lua, con
                                           const std::string& debugChunkName) {
   entries_.clear();
   from_manifest_ = false;
+  last_base_path_.clear();
+  last_default_scale_mode_.reset();
+  last_scan_dirs_.clear();
 
   if (io == nullptr) {
     Logger::Error("AssetCatalog: null manifest stream provided (" + debugChunkName + ")");

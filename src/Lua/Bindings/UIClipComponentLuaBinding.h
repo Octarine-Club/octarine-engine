@@ -9,6 +9,7 @@ template <>
 struct LuaBinding<UIClipComponent> {
   static constexpr const char* kLuaKey = "ui_clip";
   static constexpr const char* kUsertypeName = "ui_clip_component";
+  static constexpr bool kAcceptsNonTable = true;
 
   static UIClipComponent fromLua(const sol::object& data) {
     UIClipComponent clip;

@@ -11,6 +11,7 @@ template <>
 struct LuaBinding<RotationComponent> {
   static constexpr const char* kLuaKey = "rotation";
   static constexpr const char* kUsertypeName = "rotation_component";
+  static constexpr bool kAcceptsNonTable = true;
 
   static RotationComponent fromLua(const sol::object& data) {
     if (data.is<float>()) return RotationComponent(octarine::AngleUnits::ToRadians(data.as<float>()));

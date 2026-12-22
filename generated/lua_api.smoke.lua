@@ -1522,9 +1522,9 @@ ImVec2 = {}
 ImVec4 = {}
 
 
----@param scene_path? string
+---@param scene table
 ---@return integer
-function acquire_scene_assets(scene_path) end
+function acquire_scene_assets(scene) end
 
 ---@param arg1 entity
 ---@param arg2 string
@@ -1863,6 +1863,9 @@ function entity.new(...) end
 ---@return integer
 function entity:get_id() end
 
+---@return boolean
+function entity:is_alive() end
+
 ---@param arg1 string
 ---@return any
 function find_entity_by_name(arg1) end
@@ -2047,6 +2050,13 @@ function hot_reload.get_tracked_count() end
 ---@param arg1? number
 ---@return table
 function hot_reload.poll_scripts(arg1) end
+
+---@param arg1 string
+---@return boolean
+function hot_reload.reload_module(arg1) end
+
+---@param arg1 any
+function hot_reload.set_on_reload(arg1) end
 
 ---@param arg1 string
 function hot_reload.track_script(arg1) end
@@ -2271,15 +2281,13 @@ line_primitive_component = {}
 function line_primitive_component.new(...) end
 
 ---@param descriptor table
----@return boolean
 function load_asset(descriptor) end
 
----@param entity_path string
----@return entity
-function load_entity(entity_path) end
+---@param entity_def table
+---@return entity?
+function load_entity(entity_def) end
 
 ---@param scene_path string
----@return boolean
 function load_scene(scene_path) end
 
 ---@param arg1 string
@@ -3326,12 +3334,14 @@ function registry.try_get_ui_style_state(arg1) end
 function registry.try_get_ui_z_index(arg1) end
 
 
----@return boolean
 function reload_scene() end
 
 ---@param arg1 entity
 ---@param arg2 string
 function remove_tag(arg1, arg2) end
+
+---@return boolean
+function rescan_asset_catalog() end
 
 ---@class rigidbody_component
 ---@field velocity vec2
@@ -3771,6 +3781,9 @@ function tilemap.get_default_masks() end
 function tilemap.get_layer_material(arg1) end
 
 ---@return integer
+function tilemap.get_revision() end
+
+---@return integer
 function tilemap.get_seed() end
 
 ---@return string
@@ -3821,6 +3834,9 @@ function tilemap.load_json(arg1, arg2) end
 ---@param arg2 integer
 ---@param arg3 integer
 function tilemap.mark_prop_consumed(arg1, arg2, arg3) end
+
+---@param arg1 any
+function tilemap.on_reload(arg1) end
 
 ---@param arg1 number
 ---@param arg2 number

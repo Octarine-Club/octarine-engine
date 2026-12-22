@@ -1954,6 +1954,97 @@ void TestTilemapMaterialLuaBindings() {
   reg.ValidateInvariants();
 }
 
+void TestParsedCacheExternalLevelsAndOnReload() {
+  std::cout << "[tilemap] Parsed TilemapData cache, external .ldtkl watch, and tilemap.on_reload\n";
+  const auto tempDir = std::filesystem::temp_directory_path() / "octarine_tilemap_hl3_cache_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tempDir, ec);
+  std::filesystem::create_directories(tempDir / "levels", ec);
+
+  const auto rootFile = tempDir / "world.ldtk";
+  const auto extFile = tempDir / "levels" / "level_0.ldtkl";
+
+  auto writeLevel = [&](const int solidCellVal) {
+    std::ofstream f(extFile, std::ios::trunc);
+    f << R"JSON({
+      "identifier": "Chunk_0_0", "worldX": 0, "worldY": 0, "pxWid": 64, "pxHei": 64,
+      "fieldInstances": [],
+      "layerInstances": [{
+        "__identifier": "Collisions", "__type": "IntGrid", "__cWid": 4, "__cHei": 4, "__gridSize": 16,
+        "intGridCsv": [)JSON"
+      << solidCellVal << R"JSON(,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0]
+      }]
+    })JSON";
+  };
+
+  {
+    std::ofstream f(rootFile, std::ios::trunc);
+    f << R"JSON({
+      "defaultGridSize": 16,
+      "externalLevels": true,
+      "defs": { "tilesets": [] },
+      "levels": [
+        { "identifier": "Chunk_0_0", "worldX": 0, "worldY": 0, "pxWid": 64, "pxHei": 64, "externalRelPath": "levels/level_0.ldtkl" }
+      ]
+    })JSON";
+  }
+  writeLevel(1);
+
+  Registry reg;
+  reg.Set<GameConfig>(GameConfig{});
+  reg.Set<CameraComponent>(CameraComponent{octarine::Rect{0, 0, 64, 64}, 1.0f});
+
+  sol::state lua;
+  lua.open_libraries(sol::lib::base);
+  uint64_t callbackRev = 0;
+  uint64_t callbackCount = 0;
+  lua.set_function("on_tm_reload", [&](const uint64_t rev, const uint64_t count) {
+    callbackRev = rev;
+    callbackCount = count;
+  });
+
+  TilemapSystem sys;
+  sys.SetOnReload(lua["on_tm_reload"]);
+
+  TilemapLoadOptions opts;
+  opts.stitchMode = StitchMode::ArenaFixed;
+  opts.loadRadius = 0;
+  opts.unloadRadius = 1;
+
+  Check(sys.Load(reg, rootFile.string(), opts), "Initial Load of external-level LDtk succeeds");
+  CheckEq(sys.GetParseCacheMissCount(), static_cast<uint64_t>(1), "First load records 1 parse cache miss");
+  CheckEq(sys.GetParseCacheHitCount(), static_cast<uint64_t>(0), "First load records 0 parse cache hits");
+  CheckEq(sys.GetTileAt(8.0f, 8.0f), kTileSolid, "Initial external level collision tile is solid (1)");
+
+  // Unload + Load with unchanged file stamps must hit parsed cache (zero re-parse).
+  sys.Unload(reg);
+  Check(sys.Load(reg, rootFile.string(), opts), "Second Load after Unload succeeds");
+  CheckEq(sys.GetParseCacheHitCount(), static_cast<uint64_t>(1), "Second load hits parsed TilemapData cache");
+  CheckEq(sys.GetParseCacheMissCount(), static_cast<uint64_t>(1), "Second load did not re-parse unchanged LDtk");
+
+  // Modify ONLY the external .ldtkl file (bump mtime so FileWatcher detects it reliably).
+  writeLevel(0);
+  const auto curTime = std::filesystem::last_write_time(extFile, ec);
+  std::filesystem::last_write_time(extFile, curTime + std::chrono::seconds(2), ec);
+
+  const bool reloaded = sys.PollHotReload(reg, 0.5f, 0.1f);
+  CheckEq(reloaded, true, "PollHotReload detects modification to external .ldtkl file");
+  CheckEq(sys.GetTileAt(8.0f, 8.0f), kTileEmpty, "Reloaded external .ldtkl updated collision tile to empty (0)");
+  CheckEq(callbackCount, static_cast<uint64_t>(1), "on_reload callback received hot_reload_count=1");
+  CheckEq(callbackRev, sys.GetMapRevision(), "on_reload callback received current map_revision");
+
+  // Next Unload + Load after reload hits the refreshed cache entry cleanly.
+  sys.Unload(reg);
+  Check(sys.Load(reg, rootFile.string(), opts), "Third Load after hot-reload succeeds");
+  CheckEq(sys.GetParseCacheHitCount(), static_cast<uint64_t>(2), "Refreshed parsed cache hit after reload");
+  CheckEq(sys.GetTileAt(8.0f, 8.0f), kTileEmpty, "Cached tilemap reflects updated external level");
+
+  sys.ClearOnReload();
+  sys.Unload(reg);
+  std::filesystem::remove_all(tempDir, ec);
+  reg.ValidateInvariants();
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(TilemapSystemTest) {
@@ -1976,5 +2067,6 @@ OCTARINE_TEST_SUITE(TilemapSystemTest) {
   TestYSortTileFrustumCullingAndChunkBatching();
   TestExternalLdtklPakAndAtlasTilesetLifecycle();
   TestTilemapMaterialLuaBindings();
+  TestParsedCacheExternalLevelsAndOnReload();
   return octarine::test::ReportSummary("TilemapSystemTest");
 }

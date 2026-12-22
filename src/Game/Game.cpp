@@ -739,6 +739,7 @@ void ReleaseRegistryLuaOwnedState(Registry& registry) {
   if (auto* tilemap = registry.TryGet<TilemapSystem>()) {
     tilemap->Unload(registry);
     tilemap->ClearPropSpawner();
+    tilemap->ClearOnReload();
   }
   if (auto* debugReg = registry.TryGet<octarine::debug::DebugMenuRegistry>()) {
     debugReg->ClearLuaOwned();

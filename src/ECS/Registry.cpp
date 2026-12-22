@@ -171,6 +171,7 @@ Entity Registry::CreateEntity() {
   }
   entity_locations_[id] = entityLocation;
   ++user_entity_count_;
+  ++structural_epoch_;
   PromoteToActive(entity_locations_[id]);
   return entity;
 }
@@ -255,6 +256,7 @@ void Registry::BlamSingleEntity(const Entity entity) {
       });
   entity_manager_->BlamEntity(entity);
   entity_locations_[id] = EntityLocation{nullptr, 0, 0};
+  ++structural_epoch_;
   if (id < pending_blam_seen_.size()) {
     pending_blam_seen_[id] = kInvalidEntityID;
   }
@@ -408,6 +410,7 @@ EntityLocation Registry::TransitionAddComponent(const Entity entity, const Compo
         entity_locations_[swapped.GetId()] = EntityLocation{oldLocation.archetype, chunkIdx, idxInChunk};
       });
   entity_locations_[id] = newLocation;
+  ++structural_epoch_;
   PromoteToActive(entity_locations_[id]);
   return entity_locations_[id];
 }
@@ -449,6 +452,7 @@ EntityLocation Registry::TransitionRemoveComponent(const Entity entity, const Co
         entity_locations_[swapped.GetId()] = EntityLocation{oldLocation.archetype, chunkIdx, idxInChunk};
       });
   entity_locations_[id] = newLocation;
+  ++structural_epoch_;
   PromoteToActive(entity_locations_[id]);
   return entity_locations_[id];
 }
@@ -483,6 +487,7 @@ void Registry::Activate(const Entity entity) {
   if (result.displaced) {
     entity_locations_[result.displaced->GetId()] = oldLocation;
   }
+  ++structural_epoch_;
 }
 
 void Registry::Deactivate(const Entity entity) {
@@ -500,6 +505,7 @@ void Registry::Deactivate(const Entity entity) {
   if (result.displaced) {
     entity_locations_[result.displaced->GetId()] = oldLocation;
   }
+  ++structural_epoch_;
 }
 
 bool Registry::IsActive(const Entity entity) const {

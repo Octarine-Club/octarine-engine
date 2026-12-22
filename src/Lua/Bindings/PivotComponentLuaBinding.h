@@ -10,6 +10,7 @@ template <>
 struct LuaBinding<PivotComponent> {
   static constexpr const char* kLuaKey = "pivot";
   static constexpr const char* kUsertypeName = "pivot_component";
+  static constexpr bool kAcceptsNonTable = true;
 
   static PivotComponent fromLua(const sol::object& data) {
     if (data.is<sol::table>()) {

@@ -10,6 +10,7 @@ template <>
 struct LuaBinding<UIStyleStateComponent> {
   static constexpr const char* kLuaKey = "ui_style_state";
   static constexpr const char* kUsertypeName = "ui_style_state_component";
+  static constexpr bool kAcceptsNonTable = true;
 
   static UIStylePatch ParsePatch(const sol::object& obj) {
     UIStylePatch patch;

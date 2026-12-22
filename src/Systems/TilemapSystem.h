@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <glm/glm.hpp>
 #include <map>
@@ -123,6 +124,9 @@ class TilemapSystem {
   void ClearMaterials() noexcept;
   void SetPropSpawner(sol::protected_function callback);
   void ClearPropSpawner();
+  void SetOnReload(sol::protected_function callback);
+  void ClearOnReload();
+  void ClearParseCache();
   void SetVariantGenerator(octarine::tilemap::VariantGeneratorFn generator);
   void ClearVariantGenerator();
   bool SetChunkOverride(Registry& registry, int32_t chunkX, int32_t chunkY, const std::string& templateId);
@@ -179,6 +183,8 @@ class TilemapSystem {
   [[nodiscard]] int32_t GetCameraChunkY() const noexcept { return camera_chunk_y_; }
   [[nodiscard]] uint64_t GetHotReloadCount() const noexcept { return hot_reload_count_; }
   [[nodiscard]] uint64_t GetMapRevision() const noexcept { return map_revision_; }
+  [[nodiscard]] uint64_t GetParseCacheHitCount() const noexcept { return parse_cache_hits_; }
+  [[nodiscard]] uint64_t GetParseCacheMissCount() const noexcept { return parse_cache_misses_; }
   [[nodiscard]] const std::unordered_map<int64_t, octarine::tilemap::ActiveChunk>& GetActiveChunks() const noexcept {
     return active_chunks_;
   }
@@ -191,6 +197,33 @@ class TilemapSystem {
   [[nodiscard]] bool GetShowCollisionOverlay() const noexcept { return show_collision_overlay_; }
 
  private:
+  struct ParsedFileStamp {
+    std::string path{};
+    std::uintmax_t fileSize = 0;
+    std::filesystem::file_time_type mtime{};
+    bool operator==(const ParsedFileStamp&) const = default;
+  };
+
+  struct ParsedCacheEntry {
+    std::string cacheKey{};
+    std::string formatHint{};
+    octarine::tilemap::TilemapParseOptions parseOptions{};
+    bool fromPak = false;
+    std::vector<ParsedFileStamp> stamps{};
+    octarine::tilemap::TilemapData data{};
+  };
+
+  static constexpr size_t kMaxParsedCacheEntries = 4;
+
+  [[nodiscard]] std::optional<octarine::tilemap::TilemapData> TryTakeParsedCache(
+      const std::string& cacheKey, const std::string& formatHint,
+      const octarine::tilemap::TilemapParseOptions& parseOptions, bool fromPak);
+  void StoreParsedCache(const std::string& cacheKey, const std::string& fullPath, const std::string& formatHint,
+                        const octarine::tilemap::TilemapParseOptions& parseOptions, bool fromPak,
+                        const octarine::tilemap::TilemapData& parsed);
+  void TrackWatchedFiles();
+  void InvokeOnReloadCallback();
+
   bool LoadFromDataInternal(Registry& registry, octarine::tilemap::TilemapData data,
                             const octarine::tilemap::TilemapLoadOptions& options, const std::string& sourceLabel,
                             bool preSlicedForAtlas);
@@ -235,7 +268,11 @@ class TilemapSystem {
   std::unordered_map<int64_t, octarine::tilemap::ConsumedPropMask> consumed_props_{};
   std::vector<std::string> acquired_tileset_ids_{};
   sol::protected_function prop_spawner_{};
+  sol::protected_function on_reload_callback_{};
   octarine::tilemap::VariantGeneratorFn variant_generator_{};
+  std::vector<ParsedCacheEntry> parsed_cache_{};
+  uint64_t parse_cache_hits_ = 0;
+  uint64_t parse_cache_misses_ = 0;
 
   octarine::tilemap::TilemapParseOptions loaded_parse_options_{};
   uint8_t default_solid_mask_ = octarine::tilemap::kTileMaskGroundBlocked;

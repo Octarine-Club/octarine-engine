@@ -9,6 +9,7 @@ template <>
 struct LuaBinding<LifetimeComponent> {
   static constexpr const char* kLuaKey = "lifetime";
   static constexpr const char* kUsertypeName = "lifetime_component";
+  static constexpr bool kAcceptsNonTable = true;
 
   static LifetimeComponent fromLua(const sol::object& data) {
     if (data.is<float>()) {

@@ -9,6 +9,7 @@ template <>
 struct LuaBinding<UIFocusComponent> {
   static constexpr const char* kLuaKey = "ui_focus";
   static constexpr const char* kUsertypeName = "ui_focus_component";
+  static constexpr bool kAcceptsNonTable = true;
 
   static UIFocusComponent fromLua(const sol::object& data) {
     UIFocusComponent foc;

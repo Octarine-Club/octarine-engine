@@ -138,19 +138,19 @@ if [[ "$(uname -s)" == "Darwin" ]] && command -v xcrun >/dev/null 2>&1; then
 fi
 
 # -p1 strips the a/ b/ diff prefixes; -path points at compile_commands.json; the diff's -U0 hunks
-# limit diagnostics to touched lines; matching CI, exclude clang frontend diagnostics ([clang-diagnostic-])
-# and third-party vcpkg_installed headers.
+# limit diagnostics to touched lines; matching CI (.github/workflows/build.yml), fail on any lint
+# finding or [clang-diagnostic-*] compiler/parse error in repo files while excluding third-party
+# vcpkg_installed headers.
 report="$(git diff -U0 "$merge_base" -- $changed \
   | python3 "$diff_tool" -p1 -j0 -path "$tidy_dir" \
       -clang-tidy-binary "$tidy_bin" "${extra_args[@]}" 2>&1)" || true
 printf '%s\n' "$report"
 
 findings="$(printf '%s\n' "$report" \
-  | grep -E '^[^ ]+:[0-9]+:[0-9]+: (warning|error):' \
-  | grep -v '\[clang-diagnostic-' \
+  | grep -E '(^[^ ]+:[0-9]+:[0-9]+: (warning|error):|error:.*\[clang-diagnostic-)' \
   | grep -v '/vcpkg_installed/' || true)"
 if [ -n "$findings" ]; then
-  echo "lint-diff: clang-tidy reported issues on changed lines (see log above)." >&2
+  echo "lint-diff: clang-tidy reported issues or diagnostic errors on changed lines (see log above)." >&2
   exit 1
 fi
 echo "lint-diff: ok (no clang-tidy violations on changed lines)"

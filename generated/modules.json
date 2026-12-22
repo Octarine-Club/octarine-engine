@@ -14,7 +14,7 @@
     {
       "name": "Assets",
       "binding_header": "src/Lua/Modules/AssetsModuleLuaBinding.h",
-      "globals": ["get_asset_path", "has_catalog_asset"]
+      "globals": ["get_asset_path", "has_catalog_asset", "rescan_asset_catalog"]
     },
     {
       "name": "Audio",

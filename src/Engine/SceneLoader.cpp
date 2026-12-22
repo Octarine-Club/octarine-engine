@@ -308,12 +308,10 @@ void SceneLoader::clearSceneEntities() {
     tilemap->Unload(*registry_);
     tilemap->ClearMaterials();
     tilemap->ClearPropSpawner();
+    tilemap->ClearOnReload();
   }
   if (auto* debugReg = registry_->TryGet<octarine::debug::DebugMenuRegistry>()) {
     debugReg->ClearLuaOwned();
-  }
-  if (auto* hotReloadTracker = registry_->TryGet<octarine::LuaScriptHotReloadTracker>()) {
-    *hotReloadTracker = octarine::LuaScriptHotReloadTracker{};
   }
 }
 

@@ -9,6 +9,7 @@ template <>
 struct LuaBinding<CameraFollowComponent> {
   static constexpr const char* kLuaKey = "camera_follow";
   static constexpr const char* kUsertypeName = "camera_follow_component";
+  static constexpr bool kAcceptsNonTable = true;
 
   static CameraFollowComponent fromLua(const sol::object& /*data*/) { return {}; }
 

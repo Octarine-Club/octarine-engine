@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <glm/glm.hpp>
+#include <initializer_list>
 #include <map>
 #include <optional>
 #include <sol/sol.hpp>
@@ -49,6 +50,11 @@ template <typename T>
 struct IsStdTuple : std::false_type {};
 template <typename... Ts>
 struct IsStdTuple<std::tuple<Ts...>> : std::true_type {};
+
+template <typename T>
+struct IsStdPair : std::false_type {};
+template <typename A, typename B>
+struct IsStdPair<std::pair<A, B>> : std::true_type {};
 
 template <typename T>
 struct IsSolOverloadSet : std::false_type {};
@@ -173,6 +179,9 @@ void PopulateReturnSchema(std::vector<std::string>& out) {
     return;
   } else if constexpr (IsStdTuple<U>::value) {
     AppendTupleReturns<U>(out, std::make_index_sequence<std::tuple_size_v<U>>{});
+  } else if constexpr (IsStdPair<U>::value) {
+    out.push_back(LuaTypeName<typename U::first_type>::Get());
+    out.push_back(LuaTypeName<typename U::second_type>::Get());
   } else {
     out.push_back(LuaTypeName<U>::Get());
   }
@@ -355,22 +364,57 @@ class LuaSchemaRegistry {
     return it != metatableNames().end() ? it->second : std::string{};
   }
 
+  static void ApplySchemaOverrides(LuaFunctionSchema& schema, std::initializer_list<std::string_view> paramNames,
+                                   std::string_view returnTypeOverride) {
+    std::size_t idx = 0;
+    for (const std::string_view pName : paramNames) {
+      if (idx >= schema.params.size()) break;
+      if (!pName.empty() && !schema.params[idx].variadic) {
+        schema.params[idx].name = std::string(pName);
+      }
+      ++idx;
+    }
+    if (!returnTypeOverride.empty()) {
+      schema.returns = {std::string(returnTypeOverride)};
+    }
+  }
+
   template <typename Fn>
-  static void SetFunction(sol::state& lua, std::string_view name, Fn&& fn) {
+  static void SetFunction(sol::state& lua, std::string_view name, Fn&& fn,
+                          std::initializer_list<std::string_view> paramNames = {},
+                          std::string_view returnTypeOverride = {}) {
     LuaFunctionSchema schema;
     if (detail::TryExtractFunctionSchema(fn, schema, false)) {
+      ApplySchemaOverrides(schema, paramNames, returnTypeOverride);
       RegisterFunctionSchema(std::string(name), std::move(schema));
     }
     lua.set_function(std::string(name), std::forward<Fn>(fn));
   }
 
   template <typename Fn>
-  static void SetFunction(sol::table& tbl, std::string_view tablePrefix, std::string_view name, Fn&& fn) {
+  static void SetFunction(sol::table& tbl, std::string_view tablePrefix, std::string_view name, Fn&& fn,
+                          std::initializer_list<std::string_view> paramNames = {},
+                          std::string_view returnTypeOverride = {}) {
     LuaFunctionSchema schema;
     if (detail::TryExtractFunctionSchema(fn, schema, false)) {
+      ApplySchemaOverrides(schema, paramNames, returnTypeOverride);
       RegisterFunctionSchema(std::string(tablePrefix) + "." + std::string(name), std::move(schema));
     }
     tbl.set_function(std::string(name), std::forward<Fn>(fn));
+  }
+
+  template <typename Fn>
+  static void RegisterMethodSchema(std::string_view className, std::string_view methodName, const Fn& fn,
+                                   std::initializer_list<std::string_view> paramNames = {},
+                                   std::string_view returnTypeOverride = {}) {
+    using U = std::remove_cvref_t<Fn>;
+    LuaFunctionSchema schema;
+    const bool skipSelf = !std::is_member_function_pointer_v<U>;
+    if (detail::TryExtractFunctionSchema(fn, schema, skipSelf)) {
+      schema.isMethod = true;
+      ApplySchemaOverrides(schema, paramNames, returnTypeOverride);
+      EnsureClass(std::string(className)).methods[std::string(methodName)] = std::move(schema);
+    }
   }
 
   template <typename T>
@@ -536,14 +580,23 @@ class LuaSchemaRegistry {
   static void RegisterFunctionSchema(std::string_view /*qualifiedName*/, const LuaFunctionSchema& /*schema*/) {}
 
   template <typename Fn>
-  static void SetFunction(sol::state& lua, std::string_view name, Fn&& fn) {
+  static void SetFunction(sol::state& lua, std::string_view name, Fn&& fn,
+                          std::initializer_list<std::string_view> /*paramNames*/ = {},
+                          std::string_view /*returnTypeOverride*/ = {}) {
     lua.set_function(std::string(name), std::forward<Fn>(fn));
   }
 
   template <typename Fn>
-  static void SetFunction(sol::table& tbl, std::string_view /*tablePrefix*/, std::string_view name, Fn&& fn) {
+  static void SetFunction(sol::table& tbl, std::string_view /*tablePrefix*/, std::string_view name, Fn&& fn,
+                          std::initializer_list<std::string_view> /*paramNames*/ = {},
+                          std::string_view /*returnTypeOverride*/ = {}) {
     tbl.set_function(std::string(name), std::forward<Fn>(fn));
   }
+
+  template <typename Fn>
+  static void RegisterMethodSchema(std::string_view /*className*/, std::string_view /*methodName*/, const Fn& /*fn*/,
+                                   std::initializer_list<std::string_view> /*paramNames*/ = {},
+                                   std::string_view /*returnTypeOverride*/ = {}) {}
 
   template <typename T>
   static void QueueUsertypeIntrospection(std::string_view /*usertypeName*/) {}

@@ -24,6 +24,9 @@
 #include "General/Logger.h"
 #include "General/SaveStore.h"
 #include "Lua/Bindings/RegisterAllBindings.h"
+#include "Lua/HotReload/ScriptHotReload.h"
+#include "Lua/LuaSchemaRegistry.h"
+#include "Lua/LuaSingletonBinder.h"
 #include "Lua/LuaTableSaveCodec.h"
 #include "Lua/Modules/RegisterAllModules.h"
 #include "Renderer/SpriteRenderCache.h"
@@ -670,6 +673,30 @@ void TestPlatformAndUrlValidation(sol::state& lua, Game& game) {
   CheckEq(lua["shipped_flag"].get<bool>(), false, "oct_shipped is false in non-shipped test");
   CheckEq(lua["shipped_fn"].get<bool>(), false, "is_shipped_build() is false in non-shipped test");
   CheckEq(lua["verify_failed"].get<bool>(), false, "has_verify_failed() starts false");
+
+  // rescan_asset_catalog(): false before scan, true + refreshes `assets` table after new file added.
+  Check(RunLua(lua, "rescan_before = rescan_asset_catalog()"), "rescan_asset_catalog before scan executes");
+  CheckEq(lua["rescan_before"].get<bool>(), false, "rescan_asset_catalog false before initial scan");
+
+  const auto rescanDir = std::filesystem::temp_directory_path() / "octarine_lua_rescan_test";
+  std::error_code ec;
+  std::filesystem::remove_all(rescanDir, ec);
+  std::filesystem::create_directories(rescanDir / "sprites", ec);
+  std::ofstream(rescanDir / "sprites" / "first.png") << "stub";
+  auto& am = reg->Get<AssetManager>();
+  Check(am.GetCatalog().ScanFilesystem(rescanDir.string(), lua, std::nullopt), "initial scan for Lua rescan test");
+  am.GetCatalog().InstallLuaIdTable(lua);
+  std::ofstream(rescanDir / "sprites" / "fresh_icon.png") << "stub";
+  Check(RunLua(lua, R"LUA(
+    rescan_ok = rescan_asset_catalog()
+    has_fresh = has_catalog_asset("fresh_icon")
+    fresh_id = assets.fresh_icon
+  )LUA"),
+        "rescan_asset_catalog refreshes catalog and assets table");
+  CheckEq(lua["rescan_ok"].get<bool>(), true, "rescan_asset_catalog returns true");
+  CheckEq(lua["has_fresh"].get<bool>(), true, "has_catalog_asset sees newly scanned asset");
+  CheckEq(lua["fresh_id"].get<std::string>(), std::string("fresh_icon"), "assets table updated with new id");
+  std::filesystem::remove_all(rescanDir, ec);
 }
 
 void TestHotReloadTrackerBindings(sol::state& lua, Game& game) {
@@ -1121,6 +1148,235 @@ void TestRenderTargetSizeLayerYSortAndVerifyFailed(sol::state& lua, Game& game) 
 #endif
 }
 
+void TestDottedImportAndHotReload(sol::state& lua, Game& game) {
+  std::cout << "[Lua: dotted import, in-place hot-reload merge, and Tick/Poll coordination]\n";
+  auto* reg = game.GetRegistry();
+
+  const auto tempProj = std::filesystem::temp_directory_path() / "octarine_hl3_hl4_test_proj";
+  std::error_code ec;
+  std::filesystem::remove_all(tempProj, ec);
+  std::filesystem::create_directories(tempProj / "scripts" / "demo", ec);
+  {
+    std::ofstream f(tempProj / "config.ini", std::ios::trunc);
+    f << "[Game]\nTitle = HL34Test\nStartupScript = scripts/demo/mod.lua\n";
+  }
+  const auto modFile = tempProj / "scripts" / "demo" / "mod.lua";
+  {
+    std::ofstream f(modFile, std::ios::trunc);
+    f << "local M = { state = { kept = 7 }, value = 10 }\nfunction M.get() return M.value end\nreturn M\n";
+  }
+
+  GameConfig cfg;
+  cfg.LoadConfigFromFile(tempProj.string());
+  cfg.GetEngineOptions().hotReloadEnabled = true;
+  cfg.GetEngineOptions().hotReloadPollSeconds = 0.01F;
+  reg->Set<GameConfig>(cfg);
+  reg->Get<AssetManager>().LoadGameConfig(cfg);
+  reg->Set<octarine::LuaScriptHotReloadTracker>(octarine::LuaScriptHotReloadTracker{});
+
+  Check(RunLua(lua, R"LUA(
+    clear_import_cache()
+    hl3_mod = import("demo.mod")
+    hl3_v1 = hl3_mod.get()
+    hl3_mod.state.runtime = 99
+    hl3_tracked = hot_reload.get_tracked_count()
+  )LUA"),
+        "dotted import('demo.mod') resolves scripts/demo/mod.lua and tracks script");
+  CheckEq(lua["hl3_v1"].get<int>(), 10, "dotted import returns initial value 10");
+#ifndef OCTARINE_SHIPPED
+  Check(lua["hl3_tracked"].get<std::size_t>() >= 1, "import auto-tracks module in LuaScriptHotReloadTracker");
+
+  // Update file and trigger in-place reload via hot_reload.reload_module.
+  {
+    std::ofstream f(modFile, std::ios::trunc);
+    f << "local M = { state = { kept = 7, added = 12 }, value = 42 }\nfunction M.get() return M.value * 2 end\nreturn "
+         "M\n";
+  }
+  lua["hl3_mod_path"] = modFile.string();
+  Check(RunLua(lua, R"LUA(
+    hl3_reloaded = hot_reload.reload_module(hl3_mod_path)
+    hl3_v2 = hl3_mod.get()
+    hl3_kept_runtime = hl3_mod.state.runtime
+    hl3_added_state = hl3_mod.state.added
+    hl3_same_ref = rawequal(hl3_mod, import("demo.mod"))
+  )LUA"),
+        "hot_reload.reload_module updates cached module table in-place");
+  CheckEq(lua["hl3_reloaded"].get<bool>(), true, "hot_reload.reload_module returned true");
+  CheckEq(lua["hl3_v2"].get<int>(), 84, "existing local reference sees updated function and value");
+  CheckEq(lua["hl3_kept_runtime"].get<int>(), 99, "in-place merge preserves runtime keys in nested sub-table");
+  CheckEq(lua["hl3_added_state"].get<int>(), 12, "in-place merge adds new keys to nested sub-table");
+  CheckEq(lua["hl3_same_ref"].get<bool>(), true, "import('demo.mod') still returns identical table reference");
+
+  // Verify end-to-end Tick() detects mtime change and reloads in-place.
+  {
+    std::ofstream f(modFile, std::ios::trunc);
+    f << "local M = { state = { kept = 7, added = 12 }, value = 50 }\nfunction M.get() return M.value + 5 end\nreturn "
+         "M\n";
+  }
+  const auto bumpedTime = std::filesystem::last_write_time(modFile, ec) + std::chrono::seconds(2);
+  std::filesystem::last_write_time(modFile, bumpedTime, ec);
+  reg->Get<octarine::LuaScriptHotReloadTracker>().Tick(sol::state_view(lua.lua_state()), 0.05F, 0.01F);
+  Check(RunLua(lua, "hl3_v3 = hl3_mod.get()"), "Tick() auto-reloads modified module in-place");
+  CheckEq(lua["hl3_v3"].get<int>(), 55, "Tick() updated module function via FileWatcher::Poll()");
+
+  // Verify Poll() switches tracker into manual-poll mode so Tick() does not steal mtime events.
+  Check(RunLua(lua, "hot_reload.poll_scripts(0.0)"), "hot_reload.poll_scripts enters manual-poll mode");
+  const auto bumpedTime2 = std::filesystem::last_write_time(modFile, ec) + std::chrono::seconds(2);
+  std::filesystem::last_write_time(modFile, bumpedTime2, ec);
+  reg->Get<octarine::LuaScriptHotReloadTracker>().Tick(sol::state_view(lua.lua_state()), 0.05F, 0.01F);
+  Check(RunLua(lua, "hl3_manual_poll = #hot_reload.poll_scripts(0.05)"),
+        "manual poll_scripts still sees mtime event after Tick() yields");
+  CheckEq(lua["hl3_manual_poll"].get<int>(), 1, "Tick() yielded to manual poll_scripts without consuming event");
+
+  // Verify on_reload callback re-enables Tick() and intercepts claimed paths.
+  Check(RunLua(lua, R"LUA(
+    hl3_cb_hits = 0
+    hot_reload.set_on_reload(function(p)
+      hl3_cb_hits = hl3_cb_hits + 1
+      hl3_cb_path = p
+      return true
+    end)
+  )LUA"),
+        "hot_reload.set_on_reload installs callback");
+  reg->Get<octarine::LuaScriptHotReloadTracker>().NotifyFileChanged(sol::state_view(lua.lua_state()), modFile.string());
+  CheckEq(lua["hl3_cb_hits"].get<int>(), 1, "NotifyFileChanged invokes on_reload callback");
+  Check(RunLua(lua, "hot_reload.set_on_reload(nil)"), "hot_reload.set_on_reload(nil) clears callback");
+#endif
+
+  std::filesystem::remove_all(tempProj, ec);
+}
+
+void TestLuaSingletonBinder(sol::state& lua, Game& game) {
+  std::cout << "[Lua: LuaSingletonBinder + std::pair schema + RegisterMethodSchema]\n";
+  auto* reg = game.GetRegistry();
+
+  // Include mixed float/std::string fallback destructors to guard against sol2 metatable key collisions.
+  struct DummySingleton {
+    int count = 5;
+    std::string label = "live_dummy_singleton_label_value";
+    void SetCount(int c) { count = c; }
+    [[nodiscard]] int GetCount() const noexcept { return count; }
+    [[nodiscard]] float GetRatio() const noexcept { return 1.0F; }
+    [[nodiscard]] std::string GetLabel() const { return label; }
+    [[nodiscard]] std::pair<float, int> GetPair(float scale) const { return {scale * 2.0F, count}; }
+  };
+
+  sol::table dummyTbl = lua.create_named_table("hl4_dummy");
+  octarine::lua_schema::BindSingleton<DummySingleton>(dummyTbl, "hl4_dummy", game)
+      .Method("set_count", &DummySingleton::SetCount, {"count"})
+      .Method("get_count", &DummySingleton::GetCount, -1)
+      .Method("get_ratio", &DummySingleton::GetRatio, 1.0F)
+      .Method("get_label", &DummySingleton::GetLabel, std::string("missing_singleton_heap_fallback_string"))
+      .Method("get_pair", &DummySingleton::GetPair, std::pair<float, int>{0.0F, 0}, {"scale"})
+      .Custom("bump", [](DummySingleton& sys, int delta) { sys.count += delta; }, {"delta"})
+      .Custom("doubled_count",
+              [calls = 0](const DummySingleton& sys) mutable -> int {
+                ++calls;
+                return sys.count * 2 + calls;
+              })
+      .CustomOr("add_and_get", -99, [](const DummySingleton& sys, int x) -> int { return sys.count + x; }, {"x"})
+      .Raw("raw_ping", [](int x) { return x + 100; }, {"x"});
+
+  Check(RunLua(lua, R"LUA(
+    hl4_missing_count = hl4_dummy.get_count()
+    hl4_missing_doubled = hl4_dummy.doubled_count()
+    hl4_missing_add = hl4_dummy.add_and_get(3)
+    hl4_raw_val = hl4_dummy.raw_ping(7)
+    hl4_dummy.set_count(99)
+    hl4_dummy.bump(5)
+  )LUA"),
+        "LuaSingletonBinder returns defaults when singleton is absent");
+  CheckEq(lua["hl4_missing_count"].get<int>(), -1, "Method returns defaultVal when singleton absent");
+  CheckEq(lua["hl4_missing_doubled"].get<int>(), 0, "Custom non-void returns default-constructed Ret when absent");
+  CheckEq(lua["hl4_missing_add"].get<int>(), -99, "CustomOr returns defaultVal when singleton absent");
+  CheckEq(lua["hl4_raw_val"].get<int>(), 107, "Raw dispatches without singleton lookup");
+
+  reg->Set<DummySingleton>(DummySingleton{10});
+  Check(RunLua(lua, R"LUA(
+    hl4_dummy.set_count(15)
+    hl4_dummy.bump(4)
+    hl4_present_count = hl4_dummy.get_count()
+    hl4_present_doubled = hl4_dummy.doubled_count()
+    hl4_present_add = hl4_dummy.add_and_get(1)
+    hl4_p1, hl4_p2 = hl4_dummy.get_pair(3.5)
+  )LUA"),
+        "LuaSingletonBinder dispatches methods when singleton is present");
+  CheckEq(lua["hl4_present_count"].get<int>(), 19, "Method + Custom mutated singleton state");
+  CheckEq(lua["hl4_present_doubled"].get<int>(), 39, "mutable Custom lambda invoked cleanly when present");
+  CheckEq(lua["hl4_present_add"].get<int>(), 20, "CustomOr returned computed result");
+  Check(std::abs(lua["hl4_p1"].get<float>() - 7.0F) < 1e-4F && lua["hl4_p2"].get<int>() == 19,
+        "std::pair return unpacks to two Lua return values");
+#ifndef OCTARINE_SHIPPED
+  const auto* pairSchema = octarine::lua_schema::LuaSchemaRegistry::FindFunction("hl4_dummy.get_pair");
+  Check(pairSchema != nullptr && pairSchema->returns.size() == 2 && pairSchema->params.size() == 1 &&
+            pairSchema->params[0].name == "scale",
+        "LuaSchemaRegistry extracts std::pair multi-return and explicit param name");
+  const auto* loadEntitySchema = octarine::lua_schema::LuaSchemaRegistry::FindFunction("load_entity");
+  Check(loadEntitySchema != nullptr && !loadEntitySchema->params.empty() && loadEntitySchema->params[0].type == "table",
+        "SceneModuleLuaBinding registers load_entity(entity_def: table) schema");
+#endif
+}
+
+void TestSafeEcsAccessAndFromLua(sol::state& lua, Game& game) {
+  std::cout << "[Lua: entity:is_alive, central fromLua validation, and borrow-epoch guard]\n";
+  auto* reg = game.GetRegistry();
+
+  Check(RunLua(lua, R"LUA(
+    local e = load_entity({ name = "alive_check", components = { transform = { position = { x = 11, y = 22 } } } })
+    hl4_alive_before = e:is_alive()
+    local pos = registry.try_get_position(e)
+    -- Unrelated entity spawn increments StructuralEpoch but must NOT invalidate pos (zero false positives).
+    local other = load_entity({ name = "unrelated_other", components = { transform = { position = { x = 1, y = 2 } } } })
+    hl4_pos_after_unrelated = pos.x
+    -- Non-table fromLua rejection for table-only component (sprite) vs scalar-accepting components.
+    hl4_bad_sprite_ok, hl4_bad_sprite_err = pcall(load_entity, { components = { sprite = 123 } })
+    local scalar_ent = load_entity({ components = { rotation = 45, name = "scalar_ok", ui_clip = true, ui_nine_slice = 8 } })
+    hl4_scalar_ok = scalar_ent ~= nil and scalar_ent:is_alive()
+    hl4_clip_enabled = registry.try_get_ui_clip(scalar_ent).enabled
+    hl4_slice_left = registry.try_get_ui_nine_slice(scalar_ent).left
+    -- Relocate e by adding a new component; stale pos borrow must raise luaL_error in non-shipped builds.
+    registry.add_rotation(e, 90)
+    hl4_stale_read_ok, hl4_stale_read_err = pcall(function() return pos.x end)
+    -- Re-fetching after relocation works cleanly.
+    local fresh_pos = registry.try_get_position(e)
+    hl4_fresh_x = fresh_pos.x
+    hl4_e_ref = e
+    hl4_fresh_pos_ref = fresh_pos
+    -- Queue deferred destruction (flushed on next Registry::Update).
+    blam(e)
+    blam(other)
+    blam(scalar_ent)
+  )LUA"),
+        "entity:is_alive, fromLua validation, and borrow-epoch checks execute");
+  reg->Update(0.016F);
+  Check(RunLua(lua, R"LUA(
+    hl4_alive_after = hl4_e_ref:is_alive()
+    hl4_dead_read_ok, hl4_dead_read_err = pcall(function() return hl4_fresh_pos_ref.y end)
+    hl4_e_ref = nil
+    hl4_fresh_pos_ref = nil
+  )LUA"),
+        "post-Update liveness and destroyed borrow checks execute");
+  CheckEq(lua["hl4_alive_before"].get<bool>(), true, "entity:is_alive() true while alive");
+  CheckEq(lua["hl4_alive_after"].get<bool>(), false, "entity:is_alive() false after blam");
+  Check(std::abs(lua["hl4_pos_after_unrelated"].get<float>() - 11.0F) < 1e-4F,
+        "unrelated entity spawn causes zero false positives on live component borrow");
+  CheckEq(lua["hl4_bad_sprite_ok"].get<bool>(), false, "non-table sprite component rejected");
+  Check(lua["hl4_bad_sprite_err"].get<std::string>().find("sprite: expected table") != std::string::npos,
+        "non-table component error names expected table");
+  CheckEq(lua["hl4_scalar_ok"].get<bool>(), true,
+          "scalar-accepting components (rotation, name, ui_clip, ui_nine_slice) pass");
+  CheckEq(lua["hl4_clip_enabled"].get<bool>(), true, "scalar ui_clip = true sets enabled");
+  Check(std::abs(lua["hl4_slice_left"].get<float>() - 8.0F) < 1e-4F, "scalar ui_nine_slice = 8 sets border");
+  Check(std::abs(lua["hl4_fresh_x"].get<float>() - 11.0F) < 1e-4F, "re-fetched component borrow reads cleanly");
+#ifndef OCTARINE_SHIPPED
+  CheckEq(lua["hl4_stale_read_ok"].get<bool>(), false, "relocated component borrow raises luaL_error");
+  Check(lua["hl4_stale_read_err"].get<std::string>().find("Stale borrowed component") != std::string::npos,
+        "relocated component borrow error message is descriptive");
+  CheckEq(lua["hl4_dead_read_ok"].get<bool>(), false, "destroyed entity component borrow raises luaL_error");
+#endif
+  reg->ValidateInvariants();
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(LuaModulesTest) {
@@ -1180,6 +1436,9 @@ OCTARINE_TEST_SUITE(LuaModulesTest) {
   TestSandboxedIoDofileImportTagsAndXy(lua, game);
   TestLuaExceptionHandlerAndTraceback();
   TestRenderTargetSizeLayerYSortAndVerifyFailed(lua, game);
+  TestDottedImportAndHotReload(lua, game);
+  TestLuaSingletonBinder(lua, game);
+  TestSafeEcsAccessAndFromLua(lua, game);
 
   std::filesystem::remove_all(testSaveDir);
   return octarine::test::ReportSummary("OctarineLuaModulesTest");
