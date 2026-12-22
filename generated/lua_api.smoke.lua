@@ -3333,6 +3333,9 @@ function reload_scene() end
 ---@param arg2 string
 function remove_tag(arg1, arg2) end
 
+---@return boolean
+function rescan_asset_catalog() end
+
 ---@class rigidbody_component
 ---@field velocity vec2
 rigidbody_component = {}

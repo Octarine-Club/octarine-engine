@@ -728,6 +728,40 @@ OCTARINE_TEST_SUITE(AssetPipelineTest) {
     std::filesystem::remove_all(tmpDir, ec);
   }
 
+  std::cout << "[catalog] AssetCatalog::Rescan discovers new files and respects manifest mode\n";
+  {
+    const std::filesystem::path tmpDir = std::filesystem::temp_directory_path() / "octarine_catalog_rescan_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir / "assets" / "sprites", ec);
+    std::filesystem::create_directories(tmpDir / "ignored", ec);
+    std::ofstream(tmpDir / "assets" / "sprites" / "initial.png") << "stub";
+    std::ofstream(tmpDir / "ignored" / "skip.png") << "stub";
+
+    sol::state lua;
+    lua.open_libraries(sol::lib::base, sol::lib::table);
+
+    AssetCatalog catalog;
+    Check(!catalog.Rescan(lua), "Rescan returns false before initial ScanFilesystem");
+    Check(catalog.ScanFilesystem(tmpDir.string(), lua, std::optional<ScaleMode>(ScaleMode::Nearest), {"assets"}),
+          "initial ScanFilesystem with scanDirs succeeds");
+    Check(catalog.Contains("initial") && !catalog.Contains("skip"), "initial scan honors scanDirs");
+
+    std::ofstream(tmpDir / "assets" / "sprites" / "added_later.png") << "stub";
+    Check(catalog.Rescan(lua), "Rescan succeeds after adding new file");
+    Check(catalog.Contains("initial") && catalog.Contains("added_later") && !catalog.Contains("skip"),
+          "Rescan discovers newly added file while preserving scanDirs");
+
+    const std::string manifestPath = (tmpDir / "asset_manifest.lua").string();
+    Check(catalog.WriteManifest(manifestPath, tmpDir.string()), "WriteManifest succeeds for rescan manifest guard");
+    AssetCatalog manifestCatalog;
+    Check(manifestCatalog.LoadManifest(manifestPath, lua, tmpDir.string()), "LoadManifest succeeds");
+    Check(!manifestCatalog.Rescan(lua), "Rescan returns false on manifest-backed catalog");
+    Check(manifestCatalog.Contains("added_later"), "manifest catalog retains entries after rejected Rescan");
+
+    std::filesystem::remove_all(tmpDir, ec);
+  }
+
   if (g_failures == 0) {
     std::cout << "\nAsset pipeline test: PASS\n";
   } else {

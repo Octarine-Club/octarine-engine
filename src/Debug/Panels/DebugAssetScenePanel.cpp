@@ -5,6 +5,7 @@
 #include <SDL3_mixer/SDL_mixer.h>
 
 #include <filesystem>
+#include <sol/sol.hpp>
 #include <string>
 #include <vector>
 
@@ -236,9 +237,9 @@ void DrawCatalogEntryRow([[maybe_unused]] Registry& registry, const std::string&
   ImGui::TextUnformatted(id.c_str());
 
   ImGui::TableSetColumnIndex(1);
-  static constexpr const char* kTypes[] = {"Texture", "Font", "Audio", "UIView", "UIStyle", "Tilemap"};
+  static constexpr const char* kTypes[] = {"Texture", "Font", "Audio", "UIView", "UIStyle", "Tilemap", "Shader"};
   const int typeIdx = static_cast<int>(entry.type);
-  ImGui::TextUnformatted(typeIdx >= 0 && typeIdx < 6 ? kTypes[typeIdx] : "Unknown");
+  ImGui::TextUnformatted(typeIdx >= 0 && typeIdx < 7 ? kTypes[typeIdx] : "Unknown");
 
   ImGui::TableSetColumnIndex(2);
   ImGui::TextUnformatted(entry.fullPath.c_str());
@@ -262,11 +263,28 @@ void DrawCatalogEntryRow([[maybe_unused]] Registry& registry, const std::string&
 #endif
 }
 
+#ifndef OCTARINE_SHIPPED
+void DrawCatalogRescanButton(Registry& registry, AssetManager& assets) {
+  auto& catalog = assets.GetCatalog();
+  if (catalog.IsFromManifest()) return;
+  ImGui::SameLine();
+  if (!ImGui::Button("Rescan")) return;
+  auto* luaPtr = registry.TryGet<sol::state*>();
+  if (luaPtr == nullptr || *luaPtr == nullptr) return;
+  if (catalog.Rescan(**luaPtr)) {
+    catalog.InstallLuaIdTable(**luaPtr);
+  }
+}
+#endif
+
 void DrawCatalogTab([[maybe_unused]] Registry& registry, AssetManager* assets) {
   if (assets == nullptr) return;
 
   static char catFilter[64] = "";
   ImGui::InputTextWithHint("##cat_filter", "Search catalog...", catFilter, sizeof(catFilter));
+#ifndef OCTARINE_SHIPPED
+  DrawCatalogRescanButton(registry, *assets);
+#endif
 
 #ifdef OCTARINE_SHIPPED
   constexpr int kCols = 3;

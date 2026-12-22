@@ -670,6 +670,30 @@ void TestPlatformAndUrlValidation(sol::state& lua, Game& game) {
   CheckEq(lua["shipped_flag"].get<bool>(), false, "oct_shipped is false in non-shipped test");
   CheckEq(lua["shipped_fn"].get<bool>(), false, "is_shipped_build() is false in non-shipped test");
   CheckEq(lua["verify_failed"].get<bool>(), false, "has_verify_failed() starts false");
+
+  // rescan_asset_catalog(): false before scan, true + refreshes `assets` table after new file added.
+  Check(RunLua(lua, "rescan_before = rescan_asset_catalog()"), "rescan_asset_catalog before scan executes");
+  CheckEq(lua["rescan_before"].get<bool>(), false, "rescan_asset_catalog false before initial scan");
+
+  const auto rescanDir = std::filesystem::temp_directory_path() / "octarine_lua_rescan_test";
+  std::error_code ec;
+  std::filesystem::remove_all(rescanDir, ec);
+  std::filesystem::create_directories(rescanDir / "sprites", ec);
+  std::ofstream(rescanDir / "sprites" / "first.png") << "stub";
+  auto& am = reg->Get<AssetManager>();
+  Check(am.GetCatalog().ScanFilesystem(rescanDir.string(), lua, std::nullopt), "initial scan for Lua rescan test");
+  am.GetCatalog().InstallLuaIdTable(lua);
+  std::ofstream(rescanDir / "sprites" / "fresh_icon.png") << "stub";
+  Check(RunLua(lua, R"LUA(
+    rescan_ok = rescan_asset_catalog()
+    has_fresh = has_catalog_asset("fresh_icon")
+    fresh_id = assets.fresh_icon
+  )LUA"),
+        "rescan_asset_catalog refreshes catalog and assets table");
+  CheckEq(lua["rescan_ok"].get<bool>(), true, "rescan_asset_catalog returns true");
+  CheckEq(lua["has_fresh"].get<bool>(), true, "has_catalog_asset sees newly scanned asset");
+  CheckEq(lua["fresh_id"].get<std::string>(), std::string("fresh_icon"), "assets table updated with new id");
+  std::filesystem::remove_all(rescanDir, ec);
 }
 
 void TestHotReloadTrackerBindings(sol::state& lua, Game& game) {
