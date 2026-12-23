@@ -324,15 +324,15 @@ mint_registration_token() {
   if [ -n "$GH_USER" ]; then
     local auth_tok
     auth_tok="$(gh auth token --user "$GH_USER" 2>/dev/null)" || die "Could not read gh auth token for user '${GH_USER}'."
-    token="$(GH_TOKEN="$auth_tok" gh api -X POST "repos/${repo}/actions/runners/registration-token" --jq .token 2>/dev/null || true)"
-    [ -n "$token" ] || die "gh user '${GH_USER}' could not mint a runner registration token for ${repo}."
-    printf '%s' "$token"
-    return 0
+    if token="$(GH_TOKEN="$auth_tok" gh api -X POST "repos/${repo}/actions/runners/registration-token" --jq '.token // empty' 2>/dev/null)" && [ -n "$token" ]; then
+      printf '%s' "$token"
+      return 0
+    fi
+    die "gh user '${GH_USER}' could not mint a runner registration token for ${repo}."
   fi
 
-  # Try active gh account first.
-  token="$(gh api -X POST "repos/${repo}/actions/runners/registration-token" --jq .token 2>/dev/null || true)"
-  if [ -n "$token" ]; then
+  # Try active gh account first (only accept token on exit code 0).
+  if token="$(gh api -X POST "repos/${repo}/actions/runners/registration-token" --jq '.token // empty' 2>/dev/null)" && [ -n "$token" ]; then
     printf '%s' "$token"
     return 0
   fi
@@ -344,8 +344,7 @@ mint_registration_token() {
   for u in $users; do
     auth_tok="$(gh auth token --user "$u" 2>/dev/null || true)"
     [ -n "$auth_tok" ] || continue
-    token="$(GH_TOKEN="$auth_tok" gh api -X POST "repos/${repo}/actions/runners/registration-token" --jq .token 2>/dev/null || true)"
-    if [ -n "$token" ]; then
+    if token="$(GH_TOKEN="$auth_tok" gh api -X POST "repos/${repo}/actions/runners/registration-token" --jq '.token // empty' 2>/dev/null)" && [ -n "$token" ]; then
       log "Minted registration token for ${repo} using gh account '${u}'."
       printf '%s' "$token"
       return 0
