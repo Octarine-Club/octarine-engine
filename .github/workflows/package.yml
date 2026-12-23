@@ -40,7 +40,7 @@ jobs:
   sdk:
     name: SDK ${{ matrix.flavor }} - ${{ matrix.platform }}
     needs: check-branch
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform == 'macos' && (vars.OCTARINE_MACOS_RUNNER || matrix.os) || matrix.os }}
     if: (needs.check-branch.outputs.is_main == 'true' || github.event_name == 'workflow_dispatch') && inputs.shader_tools_only != true
     strategy:
       fail-fast: false
@@ -189,7 +189,7 @@ jobs:
   shader-tools:
     name: Shader Tools - ${{ matrix.platform }}
     needs: check-branch
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform == 'macos' && (vars.OCTARINE_MACOS_RUNNER || matrix.os) || matrix.os }}
     if: needs.check-branch.outputs.is_main == 'true' || github.event_name == 'workflow_dispatch'
     env:
       SLANG_VERSION: '2025.24.2'
@@ -253,7 +253,10 @@ jobs:
 
       - name: Install build tools and glslc/spirv-val (macOS)
         if: matrix.platform == 'macos'
-        run: brew install ninja shaderc spirv-tools
+        run: |
+          if ! command -v ninja >/dev/null 2>&1 || ! command -v glslc >/dev/null 2>&1 || ! command -v spirv-val >/dev/null 2>&1; then
+            brew install ninja shaderc spirv-tools
+          fi
 
       - name: Setup MSVC dev environment (Windows)
         if: matrix.platform == 'windows'
