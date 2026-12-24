@@ -118,11 +118,13 @@ bool EngineRuntime::InitSubsystems(const bool headless) {
     Logger::Error("SDL_Init Error: " + std::string(SDL_GetError()));
     return false;
   }
+  sdl_initialized_ = true;
 
   if (!TTF_Init()) {
     Logger::Error("TTF_Init Error: " + std::string(SDL_GetError()));
     return false;
   }
+  ttf_initialized_ = true;
 
   return true;
 }
@@ -228,5 +230,13 @@ void EngineRuntime::Shutdown() {
     window_ = nullptr;
   }
 
-  SDL_Quit();
+  if (ttf_initialized_) {
+    TTF_Quit();
+    ttf_initialized_ = false;
+  }
+
+  if (sdl_initialized_) {
+    SDL_Quit();
+    sdl_initialized_ = false;
+  }
 }

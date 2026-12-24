@@ -22,7 +22,7 @@ class EngineRuntime {
   EngineRuntime& operator=(EngineRuntime&&) = delete;
 
   ~EngineRuntime() {
-    if (sdl_renderer_ != nullptr || window_ != nullptr) {
+    if (HasInitializedSubsystems()) {
       Shutdown();
     }
   }
@@ -55,10 +55,14 @@ class EngineRuntime {
   void InitImGui(const char* iniPath);
 #endif
 
-  // Tear down the ImGui backend (if built) and destroy the renderer, window, and SDL subsystems.
+  // Tear down the ImGui backend (if built) and destroy the renderer, window, and SDL/TTF subsystems.
   // Safe to call when CreateWindow was never reached (no-ops on null handles). Call AFTER the
   // owner has released anything that needs a live SDL renderer (scene target, GPU textures).
   void Shutdown();
+
+  [[nodiscard]] bool HasInitializedSubsystems() const noexcept {
+    return sdl_initialized_ || ttf_initialized_ || sdl_renderer_ != nullptr || window_ != nullptr;
+  }
 
   [[nodiscard]] SDL_Window* Window() const { return window_; }
   [[nodiscard]] SDL_Renderer* SdlRenderer() const { return sdl_renderer_; }
@@ -69,4 +73,6 @@ class EngineRuntime {
   SDL_GPUDevice* gpu_device_ = nullptr;
   bool owns_gpu_device_ = false;
   bool is_gpu_renderer_ = false;
+  bool sdl_initialized_ = false;
+  bool ttf_initialized_ = false;
 };

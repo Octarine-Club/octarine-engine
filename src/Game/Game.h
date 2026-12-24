@@ -12,6 +12,7 @@
 #include "Engine/SceneLoader.h"
 #include "EventBus/EventBus.h"
 #include "Game/EngineContext.h"
+#include "General/InstanceLock.h"
 #include "Lua/LuaBindingContext.h"
 #include "Renderer/Renderer.h"
 
@@ -92,8 +93,14 @@ class Game : public LuaBindingContext {
   [[nodiscard]] bool IsDevMode() const { return dev_mode_; }
   void SetQuitOnError(bool quitOnError) { quit_on_error_ = quitOnError; }
   [[nodiscard]] bool IsQuitOnError() const { return quit_on_error_; }
+  void SetLogFileEnabled(bool enabled) { force_file_log_ = enabled; }
+  void SetAllowMultipleInstances(bool allow) { allow_multiple_instances_ = allow; }
+  [[nodiscard]] bool ExitedForAlreadyRunning() const { return exited_already_running_; }
   void MarkFatalError() override { has_fatal_error_ = true; }
   [[nodiscard]] bool HasFatalError() const override { return has_fatal_error_; }
+  void SetFatalErrorMessage(std::string title, std::string detail);
+  [[nodiscard]] const std::string& FatalErrorTitle() const { return fatal_error_title_; }
+  [[nodiscard]] const std::string& FatalErrorDetail() const { return fatal_error_detail_; }
 
   struct UiPreviewCliOptions {
     std::string file{};
@@ -190,8 +197,14 @@ class Game : public LuaBindingContext {
   std::optional<RendererBackend> renderer_backend_override_{};
   bool dev_mode_ = false;
   bool quit_on_error_ = false;
+  bool force_file_log_ = false;
+  bool allow_multiple_instances_ = false;
+  bool exited_already_running_ = false;
   bool has_fatal_error_ = false;
+  std::string fatal_error_title_{};
+  std::string fatal_error_detail_{};
   uint64_t initial_error_seq_ = 0;
+  octarine::InstanceLock instance_lock_;
 #ifndef OCTARINE_SHIPPED
   int dev_listen_port_ = 0;
   std::string ui_preview_file_{};

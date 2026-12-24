@@ -94,6 +94,7 @@ target_compile_definitions(octarine_log PRIVATE
 # -----------------------------------------------------------------------------
 set(OCTARINE_CORE_SOURCES
         General/IniParser.cpp
+        General/InstanceLock.cpp
         General/FileSandbox.cpp
         General/FileWatcher.cpp
         General/LuaEscape.cpp
