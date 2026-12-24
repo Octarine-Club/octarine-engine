@@ -1,6 +1,8 @@
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <glm/glm.hpp>
+#include <limits>
 #include <memory>
 #include <random>
 #include <vector>
@@ -89,6 +91,60 @@ uint64_t RunFuzzSimulation(uint32_t seed, int entityCount, int tickCount, bool s
   return octarine::inspect::StateInspector::ComputeStateHash(registry);
 }
 
+void VerifyIeee754Predicates() {
+  const volatile float qnan = std::numeric_limits<float>::quiet_NaN();
+  const volatile float posInf = std::numeric_limits<float>::infinity();
+  const volatile float negInf = -std::numeric_limits<float>::infinity();
+  const volatile float finiteVal = 42.5F;
+
+  const float nanVal = qnan;
+  const float infVal = posInf;
+  const float negInfVal = negInf;
+  const float okVal = finiteVal;
+
+  Check(std::isnan(nanVal), "std::isnan(NaN) survives Release optimization");
+  Check(!std::isfinite(nanVal), "!std::isfinite(NaN) survives Release optimization");
+  Check(std::isinf(infVal), "std::isinf(+Inf) survives Release optimization");
+  Check(std::isinf(negInfVal), "std::isinf(-Inf) survives Release optimization");
+  Check(!std::isfinite(infVal), "!std::isfinite(+Inf) survives Release optimization");
+  Check(std::isfinite(okVal) && !std::isnan(okVal) && !std::isinf(okVal),
+        "finite float classifies as finite and neither NaN nor Inf");
+}
+
+void VerifySimRandomGoldenStream() {
+  constexpr std::array<uint32_t, 10> kExpectedU32 = {
+      0x8432B35FU, 0x8D73460BU, 0x92174551U, 0xF3E31F46U, 0x074A163FU,
+      0xFC04C257U, 0x2BE8D7FDU, 0x0057304BU, 0xAF6E4FEFU, 0x88BB7D89U,
+  };
+  constexpr std::array<float, 10> kExpectedUnit = {
+      0x1.086566p-1F, 0x1.1ae68cp-1F, 0x1.242e8ap-1F, 0x1.e7c63ep-1F, 0x1.d2858p-6F,
+      0x1.f80984p-1F, 0x1.5f46b8p-3F, 0x1.5ccp-10F,   0x1.5edc9ep-1F, 0x1.1176fap-1F,
+  };
+  constexpr std::array<float, 10> kExpectedSigned = {
+      0x1.4fd8p-2F,   0x1.0d018p+0F,   0x1.69d16p+0F,   0x1.21b7ccp+3F, -0x1.2dc6c8p+3F,
+      0x1.360be4p+3F, -0x1.a473ccp+2F, -0x1.3f2608p+3F, 0x1.da4f18p+1F, 0x1.5d4b8p-1F,
+  };
+
+  sim_random::Seed(101);
+  for (const uint32_t expected : kExpectedU32) {
+    Check(sim_random::NextU32() == expected, "sim_random::NextU32 matches golden mt19937(101) output");
+  }
+
+  sim_random::Seed(101);
+  for (const float expected : kExpectedUnit) {
+    const float val = sim_random::RangeFloat(0.0F, 1.0F);
+    Check(val == expected, "sim_random::RangeFloat(0.0F, 1.0F) matches golden output");
+    Check(val >= 0.0F && val < 1.0F, "sim_random::RangeFloat(0.0F, 1.0F) stays in [0, 1)");
+  }
+
+  sim_random::Seed(101);
+  for (const float expected : kExpectedSigned) {
+    const float val = sim_random::RangeFloat(-10.0F, 10.0F);
+    Check(val == expected, "sim_random::RangeFloat(-10.0F, 10.0F) matches golden output");
+    Check(val >= -10.0F && val < 10.0F, "sim_random::RangeFloat(-10.0F, 10.0F) stays in [-10, 10)");
+  }
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(SimulationFuzzTest) {
@@ -128,7 +184,7 @@ OCTARINE_TEST_SUITE(SimulationFuzzTest) {
     Check(!ThreadPool::IsForceSerial(), "force-serial flag reads back false");
   }
 
-  // Test 5: Seedable engine simulation RNG
+  // Test 5: Seedable engine simulation RNG & golden portable stream
   {
     sim_random::Seed(101);
     const float r1 = sim_random::Float01();
@@ -136,8 +192,12 @@ OCTARINE_TEST_SUITE(SimulationFuzzTest) {
     sim_random::Seed(101);
     Check(sim_random::Float01() == r1 && sim_random::Float01() == r2,
           "sim_random replays the same stream after reseeding");
-    Check(r1 >= 0.0F && r1 <= 1.0F, "sim_random::Float01 stays in [0, 1]");
+    Check(r1 >= 0.0F && r1 < 1.0F, "sim_random::Float01 stays in [0, 1)");
+    VerifySimRandomGoldenStream();
   }
+
+  // Test 6: IEEE-754 NaN/Inf predicates survive Release optimization
+  VerifyIeee754Predicates();
 
   return octarine::test::ReportSummary("SimulationFuzzTest");
 }

@@ -42,7 +42,9 @@ option(OCTARINE_USE_CCACHE "Use ccache or sccache as compiler launcher when avai
 option(OCTARINE_ENABLE_PCH "Use precompiled headers for engine and native game module targets" ON)
 option(OCTARINE_DISABLE_GAME_MODULE_PCH "Disable precompiled headers for octarine_game_module (for standalone clang-tidy)" OFF)
 option(OCTARINE_ENABLE_LTO "Enable Link-Time Optimization (ThinLTO / IPO) for non-Debug engine and benchmark targets" ON)
-option(OCTARINE_NATIVE_ARCH "Tune optimized builds for host CPU (-march=native; not portable, keep off for distribution)" OFF)
+set(OCTARINE_X86_ARCH "v2" CACHE STRING "x86-64 microarchitecture baseline for optimized builds: v2 (default), v3 (AVX2), or native")
+set_property(CACHE OCTARINE_X86_ARCH PROPERTY STRINGS v2 v3 native)
+option(OCTARINE_NATIVE_ARCH "Tune optimized builds for host CPU (-march=native; overrides OCTARINE_X86_ARCH, not portable)" OFF)
 set(OCTARINE_SANITIZE "OFF" CACHE STRING "Sanitizer instrumentation: OFF, asan (ASan+UBSan), or tsan")
 set_property(CACHE OCTARINE_SANITIZE PROPERTY STRINGS OFF asan tsan)
 
@@ -108,13 +110,49 @@ if (OCTARINE_ENABLE_PCH AND NOT OCTARINE_ENABLE_LINTING)
     endif ()
 endif ()
 
-# Architecture flags: default to portable baseline (x86-64-v3 / AVX2 floor) on x86_64
+# Architecture flags: portable x86-64-v2 baseline by default, opt-in v3/native.
+# Guard against flag leakage on macOS universal builds (multiple architectures) and non-x86_64 targets (e.g. ARM64).
+set(_octarine_effective_x86_arch "${OCTARINE_X86_ARCH}")
 if (OCTARINE_NATIVE_ARCH)
-    set(OCTARINE_ARCH_FLAG "-march=native")
-elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-    set(OCTARINE_ARCH_FLAG "-march=x86-64-v3")
-else ()
-    set(OCTARINE_ARCH_FLAG "")
+    set(_octarine_effective_x86_arch "native")
+endif ()
+if (NOT _octarine_effective_x86_arch MATCHES "^(v2|v3|native)$")
+    message(FATAL_ERROR "OCTARINE_X86_ARCH must be v2, v3, or native (got '${OCTARINE_X86_ARCH}')")
+endif ()
+
+set(_octarine_osx_universal OFF)
+if (APPLE AND CMAKE_OSX_ARCHITECTURES)
+    list(LENGTH CMAKE_OSX_ARCHITECTURES _osx_arch_count)
+    if (_osx_arch_count GREATER 1)
+        set(_octarine_osx_universal ON)
+    endif ()
+endif ()
+
+set(_octarine_is_x86_64 OFF)
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    set(_octarine_is_x86_64 ON)
+endif ()
+if (APPLE AND CMAKE_OSX_ARCHITECTURES AND NOT _octarine_osx_universal)
+    if (NOT CMAKE_OSX_ARCHITECTURES MATCHES "^(x86_64|AMD64|amd64)$")
+        set(_octarine_is_x86_64 OFF)
+    endif ()
+endif ()
+
+set(OCTARINE_ARCH_FLAG "")
+if (NOT _octarine_osx_universal AND _octarine_is_x86_64 AND NOT ANDROID)
+    if (MSVC)
+        if (_octarine_effective_x86_arch STREQUAL "v3")
+            set(OCTARINE_ARCH_FLAG "/arch:AVX2")
+        endif ()
+    else ()
+        if (_octarine_effective_x86_arch STREQUAL "v2")
+            set(OCTARINE_ARCH_FLAG "-march=x86-64-v2")
+        elseif (_octarine_effective_x86_arch STREQUAL "v3")
+            set(OCTARINE_ARCH_FLAG "-march=x86-64-v3")
+        elseif (_octarine_effective_x86_arch STREQUAL "native")
+            set(OCTARINE_ARCH_FLAG "-march=native")
+        endif ()
+    endif ()
 endif ()
 
 # Work around GCC 15.0–15.2 x86_64 AVX2+FMA SLP tree-vectorizer register-aliasing bug (fixed in GCC 15.3).
@@ -275,7 +313,10 @@ if (MSVC)
     else ()
         target_compile_options(${PROJECT_NAME} PRIVATE $<IF:$<CONFIG:Debug>,,-WX>)
     endif ()
-    target_compile_options(${PROJECT_NAME} PRIVATE $<IF:$<CONFIG:Debug>,,/arch:AVX2>)
+    target_compile_options(${PROJECT_NAME} PRIVATE /fp:precise)
+    if (OCTARINE_ARCH_FLAG)
+        target_compile_options(${PROJECT_NAME} PRIVATE $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_ARCH_FLAG}>)
+    endif ()
 else ()
     target_compile_options(${PROJECT_NAME} PRIVATE
             -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wfatal-errors
@@ -285,15 +326,18 @@ else ()
     else ()
         target_compile_options(${PROJECT_NAME} PRIVATE $<IF:$<CONFIG:Debug>,,-Werror>)
     endif ()
-    if (ANDROID)
-        target_compile_options(${PROJECT_NAME} PRIVATE
-                $<IF:$<CONFIG:Debug>,,-ffast-math>
-        )
-    else ()
-        target_compile_options(${PROJECT_NAME} PRIVATE
-                $<IF:$<CONFIG:Debug>,,${OCTARINE_ARCH_FLAG} -ffast-math>
-                $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_COMPILER_WORKAROUND_FLAGS}>
-        )
+    target_compile_options(${PROJECT_NAME} PRIVATE
+            -ffp-contract=off
+            $<$<NOT:$<CONFIG:Debug>>:-fno-math-errno>
+            $<$<NOT:$<CONFIG:Debug>>:-fno-trapping-math>
+    )
+    if (NOT ANDROID)
+        if (OCTARINE_ARCH_FLAG)
+            target_compile_options(${PROJECT_NAME} PRIVATE $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_ARCH_FLAG}>)
+        endif ()
+        if (OCTARINE_COMPILER_WORKAROUND_FLAGS)
+            target_compile_options(${PROJECT_NAME} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:${OCTARINE_COMPILER_WORKAROUND_FLAGS}>")
+        endif ()
     endif ()
     target_compile_options(${PROJECT_NAME} PRIVATE
             $<$<NOT:$<CONFIG:Debug>>:-ffunction-sections>
@@ -491,18 +535,30 @@ if (OCTARINE_ENABLE_BENCHMARKS)
             target_compile_options(OctarineBenchmarks PRIVATE /MP)
         endif ()
         target_compile_options(OctarineBenchmarks PRIVATE
-                $<IF:$<CONFIG:Debug>,,-WX /arch:AVX2>
+                /fp:precise
+                $<IF:$<CONFIG:Debug>,,-WX>
         )
+        if (OCTARINE_ARCH_FLAG)
+            target_compile_options(OctarineBenchmarks PRIVATE $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_ARCH_FLAG}>)
+        endif ()
     else ()
         target_compile_options(OctarineBenchmarks PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(OctarineBenchmarks PRIVATE
-                $<IF:$<CONFIG:Debug>,,-Werror ${OCTARINE_ARCH_FLAG} -ffast-math>
-                $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_COMPILER_WORKAROUND_FLAGS}>
+                -ffp-contract=off
+                $<$<NOT:$<CONFIG:Debug>>:-Werror>
+                $<$<NOT:$<CONFIG:Debug>>:-fno-math-errno>
+                $<$<NOT:$<CONFIG:Debug>>:-fno-trapping-math>
                 $<$<NOT:$<CONFIG:Debug>>:-ffunction-sections>
                 $<$<NOT:$<CONFIG:Debug>>:-fdata-sections>
                 $<$<NOT:$<CONFIG:Debug>>:-fvisibility=hidden>
                 $<$<NOT:$<CONFIG:Debug>>:-fvisibility-inlines-hidden>
         )
+        if (OCTARINE_ARCH_FLAG)
+            target_compile_options(OctarineBenchmarks PRIVATE $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_ARCH_FLAG}>)
+        endif ()
+        if (OCTARINE_COMPILER_WORKAROUND_FLAGS)
+            target_compile_options(OctarineBenchmarks PRIVATE "$<$<NOT:$<CONFIG:Debug>>:${OCTARINE_COMPILER_WORKAROUND_FLAGS}>")
+        endif ()
     endif ()
 
     message(STATUS "Octarine: Benchmarks ENABLED")

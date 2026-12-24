@@ -15,7 +15,10 @@ function(octarine_apply_test_warnings TARGET)
         else ()
             target_compile_options(${TARGET} PRIVATE $<IF:$<CONFIG:Debug>,,/WX>)
         endif ()
-        target_compile_options(${TARGET} PRIVATE $<IF:$<CONFIG:Debug>,,/arch:AVX2>)
+        target_compile_options(${TARGET} PRIVATE /fp:precise)
+        if (OCTARINE_ARCH_FLAG)
+            target_compile_options(${TARGET} PRIVATE $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_ARCH_FLAG}>)
+        endif ()
     else ()
         target_compile_options(${TARGET} PRIVATE -Wall -Wextra)
         if (OCTARINE_WARNINGS_AS_ERRORS)
@@ -23,13 +26,18 @@ function(octarine_apply_test_warnings TARGET)
         else ()
             target_compile_options(${TARGET} PRIVATE $<IF:$<CONFIG:Debug>,,-Werror>)
         endif ()
-        if (ANDROID)
-            target_compile_options(${TARGET} PRIVATE $<IF:$<CONFIG:Debug>,,-ffast-math>)
-        else ()
-            target_compile_options(${TARGET} PRIVATE
-                    $<IF:$<CONFIG:Debug>,,${OCTARINE_ARCH_FLAG} -ffast-math>
-                    $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_COMPILER_WORKAROUND_FLAGS}>
-            )
+        target_compile_options(${TARGET} PRIVATE
+                -ffp-contract=off
+                $<$<NOT:$<CONFIG:Debug>>:-fno-math-errno>
+                $<$<NOT:$<CONFIG:Debug>>:-fno-trapping-math>
+        )
+        if (NOT ANDROID)
+            if (OCTARINE_ARCH_FLAG)
+                target_compile_options(${TARGET} PRIVATE $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_ARCH_FLAG}>)
+            endif ()
+            if (OCTARINE_COMPILER_WORKAROUND_FLAGS)
+                target_compile_options(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:${OCTARINE_COMPILER_WORKAROUND_FLAGS}>")
+            endif ()
         endif ()
         target_compile_options(${TARGET} PRIVATE
                 $<$<NOT:$<CONFIG:Debug>>:-ffunction-sections>
