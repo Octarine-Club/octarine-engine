@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 
+#include "Engine/GameModuleHooks.h"
 #include "Game/EngineOptions.h"
 #include "Game/Game.h"
 #include "General/Logger.h"
@@ -191,6 +192,10 @@ int main(const int argc, char* argv[]) {
   StartupCliArgs cli{};
   if (!ParseStartupCliArgs(argc, argv, cli)) {
     return 1;
+  }
+
+  if (!game_module::InvokeOnPreInit(cli.headless, cli.startupMode == "bake")) {
+    return 0;
   }
 
   // Bake is headless and needs no Game instance, window, or loop - run it and exit with a status

@@ -18,12 +18,14 @@
 #include "Components/ViewportInfo.h"
 #include "ECS/Registry.h"
 #include "Engine/EngineRuntime.h"
+#include "Engine/GameModuleHooks.h"
 #include "Engine/ShaderHotReload.h"
 #include "EventBus/EventBus.h"
 #include "Events/GamepadButtonEvent.h"
 #include "Events/KeyInputEvent.h"
 #include "Events/MouseInputEvent.h"
 #include "Events/MouseWheelEvent.h"
+#include "Events/WindowLifecycleEvent.h"
 #include "Game/EngineContext.h"
 #include "Game/Game.h"
 #include "Game/GameConfig.h"
@@ -446,7 +448,13 @@ void FrameLoop::ProcessInput() {
       case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
       case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
       case SDL_EVENT_WINDOW_MAXIMIZED:
+      case SDL_EVENT_WINDOW_MINIMIZED:
       case SDL_EVENT_WINDOW_RESTORED:
+      case SDL_EVENT_WINDOW_FOCUS_LOST:
+      case SDL_EVENT_WINDOW_FOCUS_GAINED:
+      case SDL_EVENT_WINDOW_OCCLUDED:
+      case SDL_EVENT_WINDOW_EXPOSED:
+      case SDL_EVENT_WINDOW_MOUSE_LEAVE:
       case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
       case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: {
         HandleWindowEvent(event);
@@ -595,7 +603,102 @@ void FrameLoop::HandleGamepadEvent(const SDL_Event& event) {
   event_bus_->EmitEvent<GamepadButtonEvent>(gamepadEvent);
 }
 
+bool FrameLoop::IsHeadlessRuntime() const {
+  if (game_ != nullptr && game_->IsHeadless()) {
+    return true;
+  }
+  if (registry_ != nullptr) {
+    if (const auto* config = registry_->TryGet<GameConfig>()) {
+      return config->GetEngineOptions().headless;
+    }
+  }
+  return false;
+}
+
+void FrameLoop::ClearStickyInputsOnFocusLoss() {
+  if (registry_ == nullptr) {
+    return;
+  }
+  if (auto* inputSys = registry_->TryGet<InputSystem>()) {
+    inputSys->ClearHeldInputs();
+  }
+  if (auto* uiButtons = registry_->TryGet<UIButtonSystem>()) {
+    uiButtons->OnWindowFocusLost();
+  }
+}
+
+void FrameLoop::SetExternalOverlayActive(const bool active) {
+  if (external_overlay_active_ == active) {
+    return;
+  }
+  external_overlay_active_ = active;
+  if (active) {
+    ClearStickyInputsOnFocusLoss();
+  }
+  if (event_bus_ != nullptr) {
+    event_bus_->EmitEvent<WindowLifecycleEvent>(
+        window_focused_, window_minimized_, window_occluded_, external_overlay_active_,
+        active ? WindowLifecycleEvent::Reason::OverlayOpened : WindowLifecycleEvent::Reason::OverlayClosed);
+  }
+}
+
+bool FrameLoop::HandleWindowLifecycleEvent(const Uint32 eventType) {
+  if (IsHeadlessRuntime()) {
+    return eventType == SDL_EVENT_WINDOW_FOCUS_LOST || eventType == SDL_EVENT_WINDOW_FOCUS_GAINED ||
+           eventType == SDL_EVENT_WINDOW_MINIMIZED || eventType == SDL_EVENT_WINDOW_OCCLUDED ||
+           eventType == SDL_EVENT_WINDOW_EXPOSED || eventType == SDL_EVENT_WINDOW_MOUSE_LEAVE;
+  }
+
+  std::optional<WindowLifecycleEvent::Reason> reason;
+  switch (eventType) {
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+      window_focused_ = false;
+      ClearStickyInputsOnFocusLoss();
+      reason = WindowLifecycleEvent::Reason::FocusLost;
+      break;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+      window_focused_ = true;
+      reason = WindowLifecycleEvent::Reason::FocusGained;
+      break;
+    case SDL_EVENT_WINDOW_MINIMIZED:
+      window_minimized_ = true;
+      ClearStickyInputsOnFocusLoss();
+      reason = WindowLifecycleEvent::Reason::Minimized;
+      break;
+    case SDL_EVENT_WINDOW_RESTORED:
+      window_minimized_ = false;
+      reason = WindowLifecycleEvent::Reason::Restored;
+      break;
+    case SDL_EVENT_WINDOW_OCCLUDED:
+      window_occluded_ = true;
+      reason = WindowLifecycleEvent::Reason::Occluded;
+      break;
+    case SDL_EVENT_WINDOW_EXPOSED:
+      window_occluded_ = false;
+      reason = WindowLifecycleEvent::Reason::Exposed;
+      break;
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+      if (registry_ != nullptr) {
+        if (auto* uiButtons = registry_->TryGet<UIButtonSystem>()) {
+          uiButtons->ClearHoverState();
+        }
+      }
+      return true;
+    default:
+      return false;
+  }
+
+  if (reason.has_value() && event_bus_ != nullptr) {
+    event_bus_->EmitEvent<WindowLifecycleEvent>(window_focused_, window_minimized_, window_occluded_,
+                                                external_overlay_active_, *reason);
+  }
+  return eventType != SDL_EVENT_WINDOW_RESTORED;
+}
+
 void FrameLoop::HandleWindowEvent(const SDL_Event& event) {
+  if (HandleWindowLifecycleEvent(event.type)) {
+    return;
+  }
   if (auto* userSettings = registry_->TryGet<octarine::UserSettings>()) {
     CaptureWindowStateOnEvent(*userSettings, runtime_->Window(), event.type);
   }
@@ -615,13 +718,22 @@ void FrameLoop::HandleWindowEvent(const SDL_Event& event) {
   }
 }
 
+float FrameLoop::ComputeEffectiveMasterGain(const EngineOptions& options, const bool windowFocused,
+                                            const bool windowMinimized) noexcept {
+  if (!options.audioEnabled) {
+    return 0.0F;
+  }
+  const bool mutedForBackground = options.muteInBackground && (!windowFocused || windowMinimized);
+  const float bgMultiplier = mutedForBackground ? 0.0F : 1.0F;
+  return std::max(0.0F, options.masterVolume) * bgMultiplier;
+}
+
 void FrameLoop::SyncAudioGain(const EngineOptions& options) {
   // Master volume + mute live at the mixer level so they apply to every track (including loops
-  // already playing). Synced every frame — and outside the pause gate — so toggling mute reacts
-  // immediately even while execution is paused.
+  // already playing). Synced every frame - and outside the pause gate - so toggling mute or
+  // losing focus reacts immediately without mutating options.audioEnabled.
   if (auto* mixer = registry_->Get<EngineContext>().mixer) {
-    const float masterGain = options.audioEnabled ? std::max(0.0F, options.masterVolume) : 0.0F;
-    MIX_SetMixerGain(mixer, masterGain);
+    MIX_SetMixerGain(mixer, ComputeEffectiveMasterGain(options, window_focused_, window_minimized_));
   }
 }
 
@@ -751,6 +863,10 @@ int FrameLoop::Update(const float deltaTime) {
     uiButtons->TickAnalogNavigation(deltaTime);
   }
 
+  if (registry_ != nullptr) {
+    game_module::InvokeOnFrameTick(*registry_, deltaTime);
+  }
+
   PollHotReload(options, deltaTime);
 
   const int stepsExecuted = ExecuteSimulationSteps(deltaTime, options, inputSystem);
@@ -768,19 +884,20 @@ void FrameLoop::UpdateViewportInfo([[maybe_unused]] const bool showDebugGUI) {
   const auto& gameConfig = registry_->Get<GameConfig>();
   SyncViewportRectFromWindow(runtime_->Window(), runtime_->SdlRenderer(), gameConfig, registry_, viewportInfo);
 
+  const bool effectiveFocused = window_focused_ && !window_minimized_ && !external_overlay_active_;
 #ifdef OCTARINE_WITH_IMGUI
   const auto& io = ImGui::GetIO();
   if (!showDebugGUI && !RenderDebugGUISystem::HasActiveScriptErrorToast()) {
-    viewportInfo.isHovered = true;
-    viewportInfo.isFocused = true;
+    viewportInfo.isHovered = effectiveFocused;
+    viewportInfo.isFocused = effectiveFocused;
   } else {
-    viewportInfo.isHovered = !io.WantCaptureMouse;
-    viewportInfo.isFocused = !io.WantCaptureKeyboard;
+    viewportInfo.isHovered = effectiveFocused && !io.WantCaptureMouse;
+    viewportInfo.isFocused = effectiveFocused && !io.WantCaptureKeyboard;
   }
 #else
   (void)showDebugGUI;
-  viewportInfo.isHovered = true;
-  viewportInfo.isFocused = true;
+  viewportInfo.isHovered = effectiveFocused;
+  viewportInfo.isFocused = effectiveFocused;
 #endif
 }
 
@@ -974,9 +1091,11 @@ void FrameLoop::Render(const float deltaTime) {
 
 float FrameLoop::WaitTime() {
   PROFILE_NAMED_SCOPE("Game::WaitTime");
-  const int fpsTarget = registry_->Get<GameConfig>().GetEngineOptions().fpsTarget;
-  if (fpsTarget > 0) {
-    const Uint64 nsPerFrame = SDL_NS_PER_SECOND / static_cast<Uint64>(fpsTarget);
+  const auto& opts = registry_->Get<GameConfig>().GetEngineOptions();
+  if (window_minimized_ && !IsHeadlessRuntime()) {
+    SDL_Delay(50);
+  } else if (opts.fpsTarget > 0) {
+    const Uint64 nsPerFrame = SDL_NS_PER_SECOND / static_cast<Uint64>(opts.fpsTarget);
     const Uint64 elapsedTime = SDL_GetTicksNS() - nanoseconds_previous_frame_;
     if (elapsedTime < nsPerFrame) {
       const Uint64 remaining = nsPerFrame - elapsedTime;

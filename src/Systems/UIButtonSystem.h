@@ -28,6 +28,7 @@
 #include "Events/KeyInputEvent.h"
 #include "Events/MouseInputEvent.h"
 #include "Events/MouseWheelEvent.h"
+#include "Events/WindowLifecycleEvent.h"
 #include "Game/GameConfig.h"
 #include "General/Logger.h"
 #include "Renderer/RenderQueue.h"
@@ -57,6 +58,34 @@ class UIButtonSystem {
         eventBus->SubscribeEvent<UIButtonSystem, GamepadButtonEvent>(this, &UIButtonSystem::OnGamepadButton));
     subscriptions_.push_back(
         eventBus->SubscribeEvent<UIButtonSystem, MouseWheelEvent>(this, &UIButtonSystem::OnMouseWheel));
+    subscriptions_.push_back(
+        eventBus->SubscribeEvent<UIButtonSystem, WindowLifecycleEvent>(this, &UIButtonSystem::OnWindowLifecycle));
+  }
+
+  void ClearHoverState() {
+    if (registry_ && !buttonQuery_) {
+      buttonQuery_ = registry_->CreateQuery<UIButtonComponent>();
+    }
+    if (!buttonQuery_) return;
+    buttonQuery_->Update();
+    buttonQuery_->ForEach([](const Entity /*entity*/, UIButtonComponent& button) {
+      button.isHovered = false;
+      button.isPressed = false;
+    });
+  }
+
+  void OnWindowFocusLost() {
+    ClearHoverState();
+    analogNavDir_ = {0, 0};
+    analogNavTimer_ = 0.0f;
+  }
+
+  void OnWindowLifecycle(const WindowLifecycleEvent& event) {
+    if (event.reason == WindowLifecycleEvent::Reason::FocusLost ||
+        event.reason == WindowLifecycleEvent::Reason::Minimized ||
+        event.reason == WindowLifecycleEvent::Reason::OverlayOpened) {
+      OnWindowFocusLost();
+    }
   }
 
   void OnMouseInput(const MouseInputEvent& event) {

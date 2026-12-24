@@ -482,6 +482,10 @@ bool Game::Initialize(const std::string& assetPath) {
     return false;
   }
 
+  if (auto* userSettings = registry_->TryGet<octarine::UserSettings>()) {
+    game_module::InvokeOnPreWindowCreate(*registry_, gameConfig, *userSettings);
+  }
+
   if (headless_) {
     ApplyHeadlessOptions(gameConfig.GetEngineOptions());
   }
@@ -851,6 +855,7 @@ void Game::Destroy() {
   // Free the off-screen scene target while the SDL renderer is still live (EngineRuntime owns
   // the ImGui backend + window/renderer destroy + SDL_Quit, in that order).
   ShutdownRendererAndRuntime(runtime_, renderer_.get());
+  game_module::InvokeOnShutdown();
 }
 
 void Game::Run() {

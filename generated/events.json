@@ -31,7 +31,7 @@
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 380
+          "line": 409
         }
       ],
       "subscribe_sites": [
@@ -110,22 +110,22 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 595
+          "line": 603
         },
         {
           "file": "src/Systems/InputSystem.cpp",
-          "line": 403
+          "line": 419
         }
       ],
       "subscribe_sites": [
         {
           "file": "src/Systems/InputSystem.h",
-          "line": 61,
+          "line": 62,
           "owner": "InputSystem"
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 57,
+          "line": 58,
           "owner": "UIButtonSystem"
         }
       ]
@@ -151,18 +151,18 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 415
+          "line": 417
         }
       ],
       "subscribe_sites": [
         {
           "file": "src/Systems/InputSystem.h",
-          "line": 57,
+          "line": 58,
           "owner": "InputSystem"
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 55,
+          "line": 56,
           "owner": "UIButtonSystem"
         }
       ]
@@ -180,22 +180,22 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 421
+          "line": 423
         },
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 429
+          "line": 431
         }
       ],
       "subscribe_sites": [
         {
           "file": "src/Systems/InputSystem.h",
-          "line": 58,
+          "line": 59,
           "owner": "InputSystem"
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 53,
+          "line": 54,
           "owner": "UIButtonSystem"
         }
       ]
@@ -217,18 +217,67 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 433
+          "line": 435
         }
       ],
       "subscribe_sites": [
         {
           "file": "src/Systems/InputSystem.h",
-          "line": 59,
+          "line": 60,
           "owner": "InputSystem"
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 59,
+          "line": 60,
+          "owner": "UIButtonSystem"
+        }
+      ]
+    },
+    {
+      "name": "WindowLifecycleEvent",
+      "kind": "struct",
+      "source": "src/Events/WindowLifecycleEvent.h",
+      "fields": [
+        {
+          "type": "bool",
+          "name": "focused"
+        },
+        {
+          "type": "bool",
+          "name": "minimized"
+        },
+        {
+          "type": "bool",
+          "name": "occluded"
+        },
+        {
+          "type": "bool",
+          "name": "overlayActive"
+        },
+        {
+          "type": "Reason",
+          "name": "reason"
+        }
+      ],
+      "emit_sites": [
+        {
+          "file": "src/Engine/FrameLoop.cpp",
+          "line": 639
+        },
+        {
+          "file": "src/Engine/FrameLoop.cpp",
+          "line": 692
+        }
+      ],
+      "subscribe_sites": [
+        {
+          "file": "src/Systems/InputSystem.h",
+          "line": 64,
+          "owner": "InputSystem"
+        },
+        {
+          "file": "src/Systems/UIButtonSystem.h",
+          "line": 62,
           "owner": "UIButtonSystem"
         }
       ]

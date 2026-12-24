@@ -55,6 +55,14 @@ class FrameLoop {
   void Render(float deltaTime);
   [[nodiscard]] float WaitTime();
 
+  void SetExternalOverlayActive(bool active);
+  [[nodiscard]] bool IsWindowFocused() const noexcept {
+    return window_focused_ && !window_minimized_ && !external_overlay_active_;
+  }
+  [[nodiscard]] bool IsWindowMinimized() const noexcept { return window_minimized_; }
+  [[nodiscard]] static float ComputeEffectiveMasterGain(const EngineOptions& options, bool windowFocused,
+                                                        bool windowMinimized) noexcept;
+
 #ifndef OCTARINE_SHIPPED
   void ConfigureOneShotCapture(const std::string& capturePath, const std::string& auditJsonPath, long captureFrame = 2);
   void ConfigureOneShotMatrix(const std::string& outDir, const std::string& resolutionsCsv,
@@ -66,6 +74,9 @@ class FrameLoop {
   static KeyInputEvent GetKeyInputEvent(SDL_KeyboardEvent* event);
   void SyncSceneTargetAndScale(GameConfig& config);
   void HandleWindowEvent(const SDL_Event& event);
+  bool HandleWindowLifecycleEvent(Uint32 eventType);
+  void ClearStickyInputsOnFocusLoss();
+  [[nodiscard]] bool IsHeadlessRuntime() const;
   void HandleGamepadEvent(const SDL_Event& event);
 #if defined(OCTARINE_WITH_IMGUI) && !defined(OCTARINE_SHIPPED)
   struct CachedToggleKey {
@@ -115,4 +126,8 @@ class FrameLoop {
   long capture_frame_ = kDefaultCaptureFrame;
   long frame_index_ = 0;
   bool capture_done_ = false;
+  bool window_focused_ = true;
+  bool window_minimized_ = false;
+  bool window_occluded_ = false;
+  bool external_overlay_active_ = false;
 };

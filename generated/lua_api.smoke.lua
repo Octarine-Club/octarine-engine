@@ -1956,6 +1956,9 @@ function get_master_volume() end
 ---@return integer
 function get_memory_usage() end
 
+---@return boolean
+function get_mute_in_background() end
+
 ---@param arg1 entity
 ---@return string
 function get_name(arg1) end
@@ -2236,6 +2239,12 @@ function is_maximized() end
 function is_shipped_build() end
 
 ---@return boolean
+function is_window_focused() end
+
+---@return boolean
+function is_window_minimized() end
+
+---@return boolean
 function is_window_resizable() end
 
 ---@class lifetime_component
@@ -2443,6 +2452,9 @@ oct_shipped = false
 
 ---@type string
 oct_startup_mode = ""
+
+---@param arg1 fun(...)
+function on_window_focus_changed(arg1) end
 
 ---@param arg1 string
 ---@return boolean
@@ -3456,6 +3468,9 @@ function set_master_volume(arg1) end
 
 ---@param arg1 boolean
 function set_maximized(arg1) end
+
+---@param arg1 boolean
+function set_mute_in_background(arg1) end
 
 ---@param arg1 entity
 ---@param arg2 string

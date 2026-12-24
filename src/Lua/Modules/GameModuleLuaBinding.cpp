@@ -40,6 +40,7 @@
 #include "Lua/LuaBindingContext.h"
 #include "Lua/LuaSchemaRegistry.h"
 #include "Renderer/Renderer.h"
+#include "Systems/InputSystem.h"
 
 namespace {
 using octarine::lua_schema::LuaSchemaRegistry;
@@ -1754,6 +1755,29 @@ void BindWindowAndDisplay(sol::state& lua, LuaBindingContext& ctx) {
                                  [&ctx](const bool resizable) { SetWindowResizableState(ctx, resizable); });
   LuaSchemaRegistry::SetFunction(lua, "is_maximized", [&ctx]() -> bool { return GetMaximizedState(ctx); });
   LuaSchemaRegistry::SetFunction(lua, "set_maximized", [&ctx](const bool enabled) { SetMaximizedState(ctx, enabled); });
+  LuaSchemaRegistry::SetFunction(lua, "is_window_focused", [&ctx]() -> bool {
+    if (auto* registry = ctx.GetRegistry()) {
+      if (const auto* input = registry->TryGet<InputSystem>()) {
+        return input->IsWindowFocused();
+      }
+    }
+    return true;
+  });
+  LuaSchemaRegistry::SetFunction(lua, "is_window_minimized", [&ctx]() -> bool {
+    if (auto* registry = ctx.GetRegistry()) {
+      if (const auto* input = registry->TryGet<InputSystem>()) {
+        return input->IsWindowMinimized();
+      }
+    }
+    return false;
+  });
+  LuaSchemaRegistry::SetFunction(lua, "on_window_focus_changed", [&ctx](sol::protected_function cb) {
+    if (auto* registry = ctx.GetRegistry()) {
+      if (auto* input = registry->TryGet<InputSystem>()) {
+        input->AddOnWindowFocusChanged(std::move(cb));
+      }
+    }
+  });
   LuaSchemaRegistry::SetFunction(lua, "get_window_size",
                                  [&ctx]() -> std::tuple<int, int> { return GetWindowSizeState(ctx); });
   LuaSchemaRegistry::SetFunction(lua, "set_window_size",
@@ -1821,6 +1845,21 @@ void BindAudioSettings(sol::state& lua, LuaBindingContext& ctx) {
                                  [&ctx](const float volume) { SetMasterVolumeState(ctx, volume); });
   LuaSchemaRegistry::SetFunction(lua, "is_audio_muted", [&ctx]() -> bool { return GetAudioMutedState(ctx); });
   LuaSchemaRegistry::SetFunction(lua, "set_audio_muted", [&ctx](const bool muted) { SetAudioMutedState(ctx, muted); });
+  LuaSchemaRegistry::SetFunction(lua, "get_mute_in_background", [&ctx]() -> bool {
+    if (auto* registry = ctx.GetRegistry()) {
+      if (const auto* config = registry->TryGet<GameConfig>()) {
+        return config->GetEngineOptions().muteInBackground;
+      }
+    }
+    return true;
+  });
+  LuaSchemaRegistry::SetFunction(lua, "set_mute_in_background", [&ctx](const bool enabled) {
+    if (auto* registry = ctx.GetRegistry()) {
+      if (auto* config = registry->TryGet<GameConfig>()) {
+        config->GetEngineOptions().muteInBackground = enabled;
+      }
+    }
+  });
 }
 
 bool IsSafeHttpsUrl(const std::string& url) {

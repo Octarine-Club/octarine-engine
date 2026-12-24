@@ -64,6 +64,11 @@ class Game : public LuaBindingContext {
   // LuaBindingContext shutdown hook (the `quit_game` global) — forwards to the static flag.
   void RequestQuit() override { Quit(); }
   void ReturnFocusToGame() override;
+  void SetExternalOverlayActive(bool active) {
+    if (frame_loop_) frame_loop_->SetExternalOverlayActive(active);
+  }
+  [[nodiscard]] bool IsWindowFocused() const { return frame_loop_ ? frame_loop_->IsWindowFocused() : true; }
+  [[nodiscard]] bool IsWindowMinimized() const { return frame_loop_ ? frame_loop_->IsWindowMinimized() : false; }
 
   // Optional startup-mode hint exposed to Lua as `oct_startup_mode`. Empty string means
   // "no override" — the startup script can show its normal menu. Set by Main from the

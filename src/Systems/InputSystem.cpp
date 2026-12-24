@@ -253,6 +253,22 @@ void InputSystem::OnGamepadButton(const GamepadButtonEvent& event) {
   ApplyGamepadButtonState(btn, event.isPressed);
 }
 
+void InputSystem::OnWindowLifecycle(const WindowLifecycleEvent& event) {
+  const bool wasEffectiveFocused = IsWindowFocused();
+  windowFocused_ = event.focused;
+  windowMinimized_ = event.minimized;
+  externalOverlayActive_ = event.overlayActive;
+  const bool nowEffectiveFocused = IsWindowFocused();
+  if (event.reason == WindowLifecycleEvent::Reason::FocusLost ||
+      event.reason == WindowLifecycleEvent::Reason::Minimized ||
+      event.reason == WindowLifecycleEvent::Reason::OverlayOpened) {
+    ClearHeldInputs();
+  }
+  if (nowEffectiveFocused != wasEffectiveFocused) {
+    Dispatch(onWindowFocusChanged_, nowEffectiveFocused, std::string(WindowLifecycleReasonToString(event.reason)));
+  }
+}
+
 bool InputSystem::IsKeyDown(const std::string& key) const {
   if (registry_) {
     const auto* viewport = registry_->TryGet<ViewportInfo>();

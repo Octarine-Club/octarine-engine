@@ -120,7 +120,8 @@
         "GamepadButtonEvent",
         "KeyInputEvent",
         "MouseInputEvent",
-        "MouseWheelEvent"
+        "MouseWheelEvent",
+        "WindowLifecycleEvent"
       ],
       "lua_surface": true
     },
@@ -409,7 +410,8 @@
         "GamepadButtonEvent",
         "KeyInputEvent",
         "MouseInputEvent",
-        "MouseWheelEvent"
+        "MouseWheelEvent",
+        "WindowLifecycleEvent"
       ],
       "lua_surface": false
     },

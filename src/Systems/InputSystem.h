@@ -20,6 +20,7 @@
 #include "Events/KeyInputEvent.h"
 #include "Events/MouseInputEvent.h"
 #include "Events/MouseWheelEvent.h"
+#include "Events/WindowLifecycleEvent.h"
 #include "General/Logger.h"
 
 // Per-frame input state machine: held/pressed/released sets for keys + mouse buttons, accumulated
@@ -59,6 +60,8 @@ class InputSystem {
     subscriptions_.push_back(eventBus->SubscribeEvent<InputSystem, MouseWheelEvent>(this, &InputSystem::OnMouseWheel));
     subscriptions_.push_back(
         eventBus->SubscribeEvent<InputSystem, GamepadButtonEvent>(this, &InputSystem::OnGamepadButton));
+    subscriptions_.push_back(
+        eventBus->SubscribeEvent<InputSystem, WindowLifecycleEvent>(this, &InputSystem::OnWindowLifecycle));
   }
 
   // Called near the top of Game::Update so polling APIs see a fresh cursor position
@@ -79,16 +82,10 @@ class InputSystem {
     wheelDy_ = 0.0f;
   }
 
-  // Called by Game on scene unload to drop callbacks/bindings owned by the previous scene's
-  // scripts. Held state is also cleared so a tap during a transition doesn't stick.
-  void ResetLuaState() {
-    onKeyDown_.clear();
-    onKeyUp_.clear();
-    onMouseDown_.clear();
-    onMouseUp_.clear();
-    onMouseWheel_.clear();
-    onGamepadDown_.clear();
-    onGamepadUp_.clear();
+  // Clears all held/pressed/released input state, analog axes, trigger latches, and wheel deltas
+  // without touching action bindings or Lua callbacks. Called on focus-lost, minimize, and overlay
+  // activation to prevent sticky inputs.
+  void ClearHeldInputs() {
     pressedKeys_.clear();
     releasedKeys_.clear();
     heldKeys_.clear();
@@ -102,6 +99,20 @@ class InputSystem {
     triggerDigitalDown_.fill(false);
     wheelDx_ = 0.0f;
     wheelDy_ = 0.0f;
+  }
+
+  // Called by Game on scene unload to drop callbacks/bindings owned by the previous scene's
+  // scripts. Held state is also cleared so a tap during a transition doesn't stick.
+  void ResetLuaState() {
+    onKeyDown_.clear();
+    onKeyUp_.clear();
+    onMouseDown_.clear();
+    onMouseUp_.clear();
+    onMouseWheel_.clear();
+    onGamepadDown_.clear();
+    onGamepadUp_.clear();
+    onWindowFocusChanged_.clear();
+    ClearHeldInputs();
   }
 
   void ClearAllBindings() { actions_.clear(); }
@@ -174,12 +185,19 @@ class InputSystem {
   void AddOnMouseWheel(sol::protected_function fn) { onMouseWheel_.push_back(std::move(fn)); }
   void AddOnGamepadDown(sol::protected_function fn) { onGamepadDown_.push_back(std::move(fn)); }
   void AddOnGamepadUp(sol::protected_function fn) { onGamepadUp_.push_back(std::move(fn)); }
+  void AddOnWindowFocusChanged(sol::protected_function fn) { onWindowFocusChanged_.push_back(std::move(fn)); }
+
+  [[nodiscard]] bool IsWindowFocused() const noexcept {
+    return windowFocused_ && !windowMinimized_ && !externalOverlayActive_;
+  }
+  [[nodiscard]] bool IsWindowMinimized() const noexcept { return windowMinimized_; }
 
  private:
   void OnKeyInput(const KeyInputEvent& event);
   void OnMouseInput(const MouseInputEvent& event);
   void OnMouseWheel(const MouseWheelEvent& event);
   void OnGamepadButton(const GamepadButtonEvent& event);
+  void OnWindowLifecycle(const WindowLifecycleEvent& event);
   void InitGamepadAliases();
   void PollGamepadAxes();
   void UpdateTriggerDigitalState(SDL_GamepadAxis axis, float normalizedValue);
@@ -258,4 +276,9 @@ class InputSystem {
   std::vector<sol::protected_function> onMouseWheel_;
   std::vector<sol::protected_function> onGamepadDown_;
   std::vector<sol::protected_function> onGamepadUp_;
+  std::vector<sol::protected_function> onWindowFocusChanged_;
+
+  bool windowFocused_ = true;
+  bool windowMinimized_ = false;
+  bool externalOverlayActive_ = false;
 };
