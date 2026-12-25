@@ -208,6 +208,7 @@ set(OCTARINE_ENGINE_TEST_FILES
         UserSettingsTest.cpp
         Utf8PathTest.cpp
         GameBakeTest.cpp
+        GameBakeExcludeTest.cpp
         RenderQueueTest.cpp
         GpuRenderStateTest.cpp
         ShaderPipelineTest.cpp

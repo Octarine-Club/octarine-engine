@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -23,6 +24,7 @@
 #include "Game/GameConfig.h"
 #include "General/EnvVar.h"
 #include "General/Logger.h"
+#include "General/Utf8Path.h"
 #include "Lua/Bindings/InputSystemLuaBinding.h"
 #include "Lua/Bindings/LuaSystemRegistry.h"
 #include "Project/ProjectIni.h"
@@ -33,12 +35,29 @@
 namespace {
 constexpr const char* kStartupModeBake = "bake";
 constexpr const char* kAtlasesDirName = "atlases";
+constexpr const char* kPackedAtlasesDirName = "_atlases";
 constexpr const char* kAtlasPngSuffix = ".atlas.png";
 constexpr const char* kAtlasLuaSuffix = ".atlas.lua";
-constexpr const char* kNormalizedDirName = "normalized";
 constexpr const char* kLuaExtension = ".lua";
 constexpr const char* kPreviewLuaSuffix = ".preview.lua";
 constexpr const char* kOctStubSuffix = "octarine_api.lua";
+
+struct ScopedDirCleanup {
+  std::vector<std::filesystem::path> dirs;
+
+  ScopedDirCleanup() = default;
+  ScopedDirCleanup(const ScopedDirCleanup&) = delete;
+  ScopedDirCleanup& operator=(const ScopedDirCleanup&) = delete;
+  ScopedDirCleanup(ScopedDirCleanup&&) = delete;
+  ScopedDirCleanup& operator=(ScopedDirCleanup&&) = delete;
+
+  ~ScopedDirCleanup() {
+    std::error_code ec;
+    for (const auto& dir : dirs) {
+      std::filesystem::remove_all(dir, ec);
+    }
+  }
+};
 
 std::string TrimWhitespace(std::string_view sv) {
   const auto first = sv.find_first_not_of(" \t\r\n");
@@ -47,8 +66,178 @@ std::string TrimWhitespace(std::string_view sv) {
   return std::string(sv.substr(first, last - first + 1));
 }
 
+std::string NormalizeSlashPath(std::string_view raw) {
+  std::string out(raw);
+  std::replace(out.begin(), out.end(), '\\', '/');
+  while (out.starts_with("./")) {
+    out.erase(0, 2);
+  }
+  while (!out.empty() && out.front() == '/') {
+    out.erase(0, 1);
+  }
+  while (!out.empty() && out.back() == '/') {
+    out.pop_back();
+  }
+  return out;
+}
+
+std::filesystem::path NormalizeRootPath(const std::filesystem::path& p) {
+  std::filesystem::path norm = p.lexically_normal();
+  while (norm.filename().empty() && norm.has_parent_path() && norm != norm.root_path()) {
+    norm = norm.parent_path();
+  }
+  return norm;
+}
+
+void AppendPatternsFromCsv(std::string_view raw, std::vector<std::string>& out) {
+  std::size_t pos = 0;
+  while (pos < raw.size()) {
+    const std::size_t next = raw.find_first_of(",;", pos);
+    const std::size_t len = (next == std::string_view::npos) ? (raw.size() - pos) : (next - pos);
+    std::string norm = NormalizeSlashPath(TrimWhitespace(raw.substr(pos, len)));
+    if (!norm.empty()) {
+      out.push_back(std::move(norm));
+    }
+    if (next == std::string_view::npos) break;
+    pos = next + 1;
+  }
+}
+
+std::vector<std::string> LoadPackageExcludePatterns(const std::filesystem::path& projectRoot) {
+  std::vector<std::string> patterns;
+  std::error_code ec;
+  const std::filesystem::path projectIniFile = projectRoot / octarine::project::ProjectIni::kFilename;
+  if (std::filesystem::is_regular_file(projectIniFile, ec)) {
+    size_t iniSize = 0;
+    if (void* iniData = SDL_LoadFile(octarine::PathToUtf8(projectIniFile).c_str(), &iniSize)) {
+      const std::string iniStr(static_cast<const char*>(iniData), iniSize);
+      SDL_free(iniData);
+      const auto ini = octarine::project::ProjectIni::Parse(iniStr);
+      if (const auto excIt = ini.all.find("package_exclude"); excIt != ini.all.end()) {
+        AppendPatternsFromCsv(excIt->second, patterns);
+      }
+    }
+  }
+  if (const std::string envExclude = octarine::GetEnvVar("OCTARINE_PACKAGE_EXCLUDE"); !envExclude.empty()) {
+    AppendPatternsFromCsv(envExclude, patterns);
+  }
+  return patterns;
+}
+
+bool GlobMatchSegment(std::string_view text, std::string_view pattern) {
+  std::size_t ti = 0;
+  std::size_t pi = 0;
+  std::size_t starPi = std::string_view::npos;
+  std::size_t starTi = 0;
+  while (ti < text.size()) {
+    if (pi < pattern.size() && (pattern[pi] == '?' || pattern[pi] == text[ti])) {
+      ++ti;
+      ++pi;
+    } else if (pi < pattern.size() && pattern[pi] == '*') {
+      starPi = pi++;
+      starTi = ti;
+    } else if (starPi != std::string_view::npos) {
+      pi = starPi + 1;
+      ti = ++starTi;
+    } else {
+      return false;
+    }
+  }
+  while (pi < pattern.size() && pattern[pi] == '*') {
+    ++pi;
+  }
+  return pi == pattern.size();
+}
+
+std::vector<std::string_view> SplitPathSegments(std::string_view path) {
+  std::vector<std::string_view> segs;
+  std::size_t pos = 0;
+  while (pos < path.size()) {
+    const std::size_t slash = path.find('/', pos);
+    const std::size_t len = (slash == std::string_view::npos) ? (path.size() - pos) : (slash - pos);
+    if (len > 0) {
+      segs.push_back(path.substr(pos, len));
+    }
+    if (slash == std::string_view::npos) break;
+    pos = slash + 1;
+  }
+  return segs;
+}
+
+bool GlobMatchSegments(const std::vector<std::string_view>& textSegs, const std::vector<std::string_view>& patSegs) {
+  std::size_t ti = 0;
+  std::size_t pi = 0;
+  std::size_t starPi = std::string_view::npos;
+  std::size_t starTi = 0;
+  while (ti < textSegs.size()) {
+    if (pi < patSegs.size() && patSegs[pi] == "**") {
+      starPi = pi++;
+      starTi = ti;
+    } else if (pi < patSegs.size() && GlobMatchSegment(textSegs[ti], patSegs[pi])) {
+      ++ti;
+      ++pi;
+    } else if (starPi != std::string_view::npos) {
+      pi = starPi + 1;
+      ti = ++starTi;
+    } else {
+      return false;
+    }
+  }
+  while (pi < patSegs.size() && patSegs[pi] == "**") {
+    ++pi;
+  }
+  return pi == patSegs.size();
+}
+
+bool MatchesExcludePattern(std::string_view normRelPath, std::string_view pattern) {
+  if (pattern.empty() || normRelPath.empty()) return false;
+  const auto textSegs = SplitPathSegments(normRelPath);
+  if (pattern.find('/') == std::string_view::npos) {
+    return std::ranges::any_of(textSegs, [pattern](std::string_view seg) { return GlobMatchSegment(seg, pattern); });
+  }
+  const bool hasWildcard = (pattern.find_first_of("*?") != std::string_view::npos);
+  if (!hasWildcard) {
+    return normRelPath == pattern || (normRelPath.size() > pattern.size() && normRelPath.starts_with(pattern) &&
+                                      normRelPath[pattern.size()] == '/');
+  }
+  const auto patSegs = SplitPathSegments(pattern);
+  return GlobMatchSegments(textSegs, patSegs);
+}
+
+bool IsPathExcluded(const std::filesystem::path& filePath, const std::filesystem::path& normalizedRoot,
+                    const std::vector<std::string>& patterns) {
+  if (patterns.empty()) return false;
+  const std::filesystem::path rel = filePath.lexically_normal().lexically_relative(normalizedRoot);
+  if (rel.empty() || *rel.begin() == "..") return false;
+  const std::string normRel = NormalizeSlashPath(octarine::PathToGenericUtf8(rel));
+  return std::ranges::any_of(patterns,
+                             [&normRel](const std::string& pat) { return MatchesExcludePattern(normRel, pat); });
+}
+
+std::size_t FilterCatalogByExcludePatterns(AssetCatalog& catalog, const std::filesystem::path& normalizedRoot,
+                                           const std::vector<std::string>& patterns) {
+  if (patterns.empty()) return 0;
+  std::vector<CatalogEntry> kept;
+  kept.reserve(catalog.Size());
+  std::size_t removed = 0;
+  for (const auto& [id, entry] : catalog.Entries()) {
+    if (IsPathExcluded(octarine::Utf8Path(entry.fullPath), normalizedRoot, patterns)) {
+      ++removed;
+    } else {
+      kept.push_back(entry);
+    }
+  }
+  if (removed > 0) {
+    catalog.Clear();
+    for (auto& entry : kept) {
+      catalog.InsertOrReplace(std::move(entry));
+    }
+  }
+  return removed;
+}
+
 bool ShouldSkipBakeRecursiveDir(const std::filesystem::path& dirPath) {
-  const std::string name = dirPath.filename().string();
+  const std::string name = octarine::PathToUtf8(dirPath.filename());
   if (name.empty() || name.front() == '.') return true;
   return name == "build" || name == "cmake-build-debug" || name == "cmake-build-release" || name == "vcpkg_installed" ||
          name == "atlases" || name == "_atlases" || name == "normalized" || name == "backups" || name == "types" ||
@@ -57,18 +246,19 @@ bool ShouldSkipBakeRecursiveDir(const std::filesystem::path& dirPath) {
 
 bool ShouldExcludeLuaScriptFromPak(const std::filesystem::path& path) {
   if (path.extension() != kLuaExtension) return true;
-  const std::string filename = path.filename().string();
+  const std::string filename = octarine::PathToUtf8(path.filename());
   return filename.ends_with(kPreviewLuaSuffix) || filename.ends_with(".atlas.lua") || filename == kOctStubSuffix;
 }
 
 void AppendUniqueFile(std::vector<std::string>& out, std::set<std::string>& seen, const std::filesystem::path& p) {
-  const std::string norm = p.lexically_normal().string();
+  const std::string norm = octarine::PathToUtf8(p.lexically_normal());
   if (seen.insert(norm).second) {
     out.push_back(norm);
   }
 }
 
-void CollectProjectLuaScripts(const std::filesystem::path& root, std::vector<std::string>& out,
+void CollectProjectLuaScripts(const std::filesystem::path& root, const std::filesystem::path& normalizedRoot,
+                              const std::vector<std::string>& excludePatterns, std::vector<std::string>& out,
                               std::set<std::string>& seen) {
   std::error_code ec;
   for (auto it = std::filesystem::recursive_directory_iterator(
@@ -78,16 +268,19 @@ void CollectProjectLuaScripts(const std::filesystem::path& root, std::vector<std
       ec.clear();
       continue;
     }
-    if (it->is_directory(ec) && ShouldSkipBakeRecursiveDir(it->path())) {
+    if (it->is_directory(ec) &&
+        (ShouldSkipBakeRecursiveDir(it->path()) || IsPathExcluded(it->path(), normalizedRoot, excludePatterns))) {
       it.disable_recursion_pending();
       continue;
     }
     if (!it->is_regular_file(ec) || ShouldExcludeLuaScriptFromPak(it->path())) continue;
+    if (IsPathExcluded(it->path(), normalizedRoot, excludePatterns)) continue;
     AppendUniqueFile(out, seen, it->path());
   }
 }
 
-void CollectDirectoryFiles(const std::filesystem::path& target, std::vector<std::string>& out,
+void CollectDirectoryFiles(const std::filesystem::path& target, const std::filesystem::path& normalizedRoot,
+                           const std::vector<std::string>& excludePatterns, std::vector<std::string>& out,
                            std::set<std::string>& seen) {
   std::error_code ec;
   for (auto it = std::filesystem::recursive_directory_iterator(
@@ -97,16 +290,21 @@ void CollectDirectoryFiles(const std::filesystem::path& target, std::vector<std:
       ec.clear();
       continue;
     }
-    if (it->is_regular_file(ec)) {
+    if (it->is_directory(ec) && IsPathExcluded(it->path(), normalizedRoot, excludePatterns)) {
+      it.disable_recursion_pending();
+      continue;
+    }
+    if (it->is_regular_file(ec) && !IsPathExcluded(it->path(), normalizedRoot, excludePatterns)) {
       AppendUniqueFile(out, seen, it->path());
     }
   }
 }
 
 void CollectPackageIncludeFiles(const std::filesystem::path& root, const std::string& packageIncludeCsv,
-                                std::vector<std::string>& out, std::set<std::string>& seen) {
+                                const std::vector<std::string>& excludePatterns, std::vector<std::string>& out,
+                                std::set<std::string>& seen) {
   if (packageIncludeCsv.empty()) return;
-  const std::filesystem::path normalizedRoot = root.lexically_normal();
+  const std::filesystem::path normalizedRoot = NormalizeRootPath(root);
   std::size_t start = 0;
   std::error_code ec;
   while (start < packageIncludeCsv.size()) {
@@ -116,14 +314,15 @@ void CollectPackageIncludeFiles(const std::filesystem::path& root, const std::st
     start = end + 1;
     if (item.empty()) continue;
 
-    const std::filesystem::path target = (root / item).lexically_normal();
+    const std::filesystem::path target = (root / octarine::Utf8Path(item)).lexically_normal();
     const std::filesystem::path relCheck = target.lexically_relative(normalizedRoot);
     if (relCheck.empty() || *relCheck.begin() == "..") continue;
+    if (IsPathExcluded(target, normalizedRoot, excludePatterns)) continue;
 
     if (std::filesystem::is_regular_file(target, ec)) {
       AppendUniqueFile(out, seen, target);
     } else if (std::filesystem::is_directory(target, ec)) {
-      CollectDirectoryFiles(target, out, seen);
+      CollectDirectoryFiles(target, normalizedRoot, excludePatterns, out, seen);
     }
   }
 }
@@ -231,11 +430,21 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
   auto& assetManager = registry_->Get<AssetManager>();
   assetManager.LoadGameConfig(gameConfig);
 
-  // Always re-derive the catalog from the real files — never round-trip an existing (possibly
+  // Always re-derive the catalog from the real files - never round-trip an existing (possibly
   // stale) manifest sitting in the project dir.
   if (!assetManager.GetCatalog().ScanFilesystem(assetManager.GetBasePath(), lua, gameConfig)) {
     Logger::Error("Bake: catalog scan failed (id collisions). Aborting.");
     return false;
+  }
+
+  const std::filesystem::path projectRoot = octarine::Utf8Path(assetPath);
+  const std::filesystem::path normalizedProjectRoot = NormalizeRootPath(projectRoot);
+  const std::vector<std::string> excludePatterns = LoadPackageExcludePatterns(projectRoot);
+  if (const std::size_t excludedCatalog =
+          FilterCatalogByExcludePatterns(assetManager.GetCatalog(), normalizedProjectRoot, excludePatterns);
+      excludedCatalog > 0) {
+    Logger::Info("Bake: excluded " + std::to_string(excludedCatalog) +
+                 " catalog asset(s) matching package_exclude patterns");
   }
   if (const std::string raw = octarine::GetEnvVar("OCTARINE_SHADER_TARGETS"); !raw.empty()) {
     std::vector<std::string> allowed;
@@ -264,6 +473,12 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
     return false;
   }
 
+  // Clean up temporary bake intermediates (_atlases/ in projectDir and temp normalized audio dir)
+  // on scope exit so the project tree stays clean whether bake succeeds or fails.
+  ScopedDirCleanup intermediateCleanup;
+  const std::filesystem::path packedAtlasesDir = projectRoot / kPackedAtlasesDirName;
+  intermediateCleanup.dirs.push_back(packedAtlasesDir);
+
   // Pack atlases declared by `meta.atlas = <group>` sidecars into <project>/_atlases/<group>.png
   // and mutate member entries to record their slice within each. Runs after scene load so a
   // future `meta.atlas` injection from scene scripts could also be honored. Members tagged
@@ -273,7 +488,7 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
     return false;
   }
 
-  const std::string manifestPath = (std::filesystem::path(assetPath) / AssetCatalog::kManifestFilename).string();
+  const std::string manifestPath = octarine::PathToUtf8(projectRoot / AssetCatalog::kManifestFilename);
   const bool wrote = assetManager.GetCatalog().WriteManifest(manifestPath, assetPath);
   if (wrote) {
     Logger::Info("Bake: wrote " + std::to_string(assetManager.GetCatalog().Size()) + " entries to " + manifestPath);
@@ -283,12 +498,13 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
   // into a packed PNG + Lua metrics sidecar under `<basePath>/atlases/<asset_id>.atlas.{png,lua}`.
   // Runtime probes for those alongside the .ttf and renders from the atlas when present, falling
   // back to TTF_RenderText_Blended when missing. TTF needs explicit init in bake (Bake() opens
-  // SDL_Init(0) only — no video/audio subsystems).
+  // SDL_Init(0) only - no video/audio subsystems).
   std::vector<std::string> atlasFiles;
   if (wrote && TTF_Init()) {
-    const std::filesystem::path atlasDir = std::filesystem::exists(std::filesystem::path(assetPath) / "assets")
-                                               ? std::filesystem::path(assetPath) / "assets" / kAtlasesDirName
-                                               : std::filesystem::path(assetPath) / kAtlasesDirName;
+    std::error_code assetsEc;
+    const std::filesystem::path atlasDir = std::filesystem::exists(projectRoot / "assets", assetsEc)
+                                               ? projectRoot / "assets" / kAtlasesDirName
+                                               : projectRoot / kAtlasesDirName;
     std::error_code ec;
     std::filesystem::create_directories(atlasDir, ec);
     const auto codepoints = AtlasBaker::DefaultAsciiPrintable();
@@ -297,11 +513,11 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
       TTF_Font* font = TTF_OpenFont(entry.fullPath.c_str(), entry.fontSize);
       if (font == nullptr) {
         Logger::Warn("Bake: TTF_OpenFont failed for " + entry.fullPath + " @ " + std::to_string(entry.fontSize) +
-                     " — skipping atlas.");
+                     " - skipping atlas.");
         continue;
       }
-      const std::string pngPath = (atlasDir / (id + kAtlasPngSuffix)).string();
-      const std::string luaPath = (atlasDir / (id + kAtlasLuaSuffix)).string();
+      const std::string pngPath = octarine::PathToUtf8(atlasDir / (id + kAtlasPngSuffix));
+      const std::string luaPath = octarine::PathToUtf8(atlasDir / (id + kAtlasLuaSuffix));
       if (AtlasBaker::Bake(font, entry.fontSize, codepoints, pngPath, luaPath)) {
         atlasFiles.push_back(pngPath);
         atlasFiles.push_back(luaPath);
@@ -313,21 +529,30 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
 
   // Audio normalize pass: for every Audio catalog entry with `meta.normalize=true`,
   // run BS.1770 integrated loudness measurement + apply the gain to land at -16 LUFS, writing
-  // the normalized WAV to `<basePath>/normalized/<rel>.wav`. The pak override map then routes
-  // the catalog's original relPath to read bytes from the normalized variant — so shipped
-  // builds carry the loudness-aligned audio while dev tree (and dev runs) stay untouched.
+  // the normalized WAV to a temporary staging dir cleaned up after AssetPak::Pack completes.
   std::map<std::string, std::string> audioOverrides;
   if (wrote) {
-    const std::filesystem::path normRoot = std::filesystem::path(assetPath) / kNormalizedDirName;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    std::error_code tmpEc;
+    const std::filesystem::path normRoot =
+        std::filesystem::temp_directory_path(tmpEc) / ("octarine_bake_normalized_" + std::to_string(stamp));
+    bool createdNormRoot = false;
     for (const auto& [id, entry] : assetManager.GetCatalog().Entries()) {
       if (entry.type != AssetType::Audio || !entry.normalize) continue;
-      const std::filesystem::path src(entry.fullPath);
-      const std::filesystem::path rel = std::filesystem::relative(src, std::filesystem::path(assetPath));
+      const std::filesystem::path src = octarine::Utf8Path(entry.fullPath);
+      std::error_code relEc;
+      const std::filesystem::path rel = std::filesystem::relative(src, projectRoot, relEc);
+      if (relEc || rel.empty()) continue;
       const std::filesystem::path dst = normRoot / rel;
       std::error_code ec;
       std::filesystem::create_directories(dst.parent_path(), ec);
-      if (AudioNormalizer::NormalizeWav(entry.fullPath, dst.string())) {
-        audioOverrides[rel.generic_string()] = dst.string();
+      if (!createdNormRoot) {
+        intermediateCleanup.dirs.push_back(normRoot);
+        createdNormRoot = true;
+      }
+      const std::string dstUtf8 = octarine::PathToUtf8(dst);
+      if (AudioNormalizer::NormalizeWav(entry.fullPath, dstUtf8)) {
+        audioOverrides[octarine::PathToGenericUtf8(rel)] = dstUtf8;
       }
     }
   }
@@ -335,19 +560,22 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
   // Pack every cataloged asset (+ any derived atlas files, Lua scripts, w/ optional normalized-audio
   // and script overrides) into a single asset_bundle.pak alongside the manifest. Shipped builds
   // (OCTARINE_SHIPPED) open this in place of the loose asset tree; dev builds ignore it.
-  // Manifest write is the source-of-truth gate — if that failed, skip the pak so a stale
+  // Manifest write is the source-of-truth gate - if that failed, skip the pak so a stale
   // archive doesn't ship.
   if (wrote) {
     std::vector<std::string> extraFiles;
     std::set<std::string> seenExtraFiles;
     for (const auto& f : atlasFiles) {
-      AppendUniqueFile(extraFiles, seenExtraFiles, f);
+      AppendUniqueFile(extraFiles, seenExtraFiles, octarine::Utf8Path(f));
     }
     std::map<std::string, std::string> pakOverrides = audioOverrides;
 
-    // Collect Lua scripts recursively across all project subdirectories (excluding build/preview/generated dirs).
-    const std::filesystem::path projectRoot(assetPath);
-    CollectProjectLuaScripts(projectRoot, extraFiles, seenExtraFiles);
+    // Always embed the freshly written asset_manifest.lua regardless of package_exclude patterns.
+    AppendUniqueFile(extraFiles, seenExtraFiles, projectRoot / AssetCatalog::kManifestFilename);
+
+    // Collect Lua scripts recursively across all project subdirectories (excluding build/preview/generated dirs
+    // and any package_exclude patterns).
+    CollectProjectLuaScripts(projectRoot, normalizedProjectRoot, excludePatterns, extraFiles, seenExtraFiles);
 
     // Embed config.ini, project.ini, icon, and any package_include files into the pak so shipped
     // builds with OCTARINE_ALLOW_LOOSE_ASSETS=OFF can load them via AssetPak VFS (ENG-RND-07).
@@ -360,18 +588,18 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
     if (std::filesystem::is_regular_file(projectIniFile, ec)) {
       AppendUniqueFile(extraFiles, seenExtraFiles, projectIniFile);
       size_t iniSize = 0;
-      if (void* iniData = SDL_LoadFile(projectIniFile.string().c_str(), &iniSize)) {
+      if (void* iniData = SDL_LoadFile(octarine::PathToUtf8(projectIniFile).c_str(), &iniSize)) {
         const std::string iniStr(static_cast<const char*>(iniData), iniSize);
         SDL_free(iniData);
         const auto ini = octarine::project::ProjectIni::Parse(iniStr);
         if (!ini.icon.empty()) {
-          const auto iconPath = (projectRoot / ini.icon).lexically_normal();
+          const auto iconPath = (projectRoot / octarine::Utf8Path(ini.icon)).lexically_normal();
           if (std::filesystem::is_regular_file(iconPath, ec)) {
             AppendUniqueFile(extraFiles, seenExtraFiles, iconPath);
           }
         }
         if (const auto incIt = ini.all.find("package_include"); incIt != ini.all.end()) {
-          CollectPackageIncludeFiles(projectRoot, incIt->second, extraFiles, seenExtraFiles);
+          CollectPackageIncludeFiles(projectRoot, incIt->second, excludePatterns, extraFiles, seenExtraFiles);
         }
       }
     }
@@ -379,21 +607,22 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
     // If an external scripts directory is provided (e.g. pre-compiled bytecode staged by CMake),
     // map the project-relative script paths to their compiled override locations.
     if (!scriptsOverrideDir.empty()) {
-      const std::filesystem::path overrideRoot(scriptsOverrideDir);
+      const std::filesystem::path overrideRoot = octarine::Utf8Path(scriptsOverrideDir);
       for (const auto& file : extraFiles) {
-        if (std::filesystem::path(file).extension() == kLuaExtension) {
-          const std::filesystem::path rel = std::filesystem::relative(file, assetPath, ec);
+        const std::filesystem::path filePath = octarine::Utf8Path(file);
+        if (filePath.extension() == kLuaExtension) {
+          const std::filesystem::path rel = std::filesystem::relative(filePath, projectRoot, ec);
           if (!ec && !rel.empty()) {
             const std::filesystem::path staged = overrideRoot / rel;
             if (std::filesystem::exists(staged, ec)) {
-              pakOverrides[rel.generic_string()] = staged.string();
+              pakOverrides[octarine::PathToGenericUtf8(rel)] = octarine::PathToUtf8(staged);
             }
           }
         }
       }
     }
 
-    const std::string pakPath = (std::filesystem::path(assetPath) / AssetPak::kDefaultFilename).string();
+    const std::string pakPath = octarine::PathToUtf8(projectRoot / AssetPak::kDefaultFilename);
     if (!AssetPak::Pack(assetManager.GetCatalog(), pakPath, assetPath, extraFiles, pakOverrides)) {
       Logger::Error("Bake: AssetPak::Pack failed for " + pakPath);
       return false;
