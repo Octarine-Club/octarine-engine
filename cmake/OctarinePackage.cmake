@@ -562,7 +562,7 @@ function(octarine_package TARGET)
     _octarine_resolve_identity(_pkg_orientation "${OCTARINE_PACKAGE_ORIENTATION}"  "${_pi_orientation}"  "")
     _octarine_resolve_identity(_pkg_fullscreen  "${OCTARINE_PACKAGE_FULLSCREEN}"   "${_pi_fullscreen}"   "")
     _octarine_resolve_identity(_pkg_permissions "${OCTARINE_PACKAGE_PERMISSIONS}"  "${_pi_permissions}"  "")
-    _octarine_resolve_identity(_pkg_category    "${OCTARINE_PACKAGE_CATEGORY}"     "${_pi_category}"     "")
+    _octarine_resolve_identity(_pkg_category    "${OCTARINE_PACKAGE_CATEGORY}"     "${_pi_category}"     "public.app-category.games")
     _octarine_resolve_identity(_pkg_exclude     "${OCTARINE_PACKAGE_EXCLUDE}"      "${_pi_package_exclude}" "")
     set(_extra_excludes "")
     if (_pkg_exclude)
@@ -591,8 +591,10 @@ function(octarine_package TARGET)
 
     if (APPLE)
         target_link_options(${TARGET} PRIVATE "LINKER:-exported_symbol,_main" "LINKER:-dead_strip")
+        set(OCTARINE_MACOSX_BUNDLE_CATEGORY "${_pkg_category}" CACHE INTERNAL "macOS LSApplicationCategoryType")
         set_target_properties(${TARGET} PROPERTIES
                 MACOSX_BUNDLE ON
+                MACOSX_BUNDLE_INFO_PLIST "${_OCTARINE_PACKAGE_DIR}/MacOSXBundleInfo.plist.in"
                 MACOSX_BUNDLE_GUI_IDENTIFIER "${_pkg_id}"
                 MACOSX_BUNDLE_BUNDLE_NAME "${_pkg_name}"
                 MACOSX_BUNDLE_SHORT_VERSION_STRING "${_pkg_version}"

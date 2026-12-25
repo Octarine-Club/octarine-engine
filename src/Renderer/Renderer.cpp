@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -41,68 +40,6 @@ void ConfigureMacMetalLayerVSync(SDL_Renderer* sdlRenderer, const bool enabled) 
   // pin two of the three CAMetalLayer drawables across display refresh intervals on lower-Hz monitors.
   reinterpret_cast<void (*)(void*, SEL, bool)>(objc_msgSend)(layer, sel_registerName("setAllowsDisplayCompositing:"),
                                                              enabled);
-}
-
-// When SDL_SetRenderVSync(0) is toggled on macOS Metal, QuartzCore's CAImageQueue can leave
-// previously queued IOSurface drawables in state 0 (queued for display scanout) when switching
-// away from direct display compositing, starving nextDrawable into a 1Hz timeout.
-// Probing the CAImageQueue shared-memory ring (validated against version 20 and capacity [4, 8])
-// and atomically marking non-latest queued slots as collectable (0x22222222) releases those
-// pinned drawables immediately; if any header check mismatches on a future macOS release, this
-// function safely no-ops.
-void ReclaimStaleMacMetalDrawables(SDL_Renderer* sdlRenderer) {
-  if (sdlRenderer == nullptr) return;
-  int vsync = 1;
-  if (!SDL_GetRenderVSync(sdlRenderer, &vsync) || vsync != 0) return;
-  void* layer = SDL_GetRenderMetalLayer(sdlRenderer);
-  if (layer == nullptr) return;
-  reinterpret_cast<void (*)(void*, SEL, bool)>(objc_msgSend)(layer, sel_registerName("setAllowsDisplayCompositing:"),
-                                                             false);
-
-  constexpr ptrdiff_t kLayerPrivOffset = 0x20;
-  constexpr ptrdiff_t kPrivImageQueueOffset = 0x10;
-  constexpr ptrdiff_t kQueueCapOffset = 0x28;
-  constexpr ptrdiff_t kQueueShmHolderOffset = 0x30;
-  constexpr ptrdiff_t kShmPtrOffset = 0x18;
-  constexpr ptrdiff_t kShmCapOffset = 0x20;
-  constexpr ptrdiff_t kShmLatestGenOffset = 0x24;
-  constexpr ptrdiff_t kShmSlotsOffset = 0x1e0;
-  constexpr ptrdiff_t kShmSlotStride = 0xa0;
-  constexpr ptrdiff_t kSlotStateOffset = 0x3c;
-  constexpr ptrdiff_t kSlotTypeOffset = 0x44;
-  constexpr ptrdiff_t kSlotGenOffset = 0x64;
-  constexpr uint32_t kExpectedShmVersion = 20U;
-  constexpr uint32_t kMinQueueCap = 4U;
-  constexpr uint32_t kMaxQueueCap = 8U;
-  constexpr uint32_t kIOSurfaceSlotType = 3U;
-  constexpr uint32_t kSlotStateQueued = 0U;
-  constexpr uint32_t kSlotStateCollectable = 0x22222222U;
-
-  const auto* priv = *reinterpret_cast<const char* const*>(static_cast<const char*>(layer) + kLayerPrivOffset);
-  if (priv == nullptr) return;
-  const auto* iq = *reinterpret_cast<const char* const*>(priv + kPrivImageQueueOffset);
-  if (iq == nullptr) return;
-  const uint32_t cap = *reinterpret_cast<const uint32_t*>(iq + kQueueCapOffset);
-  const auto* shmHolder = *reinterpret_cast<const char* const*>(iq + kQueueShmHolderOffset);
-  if (shmHolder == nullptr || cap < kMinQueueCap || cap > kMaxQueueCap) return;
-  auto* shm = *reinterpret_cast<char* const*>(shmHolder + kShmPtrOffset);
-  if (shm == nullptr) return;
-  if (*reinterpret_cast<const uint32_t*>(shm) != kExpectedShmVersion ||
-      *reinterpret_cast<const uint32_t*>(shm + kShmCapOffset) != cap) {
-    return;
-  }
-
-  const uint32_t latestGen = *reinterpret_cast<const volatile uint32_t*>(shm + kShmLatestGenOffset);
-  for (uint32_t si = 0; si < cap; ++si) {
-    char* slot = shm + kShmSlotsOffset + static_cast<ptrdiff_t>(si) * kShmSlotStride;
-    const uint32_t tp = *reinterpret_cast<const volatile uint32_t*>(slot + kSlotTypeOffset);
-    const uint32_t gen = *reinterpret_cast<const volatile uint32_t*>(slot + kSlotGenOffset);
-    if (tp == kIOSurfaceSlotType && gen != 0U && gen != latestGen) {
-      auto* statePtr = reinterpret_cast<std::atomic<uint32_t>*>(slot + kSlotStateOffset);
-      uint32_t expected = kSlotStateQueued;
-      statePtr->compare_exchange_strong(expected, kSlotStateCollectable, std::memory_order_acq_rel);
-    }
-  }
 }
 #endif
 }  // namespace
@@ -376,13 +313,6 @@ void Renderer::BeginScene(SDL_Renderer* sdlRenderer) const {
 }
 
 void Renderer::EndScene(SDL_Renderer* sdlRenderer, const bool clearBackbuffer) const {
-#if defined(__APPLE__) && TARGET_OS_OSX
-  int vsync = 1;
-  if (SDL_GetRenderVSync(sdlRenderer, &vsync) && vsync == 0) {
-    SDL_FlushRenderer(sdlRenderer);
-    ReclaimStaleMacMetalDrawables(sdlRenderer);
-  }
-#endif
   SDL_SetRenderScale(sdlRenderer, 1.0F, 1.0F);
   SDL_SetRenderTarget(sdlRenderer, nullptr);
   SDL_SetRenderScale(sdlRenderer, 1.0F, 1.0F);
@@ -496,12 +426,7 @@ std::pair<int, int> Renderer::ComputeLogicalSceneSize(const int baseW, const int
   return {std::max(1, logicalW), std::max(1, logicalH)};
 }
 
-void Renderer::Present(SDL_Renderer* sdlRenderer) const {
-  SDL_RenderPresent(sdlRenderer);
-#if defined(__APPLE__) && TARGET_OS_OSX
-  ReclaimStaleMacMetalDrawables(sdlRenderer);
-#endif
-}
+void Renderer::Present(SDL_Renderer* sdlRenderer) const { SDL_RenderPresent(sdlRenderer); }
 
 void Renderer::ApplyVSync(SDL_Renderer* sdlRenderer, const bool enabled) {
   if (sdlRenderer == nullptr) return;
