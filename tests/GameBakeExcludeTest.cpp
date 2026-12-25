@@ -142,12 +142,13 @@ void BuildExcludeFixture(const std::filesystem::path& projDir) {
   WriteText(projDir / "scripts" / "game.lua", "return { ok = true }\n");
   WriteText(projDir / "data" / "keep.json", "{\"keep\":true}\n");
 
-  // Excluded files (via project.ini package_exclude)
+  // Excluded files (via project.ini package_exclude and built-in skipped dirs)
   WriteSolidPng(projDir / "assets" / "raw" / "concept.png", 8, 8, 255, 0, 0);
   WriteText(projDir / "dev_tools" / "cheat.lua", "return 'excluded'\n");
   WriteText(projDir / "scripts" / "scratch.tmp.lua", "return 'excluded'\n");
   WriteText(projDir / "scripts" / "verify_hud.lua", "return 'excluded'\n");
   WriteText(projDir / "data" / "dev_tools" / "secret.json", "{\"secret\":true}\n");
+  WriteText(projDir / "data" / "backups" / "old_save.json", "{\"backup\":true}\n");
 
   // Excluded via env var in second pass
   WriteText(projDir / "scripts" / "env_only_skip.lua", "return 'env_excluded'\n");
@@ -202,6 +203,7 @@ OCTARINE_TEST_SUITE(GameBakeExcludeTest) {
     Check(!pak.Contains("scripts/scratch.tmp.lua"), "pak excludes *.tmp.lua");
     Check(!pak.Contains("scripts/verify_hud.lua"), "pak excludes scripts/verify_*.lua");
     Check(!pak.Contains("data/dev_tools/secret.json"), "pak excludes dev_tools inside package_include");
+    Check(!pak.Contains("data/backups/old_save.json"), "pak skips backups/ inside package_include directory");
     Check(!pak.Contains("scripts/env_only_skip.lua"), "pak excludes scripts/env_only_skip.lua via env");
     Check(!pak.Contains("assets/images/env_skip.png"), "pak excludes assets/images/env_skip.png via env");
   }
@@ -220,6 +222,8 @@ OCTARINE_TEST_SUITE(GameBakeExcludeTest) {
     Check(!pak.Contains("dev_tools/cheat.lua"), "trailing-slash bake still excludes dev_tools/cheat.lua");
     Check(!pak.Contains("data/dev_tools/secret.json"),
           "trailing-slash bake still excludes dev_tools inside package_include");
+    Check(!pak.Contains("data/backups/old_save.json"),
+          "trailing-slash bake still skips backups/ inside package_include directory");
   }
 
   std::filesystem::remove_all(projDir, ec);
