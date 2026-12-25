@@ -23,6 +23,7 @@
 #include "Renderer/MaterialRegistry.h"
 #include "Renderer/RenderQueue.h"
 #include "Renderer/SpriteRenderCache.h"
+#include "Systems/AudioSystem.h"
 #include "Systems/InputSystem.h"
 #include "Systems/RenderTextSystem.h"
 #include "Systems/TilemapSystem.h"
@@ -267,11 +268,11 @@ void SceneLoader::clearSceneEntities() {
   if (registry_ == nullptr) {
     return;
   }
-  // Stop every playing track before the emitter entities vanish. AudioTrackCache.Clear() below only
-  // drops the entity->track map - it does not halt playback, so a looping source (loop=true) would
-  // keep sounding into the next scene and, because AcquireTrack only reuses !MIX_TrackPlaying slots,
-  // its pool track would never be reclaimed. MIX_StopAllTracks frees them on both counts.
-  if (const auto* ctx = registry_->TryGet<EngineContext>(); ctx != nullptr && ctx->mixer != nullptr) {
+  // Stop every playing track before the emitter entities vanish and reset AudioSystem
+  // track-slot flags / stem groups so paused or stem-owned slots never leak across scenes.
+  if (auto* audioSysPtr = registry_->TryGet<AudioSystem*>(); audioSysPtr != nullptr && *audioSysPtr != nullptr) {
+    (*audioSysPtr)->OnSceneUnload();
+  } else if (const auto* ctx = registry_->TryGet<EngineContext>(); ctx != nullptr && ctx->mixer != nullptr) {
     MIX_StopAllTracks(ctx->mixer, 0);
   }
 

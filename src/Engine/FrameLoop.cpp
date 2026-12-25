@@ -40,6 +40,7 @@
 #include "Renderer/RenderQueue.h"
 #include "Renderer/RenderQueueStats.h"
 #include "Renderer/Renderer.h"
+#include "Systems/AudioSystem.h"
 #include "Systems/DrawColliderSystem.h"
 #include "Systems/InputSystem.h"
 #include "Systems/KDTreeCollisionSystem.h"
@@ -604,6 +605,14 @@ void FrameLoop::ProcessInput() {
         HandleGamepadEvent(event);
         break;
       }
+      case SDL_EVENT_AUDIO_DEVICE_ADDED:
+      case SDL_EVENT_AUDIO_DEVICE_REMOVED: {
+        if (auto* audioSysPtr = registry_ ? registry_->TryGet<AudioSystem*>() : nullptr;
+            audioSysPtr != nullptr && *audioSysPtr != nullptr) {
+          (*audioSysPtr)->HandleAudioDeviceEvent(event.adevice);
+        }
+        break;
+      }
       case SDL_EVENT_WINDOW_MOVED:
       case SDL_EVENT_WINDOW_RESIZED:
       case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
@@ -899,6 +908,9 @@ void FrameLoop::SyncAudioGain(const EngineOptions& options) {
   // losing focus reacts immediately without mutating options.audioEnabled.
   if (auto* ctx = registry_->TryGet<EngineContext>(); ctx != nullptr && ctx->mixer != nullptr) {
     MIX_SetMixerGain(ctx->mixer, ComputeEffectiveMasterGain(options, window_focused_, window_minimized_));
+  }
+  if (auto* audioSysPtr = registry_->TryGet<AudioSystem*>(); audioSysPtr != nullptr && *audioSysPtr != nullptr) {
+    (*audioSysPtr)->UpdateMixer(last_frame_dt_);
   }
 }
 

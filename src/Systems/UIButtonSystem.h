@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "Audio/AudioGainRegistry.h"
 #include "Components/BoxColliderComponent.h"
 #include "Components/CameraComponents.h"
 #include "Components/GlobalTransformComponent.h"
@@ -406,7 +407,7 @@ class UIButtonSystem {
 
   void EmitButtonSound(const std::string& clipId) const {
     if (!event_bus_ || clipId.empty()) return;
-    event_bus_->EmitEvent<AudioPlayEvent>(clipId, 1.0f);
+    event_bus_->EmitEvent<AudioPlayEvent>(clipId, 1.0f, true, 1.0f, "ui");
   }
 
   void UpdateMouseHover(const octarine::Rect& camera, const float zoom, const glm::vec2 mousePos) {
