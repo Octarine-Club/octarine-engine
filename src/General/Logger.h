@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -8,6 +9,9 @@
 
 class Logger {
  public:
+  static constexpr std::size_t kDefaultMaxFileSizeBytes = 5U * 1024U * 1024U;
+  static constexpr std::size_t kDefaultMaxRotatedFiles = 3U;
+
   enum class LogLevel : std::uint8_t { Info, Warn, Error };
 
   struct HistoryEntry {
@@ -25,20 +29,25 @@ class Logger {
 
  public:
   static void Init();
+  // Attaches a shared rotating file sink at <saveDataPath>/logs/engine.log and replays
+  // pre-file startup ringbuffer entries into it. Logs Logger::Warn (never Error) on failure.
+  static bool AttachFileSink(const std::string& saveDataPath, std::size_t maxFileSize = kDefaultMaxFileSizeBytes,
+                             std::size_t maxFiles = kDefaultMaxRotatedFiles);
+  static std::string GetLogFilePath();
+  static void Flush();
+  static void Shutdown();
+
   // Sets runtime log level (trace|debug|info|warn|error|critical|off).
   static void SetLevel(const std::string& level);
+  // Sets console/stdout sink level independently (trace|debug|info|warn|error|critical|off).
+  static void SetStdoutLevel(const std::string& level);
   static void Error(const std::string& message);
   static void Warn(const std::string& message);
-#ifdef OCTARINE_SHIPPED
-  inline static void Info(const std::string& /*message*/) noexcept {}
-  inline static void InfoLua(const std::string& /*message*/) noexcept {}
-#else
   static void Info(const std::string& message);
-  static void InfoLua(const std::string& message);
-#endif
   static void LogLua(const std::string& message);
   static void ErrorLua(const std::string& message);
   static void WarnLua(const std::string& message);
+  static void InfoLua(const std::string& message);
 
   static std::vector<std::string> GetHistory();
   static void ForEachHistory(const std::function<void(const std::string&)>& callback);

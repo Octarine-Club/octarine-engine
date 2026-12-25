@@ -1936,6 +1936,9 @@ function get_fps() end
 function get_fps_target() end
 
 ---@return number
+function get_frame_dt() end
+
+---@return number
 function get_frame_time() end
 
 ---@return integer, integer, number
@@ -1953,8 +1956,14 @@ function get_logical_size() end
 ---@return number
 function get_master_volume() end
 
+---@return number
+function get_max_frame_dt() end
+
 ---@return integer
 function get_memory_usage() end
+
+---@return boolean
+function get_mute_in_background() end
 
 ---@param arg1 entity
 ---@return string
@@ -1980,6 +1989,12 @@ function get_primitive_material(arg1) end
 
 ---@return number, number
 function get_render_target_size() end
+
+---@return number
+function get_sim_alpha() end
+
+---@return number
+function get_sim_dt() end
 
 ---@return integer
 function get_sim_substeps() end
@@ -2008,6 +2023,9 @@ function get_text_material(arg1) end
 
 ---@return string
 function get_texture_scale_mode() end
+
+---@return number
+function get_time_scale() end
 
 ---@return string
 function get_timestamp_string() end
@@ -2236,6 +2254,12 @@ function is_maximized() end
 function is_shipped_build() end
 
 ---@return boolean
+function is_window_focused() end
+
+---@return boolean
+function is_window_minimized() end
+
+---@return boolean
 function is_window_resizable() end
 
 ---@class lifetime_component
@@ -2443,6 +2467,9 @@ oct_shipped = false
 
 ---@type string
 oct_startup_mode = ""
+
+---@param arg1 fun(...)
+function on_window_focus_changed(arg1) end
 
 ---@param arg1 string
 ---@return boolean
@@ -3454,8 +3481,14 @@ function set_layer_y_sort(arg1, arg2, arg3) end
 ---@param arg1 number
 function set_master_volume(arg1) end
 
+---@param arg1 number
+function set_max_frame_dt(arg1) end
+
 ---@param arg1 boolean
 function set_maximized(arg1) end
+
+---@param arg1 boolean
+function set_mute_in_background(arg1) end
 
 ---@param arg1 entity
 ---@param arg2 string
@@ -3521,6 +3554,9 @@ function set_text_material(arg1, arg2) end
 ---@param arg1 string
 ---@return boolean
 function set_texture_scale_mode(arg1) end
+
+---@param arg1 number
+function set_time_scale(arg1) end
 
 ---@param arg1 entity
 ---@param arg2 number

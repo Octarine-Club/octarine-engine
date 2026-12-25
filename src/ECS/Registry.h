@@ -98,6 +98,8 @@ class Registry {
   }
 
   void Update(float deltaTime);
+  void UpdateSimulation(float simDt);
+  void UpdatePresentation(float frameDt);
 
   // Deep sanity checker for ECS data structures. Verifies entity generation integrity,
   // valid archetype pointers, and active/inactive partition bounds across all chunks.
@@ -520,6 +522,15 @@ class Registry {
     SystemId id_;
   };
 
+  void SetPhase(SystemId id, SystemPhase phase);
+
+  template <typename T>
+  void SetPhase(const SystemHandle<T>& handle, const SystemPhase phase) {
+    SetPhase(handle.Id(), phase);
+  }
+
+  [[nodiscard]] SystemPhase GetPhase(SystemId id) const;
+
   template <typename T>
   OrderBuilder Order(const SystemHandle<T>& handle) {
     return {this, handle.Id()};
@@ -720,6 +731,9 @@ class Registry {
   // Incremented on any structural ECS mutation that may relocate chunk slots or destroy entities.
   [[nodiscard]] uint64_t StructuralEpoch() const noexcept { return structural_epoch_; }
 
+  // Incremented each time ClearUserEntities() runs (used by FrameLoop to detect scene swaps).
+  [[nodiscard]] uint64_t ClearUserEntitiesGeneration() const noexcept { return clear_user_entities_generation_; }
+
   // Creation-ordered log of archetypes for incremental query matching.
   [[nodiscard]] const std::vector<Archetype*>& ArchetypeLog() const { return archetype_log_; }
 
@@ -749,8 +763,10 @@ class Registry {
 
   void AddOrderEdge(SystemId before, SystemId after);
   void RebuildExecutionOrder();
+  void EnsureExecutionOrder();
 
-  void UpdateTimed();
+  void UpdatePhase(const std::vector<SystemId>& order, float deltaTime, bool resetFlushTiming);
+  void UpdatePhaseTimed(const std::vector<SystemId>& order, bool resetFlushTiming);
   void FlushPendingDestruction();
   void FlushDespawns(const std::vector<Entity>& despawns);
 
@@ -768,6 +784,8 @@ class Registry {
   std::vector<RegisteredSystem> systems_;
   std::vector<std::pair<SystemId, SystemId>> system_order_edges_;
   std::vector<SystemId> system_execution_order_;
+  std::vector<SystemId> simulation_execution_order_;
+  std::vector<SystemId> presentation_execution_order_;
   bool system_order_dirty_ = false;
   bool is_paused_ = false;
   bool system_timing_enabled_ = false;
@@ -792,6 +810,7 @@ class Registry {
   uint64_t archetype_generation_{0};
   uint64_t hierarchy_generation_{0};
   uint64_t structural_epoch_{0};
+  uint64_t clear_user_entities_generation_{0};
   std::uint64_t user_entity_count_{0};
   std::unordered_set<std::uint32_t> internal_entity_ids_;
 };

@@ -93,7 +93,9 @@ target_compile_definitions(octarine_log PRIVATE
 # octarine_core — POD/data foundation. No SDL_image, no SDL_mixer, no imgui.
 # -----------------------------------------------------------------------------
 set(OCTARINE_CORE_SOURCES
+        General/CrashHandler.cpp
         General/IniParser.cpp
+        General/InstanceLock.cpp
         General/FileSandbox.cpp
         General/FileWatcher.cpp
         General/LuaEscape.cpp

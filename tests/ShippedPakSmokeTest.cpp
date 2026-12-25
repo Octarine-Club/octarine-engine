@@ -29,6 +29,7 @@
 #include "Crypto/KeyDerivation.h"
 #include "Crypto/LuaBytecodeScrambler.h"
 #include "Crypto/LuaProtect.h"
+#include "Engine/EngineRuntime.h"
 #include "Game/GameConfig.h"
 #include "General/Logger.h"
 #include "TestHarness.h"
@@ -351,6 +352,147 @@ void TestWrongPackageKeyRejection() {
   std::filesystem::remove_all(tmpDir, ec);
 }
 
+void TestCorruptAndMissingPakRejection() {
+  std::cout << "[shipped-pak: missing, truncated, bad-magic, and corrupt-MAC .pak rejection]\n";
+
+  const std::filesystem::path tmpDir = std::filesystem::temp_directory_path() / "octarine_shipped_corrupt_pak";
+  std::error_code ec;
+  std::filesystem::remove_all(tmpDir, ec);
+  std::filesystem::create_directories(tmpDir, ec);
+
+  // 1. Missing .pak file.
+  {
+    AssetPak missingPak;
+    Check(!missingPak.Open((tmpDir / "does_not_exist.pak").string()),
+          "AssetPak::Open returns false on missing .pak file");
+    Check(!missingPak.IsOpen() && missingPak.Size() == 0U, "missing .pak leaves pak closed and empty");
+  }
+
+  // 2. Truncated .pak file.
+  {
+    const std::filesystem::path truncPath = tmpDir / "truncated.pak";
+    WriteTextFile(truncPath, "OCPK_SHORT");
+    AssetPak truncPak;
+    Check(!truncPak.Open(truncPath.string()), "AssetPak::Open rejects truncated .pak file");
+    Check(!truncPak.IsOpen() && truncPak.Size() == 0U, "truncated .pak leaves pak closed and empty");
+  }
+
+  // 3. Bad-magic .pak file.
+  {
+    const std::filesystem::path badMagicPath = tmpDir / "bad_magic.pak";
+    std::string badBytes(128, '\0');
+    badBytes[0] = 'N';
+    badBytes[1] = 'O';
+    badBytes[2] = 'P';
+    badBytes[3] = 'E';
+    WriteTextFile(badMagicPath, badBytes);
+    AssetPak badMagicPak;
+    Check(!badMagicPak.Open(badMagicPath.string()), "AssetPak::Open rejects .pak with invalid magic");
+    Check(!badMagicPak.IsOpen(), "bad-magic .pak leaves IsOpen() false");
+  }
+
+  // 4. Corrupt-MAC / tampered .pak file.
+  {
+    const std::filesystem::path srcDir = tmpDir / "src";
+    const std::filesystem::path tamperedPath = tmpDir / "tampered.pak";
+    Check(BuildBakedPakFixture(srcDir, tamperedPath), "baked valid .pak fixture for corruption test");
+    {
+      std::fstream io(tamperedPath, std::ios::binary | std::ios::in | std::ios::out);
+      io.seekg(40);  // Inside header tocMac field (bytes 40..55).
+      char byte = 0;
+      io.read(&byte, 1);
+      byte = static_cast<char>(byte ^ 0xFF);
+      io.seekp(40);
+      io.write(&byte, 1);
+    }
+    AssetPak tamperedPak;
+    Check(!tamperedPak.Open(tamperedPath.string()), "AssetPak::Open rejects .pak with corrupted TOC MAC");
+    Check(!tamperedPak.IsOpen() && tamperedPak.Size() == 0U, "corrupted-MAC .pak exposes zero TOC entries");
+  }
+
+  std::filesystem::remove_all(tmpDir, ec);
+}
+
+void TestCorruptAssetManifestRejection() {
+  std::cout << "[shipped-pak: corrupt asset_manifest.lua inside valid .pak fails cleanly]\n";
+
+  const std::filesystem::path tmpDir = std::filesystem::temp_directory_path() / "octarine_shipped_corrupt_manifest";
+  const std::filesystem::path srcDir = tmpDir / "src";
+  const std::filesystem::path pakPath = tmpDir / "corrupt_manifest.pak";
+  std::error_code ec;
+  std::filesystem::remove_all(tmpDir, ec);
+  std::filesystem::create_directories(srcDir, ec);
+
+  const std::filesystem::path manifestPath = srcDir / AssetCatalog::kManifestFilename;
+  WriteTextFile(manifestPath, "return {{{ this is invalid lua syntax\n");
+
+  AssetCatalog emptyCatalog;
+  const std::vector<std::string> extraFiles = {manifestPath.string()};
+  Check(AssetPak::Pack(emptyCatalog, pakPath.string(), srcDir.string(), extraFiles),
+        "packed .pak containing corrupt asset_manifest.lua");
+
+  AssetPak pak;
+  Check(pak.Open(pakPath.string()), "valid outer .pak opens before manifest parse");
+
+  sol::state lua;
+  lua.open_libraries(sol::lib::base, sol::lib::table);
+  AssetCatalog catalog;
+  Check(!catalog.Build(tmpDir.string(), lua, std::nullopt, /*allowManifest=*/true, &pak),
+        "AssetCatalog::Build fails cleanly on corrupt embedded asset_manifest.lua");
+
+  std::filesystem::remove_all(tmpDir, ec);
+}
+
+void TestShippedLoggerInfoReachesFile() {
+  std::cout << "[shipped-logger: Info reaches rotating file sink under OCTARINE_SHIPPED]\n";
+
+  const std::filesystem::path tmpDir = std::filesystem::temp_directory_path() / "octarine_shipped_logger_smoke";
+  std::error_code ec;
+  std::filesystem::remove_all(tmpDir, ec);
+
+  Logger::Shutdown();
+  Logger::Init();
+  Logger::Info("shipped_prefile_info_marker");
+  Check(Logger::AttachFileSink(tmpDir.string()), "Logger::AttachFileSink succeeds in shipped build");
+  Logger::Info("shipped_postfile_info_marker");
+  Logger::Flush();
+
+  std::ifstream in(tmpDir / "logs" / "engine.log", std::ios::binary);
+  std::string contents((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  Check(contents.find("shipped_prefile_info_marker") != std::string::npos,
+        "shipped pre-file Info replayed into engine.log");
+  Check(contents.find("shipped_postfile_info_marker") != std::string::npos,
+        "shipped post-file Info written into engine.log");
+
+  Logger::Shutdown();
+  Logger::Init();
+  std::filesystem::remove_all(tmpDir, ec);
+}
+
+void TestPartialInitEngineRuntimeTeardown() {
+  std::cout << "[engine-runtime: partial-init teardown cleans up SDL and TTF when window/renderer are null]\n";
+
+  {
+    EngineRuntime runtime;
+    Check(!runtime.HasInitializedSubsystems(), "fresh EngineRuntime has no initialized subsystems");
+    Check(runtime.InitSubsystems(/*headless=*/true), "EngineRuntime::InitSubsystems(headless=true) succeeds");
+    Check(runtime.HasInitializedSubsystems(), "HasInitializedSubsystems() is true after InitSubsystems");
+    Check(runtime.Window() == nullptr && runtime.SdlRenderer() == nullptr,
+          "Window() and SdlRenderer() remain null before CreateWindow");
+    // Destructor must call Shutdown() (TTF_Quit + SDL_Quit) even though window/renderer are null.
+  }
+
+  {
+    EngineRuntime runtime;
+    Check(runtime.InitSubsystems(/*headless=*/true),
+          "second EngineRuntime::InitSubsystems succeeds after RAII teardown");
+    runtime.Shutdown();
+    Check(!runtime.HasInitializedSubsystems(), "HasInitializedSubsystems() is false after Shutdown()");
+    runtime.Shutdown();
+    Check(!runtime.HasInitializedSubsystems(), "second Shutdown() call is a safe idempotent no-op");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -369,6 +511,9 @@ int main() {
   if (sdlRenderer != nullptr) {
     TestShippedPakLoadAndLooseAssetRejection(sdlRenderer);
     TestWrongPackageKeyRejection();
+    TestCorruptAndMissingPakRejection();
+    TestCorruptAssetManifestRejection();
+    TestShippedLoggerInfoReachesFile();
     SDL_DestroyRenderer(sdlRenderer);
   }
   if (surf != nullptr) {
@@ -376,5 +521,8 @@ int main() {
   }
   TTF_Quit();
   SDL_Quit();
+
+  TestPartialInitEngineRuntimeTeardown();
+
   return octarine::test::ReportSummary("OctarineShippedPakSmokeTest");
 }

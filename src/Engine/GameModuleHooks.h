@@ -6,9 +6,13 @@
 #include "ECS/System.h"
 
 class EventBus;
+class GameConfig;
 class Registry;
 class Renderer;
 class LuaBindingContext;
+namespace octarine {
+struct UserSettings;
+}  // namespace octarine
 
 namespace game_module {
 
@@ -35,6 +39,66 @@ inline void SetRenderPassHook(const RenderPassHookFn fn) noexcept { RenderPassHo
 inline void InvokeRegisterRenderPasses(Registry& registry, Renderer& renderer) {
   if (const RenderPassHookFn fn = RenderPassHookStorage(); fn != nullptr) {
     fn(registry, renderer);
+  }
+}
+
+// Optional platform-agnostic lifecycle hooks using the same explicit callback storage pattern so
+// downstream game modules that do not register them continue linking cleanly on every toolchain.
+using PreInitHookFn = bool (*)(bool headless, bool bakeMode);
+using PreWindowCreateHookFn = void (*)(Registry&, GameConfig&, octarine::UserSettings&);
+using FrameTickHookFn = void (*)(Registry&, float realDt);
+using ShutdownHookFn = void (*)();
+
+inline PreInitHookFn& PreInitHookStorage() noexcept {
+  static PreInitHookFn fn = nullptr;
+  return fn;
+}
+
+inline void SetPreInitHook(const PreInitHookFn fn) noexcept { PreInitHookStorage() = fn; }
+
+[[nodiscard]] inline bool InvokeOnPreInit(const bool headless, const bool bakeMode) {
+  if (const PreInitHookFn fn = PreInitHookStorage(); fn != nullptr) {
+    return fn(headless, bakeMode);
+  }
+  return true;
+}
+
+inline PreWindowCreateHookFn& PreWindowCreateHookStorage() noexcept {
+  static PreWindowCreateHookFn fn = nullptr;
+  return fn;
+}
+
+inline void SetPreWindowCreateHook(const PreWindowCreateHookFn fn) noexcept { PreWindowCreateHookStorage() = fn; }
+
+inline void InvokeOnPreWindowCreate(Registry& registry, GameConfig& config, octarine::UserSettings& settings) {
+  if (const PreWindowCreateHookFn fn = PreWindowCreateHookStorage(); fn != nullptr) {
+    fn(registry, config, settings);
+  }
+}
+
+inline FrameTickHookFn& FrameTickHookStorage() noexcept {
+  static FrameTickHookFn fn = nullptr;
+  return fn;
+}
+
+inline void SetFrameTickHook(const FrameTickHookFn fn) noexcept { FrameTickHookStorage() = fn; }
+
+inline void InvokeOnFrameTick(Registry& registry, const float realDt) {
+  if (const FrameTickHookFn fn = FrameTickHookStorage(); fn != nullptr) {
+    fn(registry, realDt);
+  }
+}
+
+inline ShutdownHookFn& ShutdownHookStorage() noexcept {
+  static ShutdownHookFn fn = nullptr;
+  return fn;
+}
+
+inline void SetShutdownHook(const ShutdownHookFn fn) noexcept { ShutdownHookStorage() = fn; }
+
+inline void InvokeOnShutdown() {
+  if (const ShutdownHookFn fn = ShutdownHookStorage(); fn != nullptr) {
+    fn();
   }
 }
 

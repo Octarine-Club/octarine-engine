@@ -126,6 +126,9 @@ class GameConfig {
   void SetDefaultVSync(bool vsync);
   void SetWindowResizable(bool resizable);
   void SetFpsTarget(int fpsTarget);
+  void SetMaxFrameDt(float maxFrameDt);
+  void SetFixedStepDt(float fixedStepDt);
+  void SetMaxSimStepsPerFrame(int maxSteps);
   void SetHotReloadEnabled(bool enabled);
   void SetHotReloadPollSeconds(float seconds);
   void SetDebugOverlayBackgroundColor(const std::string& color);

@@ -138,6 +138,9 @@ bool GameConfig::LoadConfig(const std::unordered_map<std::string, std::string>& 
   success &= SetValue(settings, "Resizable", &GameConfig::SetWindowResizable, false);
   success &= SetValue(settings, "WindowResizable", &GameConfig::SetWindowResizable, false);
   success &= SetValue(settings, "FpsTarget", &GameConfig::SetFpsTarget, false);
+  success &= SetValue(settings, "MaxFrameDt", &GameConfig::SetMaxFrameDt, false);
+  success &= SetValue(settings, "FixedStepDt", &GameConfig::SetFixedStepDt, false);
+  success &= SetValue(settings, "MaxSimStepsPerFrame", &GameConfig::SetMaxSimStepsPerFrame, false);
   success &= SetValue(settings, "HotReload", &GameConfig::SetHotReloadEnabled, false);
   success &= SetValue(settings, "HotReloadPollSeconds", &GameConfig::SetHotReloadPollSeconds, false);
   success &= SetValue(settings, "DebugOverlayBackgroundColor", &GameConfig::SetDebugOverlayBackgroundColor, false);
@@ -314,6 +317,36 @@ void GameConfig::SetFpsTarget(const int fpsTarget) {
   }
   engine_options_.fpsTarget = fpsTarget;
   Logger::Info(fpsTarget == 0 ? std::string("FPS target: uncapped") : "FPS target: " + std::to_string(fpsTarget));
+}
+
+void GameConfig::SetMaxFrameDt(const float maxFrameDt) {
+  if (!std::isfinite(maxFrameDt) || maxFrameDt <= 0.0F) {
+    Logger::Warn("MaxFrameDt must be finite and > 0; keeping current value.");
+    return;
+  }
+  constexpr float kMinMaxFrameDt = 0.001F;
+  constexpr float kMaxMaxFrameDt = 1.0F;
+  engine_options_.maxFrameDt = std::clamp(maxFrameDt, kMinMaxFrameDt, kMaxMaxFrameDt);
+  Logger::Info("MaxFrameDt set to: " + std::to_string(engine_options_.maxFrameDt));
+}
+
+void GameConfig::SetFixedStepDt(const float fixedStepDt) {
+  if (!std::isfinite(fixedStepDt) || fixedStepDt < 0.0F) {
+    Logger::Warn("FixedStepDt must be finite and >= 0 (0 = variable dt); keeping current value.");
+    return;
+  }
+  engine_options_.fixedStepDt = fixedStepDt;
+  Logger::Info(fixedStepDt == 0.0F ? std::string("FixedStepDt: variable dt")
+                                   : "FixedStepDt set to: " + std::to_string(fixedStepDt));
+}
+
+void GameConfig::SetMaxSimStepsPerFrame(const int maxSteps) {
+  if (maxSteps < 1) {
+    Logger::Warn("MaxSimStepsPerFrame must be >= 1; keeping current value.");
+    return;
+  }
+  engine_options_.maxSimStepsPerFrame = std::clamp(maxSteps, 1, 64);
+  Logger::Info("MaxSimStepsPerFrame set to: " + std::to_string(engine_options_.maxSimStepsPerFrame));
 }
 
 void GameConfig::SetHotReloadEnabled(const bool enabled) {

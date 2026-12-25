@@ -599,14 +599,36 @@ function(octarine_package TARGET)
             EXTRA_INCLUDES ${_extra_includes})
     _octarine_bundle_runtime_libs(${TARGET} "${_runtime_dest}" "${_framework_dest}")
     if (APPLE)
+        find_program(DSYMUTIL_EXECUTABLE dsymutil)
         find_program(STRIP_EXECUTABLE strip)
         find_program(CODESIGN_EXECUTABLE codesign)
+        if (OCTARINE_GENERATE_SYMBOLS)
+            if (NOT DSYMUTIL_EXECUTABLE)
+                message(FATAL_ERROR "Octarine: OCTARINE_GENERATE_SYMBOLS is ON but dsymutil was not found")
+            endif ()
+            install(CODE "
+                file(MAKE_DIRECTORY \"${CMAKE_BINARY_DIR}/symbols\")
+                file(REMOVE_RECURSE \"${CMAKE_BINARY_DIR}/symbols/${_pkg_name}.dSYM\")
+                message(STATUS \"Octarine: extracting dSYM bundle to ${CMAKE_BINARY_DIR}/symbols/${_pkg_name}.dSYM...\")
+                execute_process(
+                    COMMAND \"${DSYMUTIL_EXECUTABLE}\"
+                            \"\${CMAKE_INSTALL_PREFIX}/${_pkg_name}.app/Contents/MacOS/${_pkg_name}\"
+                            -o \"${CMAKE_BINARY_DIR}/symbols/${_pkg_name}.dSYM\"
+                    RESULT_VARIABLE _dsym_rc)
+                if (NOT _dsym_rc EQUAL 0)
+                    message(FATAL_ERROR \"Octarine: dsymutil failed on ${_pkg_name} (rc=\${_dsym_rc})\")
+                endif ()
+            ")
+        endif ()
         if (STRIP_EXECUTABLE)
             install(CODE "
                 message(STATUS \"Octarine: stripping local symbols from application binary...\")
                 execute_process(
                     COMMAND \"${STRIP_EXECUTABLE}\" -x -S \"\${CMAKE_INSTALL_PREFIX}/${_pkg_name}.app/Contents/MacOS/${_pkg_name}\"
                     RESULT_VARIABLE _strip_rc)
+                if (NOT _strip_rc EQUAL 0)
+                    message(FATAL_ERROR \"Octarine: strip failed on ${_pkg_name} (rc=\${_strip_rc})\")
+                endif ()
             ")
         endif ()
         if (CODESIGN_EXECUTABLE)
@@ -619,6 +641,47 @@ function(octarine_package TARGET)
                     message(FATAL_ERROR \"Octarine: codesign failed on ${_pkg_name}.app (rc=\${_cs_rc})\")
                 endif ()
             ")
+        endif ()
+    elseif (WIN32)
+        if (OCTARINE_GENERATE_SYMBOLS)
+            install(CODE "
+                if (EXISTS \"$<TARGET_PDB_FILE:${TARGET}>\")
+                    file(MAKE_DIRECTORY \"${CMAKE_BINARY_DIR}/symbols\")
+                    file(COPY \"$<TARGET_PDB_FILE:${TARGET}>\" DESTINATION \"${CMAKE_BINARY_DIR}/symbols\")
+                    message(STATUS \"Octarine: archived PDB symbols to ${CMAKE_BINARY_DIR}/symbols\")
+                endif ()
+            ")
+        endif ()
+    else ()
+        if (OCTARINE_GENERATE_SYMBOLS)
+            find_program(OBJCOPY_EXECUTABLE objcopy)
+            find_program(STRIP_EXECUTABLE strip)
+            if (NOT OBJCOPY_EXECUTABLE)
+                message(FATAL_ERROR "Octarine: OCTARINE_GENERATE_SYMBOLS is ON but objcopy was not found")
+            endif ()
+            install(CODE "
+                file(MAKE_DIRECTORY \"${CMAKE_BINARY_DIR}/symbols\")
+                message(STATUS \"Octarine: extracting debug symbols to ${CMAKE_BINARY_DIR}/symbols/${_pkg_name}.debug...\")
+                execute_process(
+                    COMMAND \"${OBJCOPY_EXECUTABLE}\" --only-keep-debug
+                            \"\${CMAKE_INSTALL_PREFIX}/${_pkg_name}\"
+                            \"${CMAKE_BINARY_DIR}/symbols/${_pkg_name}.debug\"
+                    RESULT_VARIABLE _objcopy_rc)
+                if (NOT _objcopy_rc EQUAL 0)
+                    message(FATAL_ERROR \"Octarine: objcopy failed on ${_pkg_name} (rc=\${_objcopy_rc})\")
+                endif ()
+            ")
+            if (STRIP_EXECUTABLE)
+                install(CODE "
+                    message(STATUS \"Octarine: stripping local symbols from Linux binary...\")
+                    execute_process(
+                        COMMAND \"${STRIP_EXECUTABLE}\" --strip-all \"\${CMAKE_INSTALL_PREFIX}/${_pkg_name}\"
+                        RESULT_VARIABLE _strip_rc)
+                    if (NOT _strip_rc EQUAL 0)
+                        message(FATAL_ERROR \"Octarine: strip failed on ${_pkg_name} (rc=\${_strip_rc})\")
+                    endif ()
+                ")
+            endif ()
         endif ()
     endif ()
     _octarine_setup_cpack("${_pkg_name}" "${_pkg_version}" "${_pkg_description}" "${_pkg_vendor}" "${_desktop_ico}")

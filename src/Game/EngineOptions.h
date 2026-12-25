@@ -167,6 +167,7 @@ struct EngineOptions {
   bool showImGuiDemoWindow = false;
   bool logInputEvents = false;
   bool audioEnabled = true;
+  bool muteInBackground = true;
   float masterVolume = 1.0F;
   int audioTrackPoolInitial = 32;
   int audioTrackPoolMax = 128;
@@ -179,9 +180,17 @@ struct EngineOptions {
   bool stepFrame = false;
   // Fast-forward: number of fixed simulation steps executed per rendered frame (1 = real time).
   int simSubSteps = 1;
-  // Explicit fixed step in seconds (0 = variable dt * timeScale, or 1/60 when simSubSteps > 1).
-  // When a fixed step is in effect, timeScale is ignored.
+  // Maximum frame delta time in seconds before clamping (prevents spiral-of-death on hitches).
+  // config.ini: MaxFrameDt=<seconds>
+  float maxFrameDt = 0.10F;
+  // Explicit fixed simulation step in seconds (0 = variable dt * timeScale, or 1/60 when
+  // simSubSteps > 1). In real-time fixed-step mode (fixedStepDt > 0, simSubSteps == 1),
+  // timeScale scales accumulator advance. In fast-forward mode (simSubSteps > 1), timeScale
+  // is ignored. config.ini: FixedStepDt=<seconds>
   float fixedStepDt = 0.0F;
+  // Maximum fixed simulation catch-up steps per rendered frame in real-time fixed-step mode.
+  // config.ini: MaxSimStepsPerFrame=<1..64>
+  int maxSimStepsPerFrame = 4;
   // Mirrors ThreadPool::IsForceSerial(): serial ECS iteration + synchronous collision for
   // bit-reproducible seeded runs (see set_deterministic in GameModuleLuaBinding).
   bool deterministic = false;
@@ -206,4 +215,12 @@ struct EngineOptions {
   float uiScale = 1.0F;
   // Automatic UI scaling policy. config.ini: DefaultUIScaleMode=auto|integer|fractional
   UiScaleMode uiScaleMode = UiScaleMode::Auto;
+};
+
+// Snapshot of the most recent FrameLoop::Update() timing values, stored as a Registry singleton
+// so Lua modules (get_frame_dt, get_sim_dt, get_sim_alpha) can query it without depending on FrameLoop.
+struct FrameTimingState {
+  float frameDt = 0.0F;
+  float simDt = 0.0F;
+  float simAlpha = 0.0F;
 };

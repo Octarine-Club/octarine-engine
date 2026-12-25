@@ -1,8 +1,11 @@
 #include <SDL3/SDL_main.h>
 
+#include <cstdlib>
 #include <optional>
 #include <string>
+#include <string_view>
 
+#include "Engine/GameModuleHooks.h"
 #include "Game/EngineOptions.h"
 #include "Game/Game.h"
 #include "General/Logger.h"
@@ -16,6 +19,10 @@ struct StartupCliArgs {
   bool headless = false;
   bool devMode = false;
   bool quitOnError = false;
+  bool logFile = false;
+  bool allowMultipleInstances = false;
+  bool enableCrashHandler = false;
+  bool noErrorDialog = false;
   int devListenPort = 0;  // 0 = disabled; >0 = bind on that TCP port
   std::optional<RendererBackend> rendererBackendOverride{};
   Game::UiPreviewCliOptions uiPreviewOpts{};
@@ -112,6 +119,22 @@ bool TryConsumeBoolFlag(const std::string& currentArg, StartupCliArgs& out) {
     Logger::Info("Asset manifest loading forced ON (--use-manifest).");
     return true;
   }
+  if (currentArg == "--log-file") {
+    out.logFile = true;
+    return true;
+  }
+  if (currentArg == "--allow-multiple-instances") {
+    out.allowMultipleInstances = true;
+    return true;
+  }
+  if (currentArg == "--enable-crash-handler") {
+    out.enableCrashHandler = true;
+    return true;
+  }
+  if (currentArg == "--no-error-dialog") {
+    out.noErrorDialog = true;
+    return true;
+  }
   return false;
 }
 
@@ -179,6 +202,86 @@ bool ParseStartupCliArgs(const int argc, char* argv[], StartupCliArgs& out) {
   }
   return true;
 }
+
+std::string ReadEnvVar(const char* name) {
+#ifdef _MSC_VER
+  char* env = nullptr;
+  size_t len = 0;
+  const bool found = _dupenv_s(&env, &len, name) == 0 && env != nullptr;
+  std::string val = found ? std::string(env) : std::string();
+  free(env);
+  return val;
+#else
+  const char* env = std::getenv(name);
+  return env != nullptr ? std::string(env) : std::string();
+#endif
+}
+
+bool HasNonEmptyEnv(const char* name) { return !ReadEnvVar(name).empty(); }
+
+bool ShouldShowErrorDialog(const StartupCliArgs& cli) {
+  if (cli.headless || cli.startupMode == "bake" || cli.uiPreviewOpts.HasAnyTrigger() || cli.noErrorDialog) {
+    return false;
+  }
+  const std::string headlessEnv = ReadEnvVar("OCTARINE_HEADLESS");
+  if (headlessEnv == "1" || headlessEnv == "true") {
+    return false;
+  }
+  if (ReadEnvVar("SDL_VIDEODRIVER") == "dummy") {
+    return false;
+  }
+  if (HasNonEmptyEnv("CI") || HasNonEmptyEnv("GITHUB_ACTIONS")) {
+    return false;
+  }
+  return true;
+}
+
+std::string FormatFatalDialogBody(const std::string& detail, const std::string& logPath) {
+  std::string body = detail.empty() ? "The application encountered a fatal startup error and must close." : detail;
+  if (!logPath.empty()) {
+    body += "\n\nLog file:\n" + logPath;
+  }
+  return body;
+}
+void ApplyCliOptionsToGame(Game& game, const StartupCliArgs& cli) {
+  game.SetStartupMode(cli.startupMode);
+  game.SetUseManifest(cli.useManifest);
+  game.SetHeadless(cli.headless);
+  if (cli.rendererBackendOverride.has_value()) {
+    game.SetRendererBackendOverride(*cli.rendererBackendOverride);
+  }
+  game.SetDevMode(cli.devMode);
+  game.SetQuitOnError(cli.quitOnError);
+  game.SetLogFileEnabled(cli.logFile);
+  game.SetAllowMultipleInstances(cli.allowMultipleInstances);
+  game.SetCrashHandlerEnabled(cli.enableCrashHandler);
+#ifndef OCTARINE_SHIPPED
+  game.SetDevListen(cli.devListenPort);
+  game.SetUiPreviewOptions(cli.uiPreviewOpts);
+#endif
+}
+
+int FinalizeMainExit(const StartupCliArgs& cli, const bool alreadyRunning, const bool runOk,
+                     const std::string& fatalTitle, const std::string& fatalDetail, const std::string& logPath) {
+  if (alreadyRunning) {
+    if (ShouldShowErrorDialog(cli)) {
+      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Already Running",
+                               "Another instance of this application is already running.", nullptr);
+    }
+    Logger::Flush();
+    Logger::Shutdown();
+    return 0;
+  }
+
+  if (!runOk && ShouldShowErrorDialog(cli)) {
+    const std::string body = FormatFatalDialogBody(fatalDetail, logPath);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, fatalTitle.c_str(), body.c_str(), nullptr);
+  }
+
+  Logger::Flush();
+  Logger::Shutdown();
+  return runOk ? 0 : 1;
+}
 }  // namespace
 
 // <SDL3/SDL_main.h> renames this main to SDL_main and supplies the real platform entry point. On
@@ -190,13 +293,24 @@ int main(const int argc, char* argv[]) {
 
   StartupCliArgs cli{};
   if (!ParseStartupCliArgs(argc, argv, cli)) {
+    Logger::Flush();
+    Logger::Shutdown();
     return 1;
+  }
+
+  if (!game_module::InvokeOnPreInit(cli.headless, cli.startupMode == "bake")) {
+    Logger::Flush();
+    Logger::Shutdown();
+    return 0;
   }
 
   // Bake is headless and needs no Game instance, window, or loop - run it and exit with a status
   // a CI gate can read (0 = manifest written, 1 = config/catalog/write failure).
   if (cli.startupMode == "bake") {
-    return Game::Bake(cli.gamePath, cli.scriptsDir) ? 0 : 1;
+    const int rc = Game::Bake(cli.gamePath, cli.scriptsDir) ? 0 : 1;
+    Logger::Flush();
+    Logger::Shutdown();
+    return rc;
   }
 
 #ifdef OCTARINE_SHIPPED
@@ -219,25 +333,18 @@ int main(const int argc, char* argv[]) {
 #endif
 
   Game game{};
-  game.SetStartupMode(cli.startupMode);
-  game.SetUseManifest(cli.useManifest);
-  game.SetHeadless(cli.headless);
-  if (cli.rendererBackendOverride.has_value()) {
-    game.SetRendererBackendOverride(*cli.rendererBackendOverride);
-  }
-  game.SetDevMode(cli.devMode);
-  game.SetQuitOnError(cli.quitOnError);
-#ifndef OCTARINE_SHIPPED
-  game.SetDevListen(cli.devListenPort);
-  game.SetUiPreviewOptions(cli.uiPreviewOpts);
-#endif
+  ApplyCliOptionsToGame(game, cli);
 
   const bool initOk = game.Initialize(cli.gamePath);
   if (initOk) {
     game.Run();
   }
+  const bool alreadyRunning = game.ExitedForAlreadyRunning();
   const bool runOk = initOk && !game.HasFatalError();
+  const std::string fatalTitle = game.FatalErrorTitle().empty() ? "Startup Error" : game.FatalErrorTitle();
+  const std::string fatalDetail = game.FatalErrorDetail();
+  const std::string logPath = Logger::GetLogFilePath();
   game.Destroy();
 
-  return runOk ? 0 : 1;
+  return FinalizeMainExit(cli, alreadyRunning, runOk, fatalTitle, fatalDetail, logPath);
 }

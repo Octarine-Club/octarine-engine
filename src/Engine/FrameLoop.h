@@ -55,6 +55,24 @@ class FrameLoop {
   void Render(float deltaTime);
   [[nodiscard]] float WaitTime();
 
+  void SetExternalOverlayActive(bool active);
+  [[nodiscard]] bool IsWindowFocused() const noexcept {
+    return window_focused_ && !window_minimized_ && !external_overlay_active_;
+  }
+  [[nodiscard]] bool IsWindowMinimized() const noexcept { return window_minimized_; }
+  [[nodiscard]] static float ComputeEffectiveMasterGain(const EngineOptions& options, bool windowFocused,
+                                                        bool windowMinimized) noexcept;
+  [[nodiscard]] static bool ShouldSoftwareCapFps(const EngineOptions& options, float displayRefreshHz) noexcept;
+
+  void ResetAccumulator() noexcept {
+    accumulator_ = 0.0F;
+    last_sim_alpha_ = 0.0F;
+  }
+  [[nodiscard]] float LastFrameDt() const noexcept { return last_frame_dt_; }
+  [[nodiscard]] float LastSimDt() const noexcept { return last_sim_dt_; }
+  [[nodiscard]] float LastSimAlpha() const noexcept { return last_sim_alpha_; }
+  [[nodiscard]] float Accumulator() const noexcept { return accumulator_; }
+
 #ifndef OCTARINE_SHIPPED
   void ConfigureOneShotCapture(const std::string& capturePath, const std::string& auditJsonPath, long captureFrame = 2);
   void ConfigureOneShotMatrix(const std::string& outDir, const std::string& resolutionsCsv,
@@ -66,6 +84,9 @@ class FrameLoop {
   static KeyInputEvent GetKeyInputEvent(SDL_KeyboardEvent* event);
   void SyncSceneTargetAndScale(GameConfig& config);
   void HandleWindowEvent(const SDL_Event& event);
+  bool HandleWindowLifecycleEvent(Uint32 eventType);
+  void ClearStickyInputsOnFocusLoss();
+  [[nodiscard]] bool IsHeadlessRuntime() const;
   void HandleGamepadEvent(const SDL_Event& event);
 #if defined(OCTARINE_WITH_IMGUI) && !defined(OCTARINE_SHIPPED)
   struct CachedToggleKey {
@@ -82,7 +103,19 @@ class FrameLoop {
   void CheckHeadlessCapture();
   void SyncAudioGain(const EngineOptions& options);
   void PollHotReload(const EngineOptions& options, float deltaTime);
-  int ExecuteSimulationSteps(float deltaTime, EngineOptions& options, InputSystem* inputSystem);
+  bool CheckSceneSwapReset();
+  void PublishTimingState();
+  void PrepareFrameContext(const EngineOptions& options, float clampedFrameDt);
+  void FinalizeFrameInput(const EngineOptions& options, InputSystem* inputSystem, int stepsExecuted);
+  bool ShouldAbortMultiStep(int step, const EngineOptions& options);
+  int ComputePlannedFixedSteps(float clampedFrameDt, float fixedDt, float clampedTimeScale, int maxSteps,
+                               bool stepFrame);
+  void ExecuteSingleSimStep(int step, float dt, InputSystem* inputSystem);
+  void RunPresentationPass(float presentationDt);
+  int RunFastForwardSteps(EngineOptions& options, InputSystem* inputSystem);
+  int RunFixedTimestepSteps(float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem);
+  int RunVariableStep(float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem);
+  int ExecuteSimulationSteps(float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem);
 
   Game* game_;
   Registry* registry_;
@@ -115,4 +148,14 @@ class FrameLoop {
   long capture_frame_ = kDefaultCaptureFrame;
   long frame_index_ = 0;
   bool capture_done_ = false;
+  bool window_focused_ = true;
+  bool window_minimized_ = false;
+  bool window_occluded_ = false;
+  bool external_overlay_active_ = false;
+  bool was_paused_ = false;
+  float accumulator_ = 0.0F;
+  float last_frame_dt_ = 0.0F;
+  float last_sim_dt_ = 0.0F;
+  float last_sim_alpha_ = 0.0F;
+  uint64_t last_clear_generation_ = 0;
 };

@@ -68,6 +68,7 @@ void InputSystem::OnKeyInput(const KeyInputEvent& event) {
   if (event.isPressed) {
     if (heldKeys_.find(key) == heldKeys_.end()) {
       pressedKeys_.insert(key);
+      simPressedKeys_.insert(key);
       Dispatch(onKeyDown_, key);
     }
     heldKeys_.insert(key);
@@ -75,6 +76,7 @@ void InputSystem::OnKeyInput(const KeyInputEvent& event) {
     if (heldKeys_.erase(key) > 0) {
       pressedKeys_.erase(key);
       releasedKeys_.insert(key);
+      simReleasedKeys_.insert(key);
       Dispatch(onKeyUp_, key);
     }
   }
@@ -111,6 +113,7 @@ void InputSystem::OnMouseInput(const MouseInputEvent& event) {
   if (event.event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
     if (heldMouseButtons_.find(btn) == heldMouseButtons_.end()) {
       pressedMouseButtons_.insert(btn);
+      simPressedMouseButtons_.insert(btn);
       Dispatch(onMouseDown_, btn, x, y);
     }
     heldMouseButtons_.insert(btn);
@@ -118,6 +121,7 @@ void InputSystem::OnMouseInput(const MouseInputEvent& event) {
     heldMouseButtons_.erase(btn);
     pressedMouseButtons_.erase(btn);
     releasedMouseButtons_.insert(btn);
+    simReleasedMouseButtons_.insert(btn);
     Dispatch(onMouseUp_, btn, x, y);
   }
 }
@@ -138,6 +142,8 @@ void InputSystem::OnMouseWheel(const MouseWheelEvent& event) {
 
   wheelDx_ += event.dx;
   wheelDy_ += event.dy;
+  simWheelDx_ += event.dx;
+  simWheelDy_ += event.dy;
   Dispatch(onMouseWheel_, event.dx, event.dy);
 }
 
@@ -222,6 +228,7 @@ void InputSystem::ApplyGamepadButtonState(const std::string& btn, const bool isP
   if (isPressed) {
     if (heldGamepadButtons_.find(btn) == heldGamepadButtons_.end()) {
       pressedGamepadButtons_.insert(btn);
+      simPressedGamepadButtons_.insert(btn);
       Dispatch(onGamepadDown_, btn);
     }
     heldGamepadButtons_.insert(btn);
@@ -230,6 +237,7 @@ void InputSystem::ApplyGamepadButtonState(const std::string& btn, const bool isP
   if (heldGamepadButtons_.erase(btn) > 0) {
     pressedGamepadButtons_.erase(btn);
     releasedGamepadButtons_.insert(btn);
+    simReleasedGamepadButtons_.insert(btn);
     Dispatch(onGamepadUp_, btn);
   }
 }
@@ -253,6 +261,22 @@ void InputSystem::OnGamepadButton(const GamepadButtonEvent& event) {
   ApplyGamepadButtonState(btn, event.isPressed);
 }
 
+void InputSystem::OnWindowLifecycle(const WindowLifecycleEvent& event) {
+  const bool wasEffectiveFocused = IsWindowFocused();
+  windowFocused_ = event.focused;
+  windowMinimized_ = event.minimized;
+  externalOverlayActive_ = event.overlayActive;
+  const bool nowEffectiveFocused = IsWindowFocused();
+  if (event.reason == WindowLifecycleEvent::Reason::FocusLost ||
+      event.reason == WindowLifecycleEvent::Reason::Minimized ||
+      event.reason == WindowLifecycleEvent::Reason::OverlayOpened) {
+    ClearHeldInputs();
+  }
+  if (nowEffectiveFocused != wasEffectiveFocused) {
+    Dispatch(onWindowFocusChanged_, nowEffectiveFocused, std::string(WindowLifecycleReasonToString(event.reason)));
+  }
+}
+
 bool InputSystem::IsKeyDown(const std::string& key) const {
   if (registry_) {
     const auto* viewport = registry_->TryGet<ViewportInfo>();
@@ -266,7 +290,7 @@ bool InputSystem::IsKeyPressed(const std::string& key) const {
     const auto* viewport = registry_->TryGet<ViewportInfo>();
     if (viewport && !viewport->isFocused) return false;
   }
-  return MatchesSet(key, pressedKeys_);
+  return MatchesSet(key, simEdgePhase_ ? simPressedKeys_ : pressedKeys_);
 }
 
 bool InputSystem::IsKeyReleased(const std::string& key) const {
@@ -274,7 +298,7 @@ bool InputSystem::IsKeyReleased(const std::string& key) const {
     const auto* viewport = registry_->TryGet<ViewportInfo>();
     if (viewport && !viewport->isFocused) return false;
   }
-  return MatchesSet(key, releasedKeys_);
+  return MatchesSet(key, simEdgePhase_ ? simReleasedKeys_ : releasedKeys_);
 }
 
 bool InputSystem::MatchesSet(const std::string& key, const std::unordered_set<std::string>& set) const {
@@ -301,7 +325,7 @@ bool InputSystem::IsGamepadButtonPressed(const std::string& button) const {
     const auto* viewport = registry_->TryGet<ViewportInfo>();
     if (viewport && !viewport->isFocused) return false;
   }
-  return MatchesGamepadSet(button, pressedGamepadButtons_);
+  return MatchesGamepadSet(button, simEdgePhase_ ? simPressedGamepadButtons_ : pressedGamepadButtons_);
 }
 
 bool InputSystem::IsGamepadButtonReleased(const std::string& button) const {
@@ -309,7 +333,7 @@ bool InputSystem::IsGamepadButtonReleased(const std::string& button) const {
     const auto* viewport = registry_->TryGet<ViewportInfo>();
     if (viewport && !viewport->isFocused) return false;
   }
-  return MatchesGamepadSet(button, releasedGamepadButtons_);
+  return MatchesGamepadSet(button, simEdgePhase_ ? simReleasedGamepadButtons_ : releasedGamepadButtons_);
 }
 
 bool InputSystem::IsGamepadConnected() const { return !connectedGamepads_.empty() || SDL_HasGamepad(); }
@@ -731,7 +755,8 @@ bool InputSystem::IsMousePressed(const int btn) const {
     const auto* viewport = registry_->TryGet<ViewportInfo>();
     if (viewport && !viewport->isHovered) return false;
   }
-  return btn > 0 && pressedMouseButtons_.find(btn) != pressedMouseButtons_.end();
+  const auto& set = simEdgePhase_ ? simPressedMouseButtons_ : pressedMouseButtons_;
+  return btn > 0 && set.find(btn) != set.end();
 }
 
 bool InputSystem::IsMouseReleased(const int btn) const {
@@ -739,7 +764,8 @@ bool InputSystem::IsMouseReleased(const int btn) const {
     const auto* viewport = registry_->TryGet<ViewportInfo>();
     if (viewport && !viewport->isHovered) return false;
   }
-  return btn > 0 && releasedMouseButtons_.find(btn) != releasedMouseButtons_.end();
+  const auto& set = simEdgePhase_ ? simReleasedMouseButtons_ : releasedMouseButtons_;
+  return btn > 0 && set.find(btn) != set.end();
 }
 
 void InputSystem::Bind(const std::string& action, const std::string& key) {

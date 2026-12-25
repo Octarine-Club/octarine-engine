@@ -46,6 +46,7 @@
 #include "Events/MouseWheelEvent.h"
 #include "Game/GameConfig.h"
 #include "Game/UserSettings.h"
+#include "General/CrashHandler.h"
 #include "General/Logger.h"
 #include "General/PerfUtils.h"
 #include "General/Rect.h"
@@ -415,7 +416,21 @@ bool ShouldDumpCatalogEnv() {
 #endif
 }
 
-void SetupAssetCatalogAndPak(Registry& registry, AssetManager& assetManager, sol::state& lua,
+bool CheckFileLogEnv() {
+#ifdef _MSC_VER
+  char* env = nullptr;
+  size_t len = 0;
+  const bool found = _dupenv_s(&env, &len, "OCTARINE_FILE_LOG") == 0 && env != nullptr;
+  const std::string val = found ? std::string(env) : std::string();
+  free(env);
+  return val == "1" || val == "true";
+#else
+  const char* env = std::getenv("OCTARINE_FILE_LOG");
+  return env != nullptr && (std::string_view(env) == "1" || std::string_view(env) == "true");
+#endif
+}
+
+bool SetupAssetCatalogAndPak(Registry& registry, AssetManager& assetManager, sol::state& lua,
                              const GameConfig& gameConfig, bool useManifest) {
   assetManager.LoadGameConfig(gameConfig);
 
@@ -441,13 +456,54 @@ void SetupAssetCatalogAndPak(Registry& registry, AssetManager& assetManager, sol
     }
   }
 
-  assetManager.GetCatalog().Build(assetManager.GetBasePath(), lua, gameConfig, allowManifest, activePak);
+  const bool built =
+      assetManager.GetCatalog().Build(assetManager.GetBasePath(), lua, gameConfig, allowManifest, activePak);
+  if (!built) {
+    return false;
+  }
   if (ShouldDumpCatalogEnv()) {
     assetManager.GetCatalog().DumpToLog();
   }
   assetManager.GetCatalog().InstallLuaIdTable(lua);
+  return true;
 }
 }  // namespace
+
+void Game::SetFatalErrorMessage(std::string title, std::string detail) {
+  if (fatal_error_detail_.empty()) {
+    fatal_error_title_ = std::move(title);
+    fatal_error_detail_ = std::move(detail);
+  }
+  has_fatal_error_ = true;
+}
+
+void Game::InstallDiagnosticsForSession(const std::string& saveDataPath, const GameConfig& gameConfig) {
+  if (!bake_mode_ && !saveDataPath.empty() && (!headless_ || force_file_log_ || CheckFileLogEnv())) {
+    Logger::AttachFileSink(saveDataPath);
+  }
+  if (!bake_mode_ && !IsUiPreviewMode() && !saveDataPath.empty() && (!headless_ || force_crash_handler_)) {
+    std::string buildVersion = "octarine";
+    if (const auto iniBytes = ReadProjectIniBytes(gameConfig, registry_->TryGet<AssetPak>())) {
+      const auto ini = octarine::project::ProjectIni::Parse(*iniBytes);
+      if (!ini.version_name.empty()) {
+        buildVersion = ini.version_name;
+      }
+    }
+    octarine::CrashHandler::Install(saveDataPath, buildVersion);
+  }
+}
+
+void Game::ApplyRuntimeOverrides(GameConfig& gameConfig) const {
+  if (headless_) {
+    ApplyHeadlessOptions(gameConfig.GetEngineOptions());
+  }
+  if (const auto envBackend = CheckRendererBackendEnv()) {
+    gameConfig.GetEngineOptions().rendererBackend = *envBackend;
+  }
+  if (renderer_backend_override_.has_value()) {
+    gameConfig.GetEngineOptions().rendererBackend = *renderer_backend_override_;
+  }
+}
 
 bool Game::Initialize(const std::string& assetPath) {
   if (!headless_) {
@@ -459,6 +515,7 @@ bool Game::Initialize(const std::string& assetPath) {
   initial_error_seq_ = Logger::ErrorSequence();
 
   if (!runtime_.InitSubsystems(headless_)) {
+    SetFatalErrorMessage("Startup Error", "Failed to initialize SDL video, font, or core subsystems.");
     return false;
   }
 
@@ -473,24 +530,43 @@ bool Game::Initialize(const std::string& assetPath) {
   const bool projectLoaded = LoadProjectConfig(*registry_, gameConfig, effectivePath, use_manifest_);
 
   const std::string saveDataPath = GetSaveDataPath();
+#ifdef OCTARINE_SHIPPED
+  const bool enforceSingleInstance =
+      !headless_ && !bake_mode_ && !IsUiPreviewMode() && !allow_multiple_instances_ && !saveDataPath.empty();
+  if (enforceSingleInstance && !instance_lock_.TryAcquire(saveDataPath)) {
+    if (instance_lock_.LastAcquireResult() == octarine::InstanceLock::AcquireResult::AlreadyRunning) {
+      exited_already_running_ = true;
+      Logger::Info("Another instance is already running for save directory: " + saveDataPath);
+      return false;
+    }
+    Logger::Warn("Single-instance lock could not be acquired due to I/O error; continuing startup.");
+  }
+#endif
+  InstallDiagnosticsForSession(saveDataPath, gameConfig);
+
   InitUserSettings(*registry_, gameConfig, saveDataPath);
   registry_->Set<octarine::SaveStore>(octarine::SaveStore(saveDataPath));
 
   if (!projectLoaded) {
     Logger::Error("Failed to load project from path: '" + effectivePath + "'. A valid project directory containing " +
                   GameConfig::kConfigFileName + " is required.");
+#if defined(OCTARINE_SHIPPED) && !defined(OCTARINE_ALLOW_LOOSE_ASSETS)
+    SetFatalErrorMessage("Missing or Corrupt Game Data", std::string("Could not load ") + AssetPak::kDefaultFilename +
+                                                             " containing " + GameConfig::kConfigFileName + " from:\n" +
+                                                             effectivePath +
+                                                             "\n\nTry verifying game files or reinstalling.");
+#else
+    SetFatalErrorMessage("Missing Game Configuration",
+                         std::string("Failed to load ") + GameConfig::kConfigFileName + " from:\n" + effectivePath);
+#endif
     return false;
   }
 
-  if (headless_) {
-    ApplyHeadlessOptions(gameConfig.GetEngineOptions());
+  if (auto* userSettings = registry_->TryGet<octarine::UserSettings>()) {
+    game_module::InvokeOnPreWindowCreate(*registry_, gameConfig, *userSettings);
   }
-  if (const auto envBackend = CheckRendererBackendEnv()) {
-    gameConfig.GetEngineOptions().rendererBackend = *envBackend;
-  }
-  if (renderer_backend_override_.has_value()) {
-    gameConfig.GetEngineOptions().rendererBackend = *renderer_backend_override_;
-  }
+
+  ApplyRuntimeOverrides(gameConfig);
 
   if (!CreateWindowAndScene(projectLoaded)) {
     return false;
@@ -646,6 +722,9 @@ bool Game::CreateWindowAndScene(bool projectLoaded) {
   const RendererBackend backend = gameConfig.GetEngineOptions().rendererBackend;
   const bool hasProjectIcon = projectLoaded && HasProjectWindowIcon(*registry_, gameConfig);
   if (!runtime_.CreateWindow(title, initialWidth, initialHeight, headless_, resizable, !hasProjectIcon, backend)) {
+    SetFatalErrorMessage("Graphics Initialization Error",
+                         "Failed to create the application window or graphics renderer. Please check your graphics "
+                         "drivers and display settings.");
     return false;
   }
 
@@ -658,7 +737,12 @@ bool Game::CreateWindowAndScene(bool projectLoaded) {
     runtime_.ApplyDefaultWindowIcon();
   }
 
-  return renderer_->CreateScene(runtime_.SdlRenderer(), gameConfig.windowWidth, gameConfig.windowHeight);
+  if (!renderer_->CreateScene(runtime_.SdlRenderer(), gameConfig.windowWidth, gameConfig.windowHeight)) {
+    SetFatalErrorMessage("Graphics Initialization Error",
+                         "Failed to allocate the off-screen scene render target. Your GPU may be out of memory.");
+    return false;
+  }
+  return true;
 }
 
 std::string Game::GetProjectPath() const {
@@ -780,7 +864,7 @@ void ShutdownRendererAndRuntime(EngineRuntime& runtime, Renderer* renderer) {
   if (runtime.SdlRenderer() != nullptr && renderer != nullptr) {
     renderer->DestroyScene();
   }
-  if (runtime.SdlRenderer() != nullptr || runtime.Window() != nullptr) {
+  if (runtime.HasInitializedSubsystems()) {
     runtime.Shutdown();
   }
 }
@@ -793,6 +877,25 @@ bool ShouldAbortAfterTick(const bool quitOnError, const bool headless, const uin
   return sceneLoader != nullptr && sceneLoader->LastLoadFailed() && (quitOnError || headless);
 }
 }  // namespace
+
+void Game::ReleaseRendererAndRegistryResources() {
+  if (renderer_ != nullptr) {
+    renderer_->SetMaterialRegistry(nullptr);
+  }
+  if (!registry_) {
+    return;
+  }
+  if (auto* materials = registry_->TryGet<MaterialRegistry>()) {
+    materials->DestroyAll();
+  }
+  if (auto* ctx = registry_->TryGet<EngineContext>(); ctx != nullptr && ctx->mixer != nullptr) {
+    MIX_StopAllTracks(ctx->mixer, 0);
+  }
+  if (auto* assetManager = registry_->TryGet<AssetManager>()) {
+    assetManager->ClearAssets();
+    assetManager->SetAssetPak(nullptr);
+  }
+}
 
 void Game::Destroy() {
   if (is_destroyed_) {
@@ -830,14 +933,7 @@ void Game::Destroy() {
   // SDL_Quit so any remaining sol::* refs in engine or downstream octarine_game_module singletons
   // or systems safely call luaL_unref on a live lua_State*, and SDL-backed systems can destroy
   // their handles while SDL is still live.
-  if (renderer_ != nullptr) {
-    renderer_->SetMaterialRegistry(nullptr);
-  }
-  if (registry_) {
-    if (auto* materials = registry_->TryGet<MaterialRegistry>()) {
-      materials->DestroyAll();
-    }
-  }
+  ReleaseRendererAndRegistryResources();
   frame_loop_.reset();
   scene_loader_.reset();
   registry_.reset();
@@ -849,8 +945,11 @@ void Game::Destroy() {
   }
 
   // Free the off-screen scene target while the SDL renderer is still live (EngineRuntime owns
-  // the ImGui backend + window/renderer destroy + SDL_Quit, in that order).
+  // the ImGui backend + window/renderer destroy + TTF_Quit + SDL_Quit, in that order).
   ShutdownRendererAndRuntime(runtime_, renderer_.get());
+  game_module::InvokeOnShutdown();
+  octarine::CrashHandler::Uninstall();
+  instance_lock_.Release();
 }
 
 void Game::Run() {
@@ -1107,6 +1206,8 @@ SystemId Game::SetupLuaBindingsAndCatalog(GameConfig& gameConfig) {
   }
 
   auto scriptSystem = registry_->RegisterSystem<ScriptComponent>(ScriptSystem());
+  auto scriptPresentation = registry_->RegisterSystem<ScriptComponent>(ScriptPresentationSystem());
+  registry_->SetPhase(scriptPresentation, SystemPhase::Presentation);
   auto& inputSystem = engine_bootstrap::InstallInputSystem(*registry_, event_bus_);
   InstallUIButtonSystem(*registry_, event_bus_);
   engine_bootstrap::RegisterAllComponentBindings();
@@ -1129,7 +1230,13 @@ SystemId Game::SetupLuaBindingsAndCatalog(GameConfig& gameConfig) {
 
   auto& assetManager = registry_->Get<AssetManager>();
   if (gameConfig.HasLoadedConfig()) {
-    SetupAssetCatalogAndPak(*registry_, assetManager, lua, gameConfig, use_manifest_);
+    if (!SetupAssetCatalogAndPak(*registry_, assetManager, lua, gameConfig, use_manifest_)) {
+      Logger::Error("Failed to build asset catalog from project/manifest.");
+      SetFatalErrorMessage("Asset Catalog Error",
+                           "Failed to load the asset manifest. The installation may be incomplete or corrupted.");
+      s_is_running_ = false;
+      return scriptSystem.Id();
+    }
   }
 
 #ifndef OCTARINE_SHIPPED
@@ -1156,10 +1263,11 @@ void Game::RegisterRenderAndAudioSystems(const SystemId scriptSystemId) {
 #else
   constexpr bool isUiPreviewMode = false;
 #endif
-  if (gameConfig.HasLoadedConfig() && !isUiPreviewMode) {
+  if (gameConfig.HasLoadedConfig() && !isUiPreviewMode && !has_fatal_error_) {
     if (!LoadGame(lua, assetManager, gameConfig) || (scene_loader_ && scene_loader_->LastLoadFailed()) ||
         (quit_on_error_ && Logger::ErrorSequence() > initial_error_seq_)) {
-      has_fatal_error_ = true;
+      SetFatalErrorMessage("Scene Load Error",
+                           "Failed to load the initial game scene. Check the engine log for details.");
       s_is_running_ = false;
     }
   }
@@ -1218,6 +1326,14 @@ void Game::RegisterRenderAndAudioSystems(const SystemId scriptSystemId) {
   registry_->Order(spatialAudio).After(transform).After(listenerTransform).After(audioCulling).After(audioSystem);
   registry_->Order(doppler).After(transform).After(listenerTransform).After(audioCulling).After(audioSystem);
   registry_->Order(cameraFollow).After(transform).After(scriptSystemId);
+
+  for (const SystemId id :
+       {audioSystem.Id(), listenerTransform.Id(), audioCulling.Id(), spatialAudio.Id(), doppler.Id(), cameraFollow.Id(),
+        uiLayout.Id(), tilemapRender.Id(), renderSprite.Id(), renderUISprite.Id(), renderUIPrimitive.Id(),
+        renderText.Id(), renderSquare.Id(), renderCircle.Id(), renderLine.Id(), renderTriangle.Id(), renderCapsule.Id(),
+        renderColorGrid.Id()}) {
+    registry_->SetPhase(id, SystemPhase::Presentation);
+  }
 
   if (renderer_ != nullptr) {
     game_module::InvokeRegisterRenderPasses(*registry_, *renderer_);

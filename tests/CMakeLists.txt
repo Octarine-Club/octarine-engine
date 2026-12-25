@@ -15,7 +15,10 @@ function(octarine_apply_test_warnings TARGET)
         else ()
             target_compile_options(${TARGET} PRIVATE $<IF:$<CONFIG:Debug>,,/WX>)
         endif ()
-        target_compile_options(${TARGET} PRIVATE $<IF:$<CONFIG:Debug>,,/arch:AVX2>)
+        target_compile_options(${TARGET} PRIVATE /fp:precise)
+        if (OCTARINE_ARCH_FLAG)
+            target_compile_options(${TARGET} PRIVATE $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_ARCH_FLAG}>)
+        endif ()
     else ()
         target_compile_options(${TARGET} PRIVATE -Wall -Wextra)
         if (OCTARINE_WARNINGS_AS_ERRORS)
@@ -23,13 +26,18 @@ function(octarine_apply_test_warnings TARGET)
         else ()
             target_compile_options(${TARGET} PRIVATE $<IF:$<CONFIG:Debug>,,-Werror>)
         endif ()
-        if (ANDROID)
-            target_compile_options(${TARGET} PRIVATE $<IF:$<CONFIG:Debug>,,-ffast-math>)
-        else ()
-            target_compile_options(${TARGET} PRIVATE
-                    $<IF:$<CONFIG:Debug>,,${OCTARINE_ARCH_FLAG} -ffast-math>
-                    $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_COMPILER_WORKAROUND_FLAGS}>
-            )
+        target_compile_options(${TARGET} PRIVATE
+                -ffp-contract=off
+                $<$<NOT:$<CONFIG:Debug>>:-fno-math-errno>
+                $<$<NOT:$<CONFIG:Debug>>:-fno-trapping-math>
+        )
+        if (NOT ANDROID)
+            if (OCTARINE_ARCH_FLAG)
+                target_compile_options(${TARGET} PRIVATE $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_ARCH_FLAG}>)
+            endif ()
+            if (OCTARINE_COMPILER_WORKAROUND_FLAGS)
+                target_compile_options(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:${OCTARINE_COMPILER_WORKAROUND_FLAGS}>")
+            endif ()
         endif ()
         target_compile_options(${TARGET} PRIVATE
                 $<$<NOT:$<CONFIG:Debug>>:-ffunction-sections>
@@ -155,6 +163,9 @@ set(OCTARINE_CORE_TEST_FILES
         SaveEnvelopeTest.cpp
         SaveStoreTest.cpp
         FileWatcherTest.cpp
+        LoggerTest.cpp
+        InstanceLockTest.cpp
+        CrashHandlerTest.cpp
 )
 
 add_executable(OctarineCoreTests TestRunnerMain.cpp ${OCTARINE_CORE_TEST_FILES})
@@ -178,6 +189,7 @@ endforeach ()
 
 set(OCTARINE_ENGINE_TEST_FILES
         GameplaySystemsTest.cpp
+        FrameLoopTimingTest.cpp
         AudioSystemsTest.cpp
         InputSystemTest.cpp
         LayoutInvariantsTest.cpp
@@ -240,6 +252,7 @@ set(_octarine_shipped_test_sources
         "${PROJECT_SOURCE_DIR}/src/AssetManager/FontStore.cpp"
         "${PROJECT_SOURCE_DIR}/src/AssetManager/GlyphAtlas.cpp"
         "${PROJECT_SOURCE_DIR}/src/AssetManager/TextureStore.cpp"
+        "${PROJECT_SOURCE_DIR}/src/Engine/EngineRuntime.cpp"
         "${PROJECT_SOURCE_DIR}/src/Game/GameConfig.cpp"
         "${PROJECT_SOURCE_DIR}/src/General/IniParser.cpp"
         "${PROJECT_SOURCE_DIR}/src/General/Logger.cpp"
@@ -289,6 +302,16 @@ octarine_add_test(OctarineShippedPakSmokeTest ShippedPakSmokeTest
         INCLUDES "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests"
         LIBS octarine_assets_shipped_test
 )
+
+if (NOT ANDROID AND NOT OCTARINE_SHIPPED)
+    add_test(NAME HeadlessMissingProjectExitsFast
+            COMMAND $<TARGET_FILE:${PROJECT_NAME}> --headless "${CMAKE_CURRENT_BINARY_DIR}/nonexistent_project_dir_xyz"
+    )
+    set_tests_properties(HeadlessMissingProjectExitsFast PROPERTIES
+            WILL_FAIL TRUE
+            TIMEOUT 5
+    )
+endif ()
 
 # -----------------------------------------------------------------------------
 # Optional Downstream Game Module Tests + Unified Meta-Target

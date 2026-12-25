@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -10,6 +11,13 @@ class Registry;
 
 // Index of a registered system in Registry.
 using SystemId = std::size_t;
+
+// Execution phase for registered systems. Simulation systems run on fixed or time-scaled
+// simulation ticks; Presentation systems run once per rendered frame with clamped frame dt.
+enum class SystemPhase : std::uint8_t {
+  Simulation = 0,
+  Presentation = 1,
+};
 
 // Handle to a registered system providing system ID and functor access.
 template <typename StoredFunc>
@@ -50,7 +58,9 @@ inline std::string PrettifyTypeName(const char* raw) {
 struct RegisteredSystem {
   std::string name;
   std::function<void(const Registry&)> update;
+  SystemPhase phase = SystemPhase::Simulation;
 
   [[nodiscard]] const std::string& GetName() const { return name; }
+  [[nodiscard]] SystemPhase GetPhase() const noexcept { return phase; }
   void Update(const Registry& registry) const { update(registry); }
 };

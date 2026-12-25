@@ -5,16 +5,22 @@
 #include <sol/sol.hpp>
 #include <string>
 
+#include "Components/UIButtonComponent.h"
 #include "Components/ViewportInfo.h"
 #include "ECS/Registry.h"
+#include "Engine/FrameLoop.h"
+#include "Engine/GameModuleHooks.h"
 #include "EventBus/EventBus.h"
 #include "Events/GamepadButtonEvent.h"
 #include "Events/KeyInputEvent.h"
 #include "Events/MouseInputEvent.h"
 #include "Events/MouseWheelEvent.h"
+#include "Events/WindowLifecycleEvent.h"
 #include "Game/GameConfig.h"
+#include "Game/UserSettings.h"
 #include "Lua/Bindings/InputSystemLuaBinding.h"
 #include "Systems/InputSystem.h"
+#include "Systems/UIButtonSystem.h"
 #include "TestHarness.h"
 
 using octarine::test::Check;
@@ -545,6 +551,208 @@ void TestUnbindBranchesAndLuaCoverage() {
   inputSystem.ResetLuaState();
 }
 
+void TestClearHeldInputsAndWindowLifecycle() {
+  sol::state lua;
+  lua.open_libraries(sol::lib::base, sol::lib::table);
+
+  auto eventBus = std::make_unique<EventBus>();
+  Registry registry;
+  SetupRegistry(registry);
+
+  InputSystem inputSystem;
+  inputSystem.SubscribeToEvents(eventBus, &registry);
+  UIButtonSystem uiButtons;
+  uiButtons.Init(&registry, eventBus);
+
+  const Entity btnEntity = registry.CreateEntity();
+  UIButtonComponent initialBtn{};
+  initialBtn.isHovered = true;
+  initialBtn.isPressed = true;
+  registry.AddComponent<UIButtonComponent>(btnEntity, initialBtn);
+
+  inputSystem.BindKey("raise", "space");
+  inputSystem.BindGamepad("raise", "rt");
+
+  const auto scriptRes = lua.safe_script(R"(
+    key_down_count = 0
+    focus_events = {}
+    function on_key(k)
+      key_down_count = key_down_count + 1
+    end
+    function on_focus(focused, reason)
+      table.insert(focus_events, { focused = focused, reason = reason })
+    end
+  )");
+  Check(scriptRes.valid(), "Focus lifecycle Lua callbacks loaded");
+  inputSystem.AddOnKeyDown(lua["on_key"]);
+  inputSystem.AddOnWindowFocusChanged(lua["on_focus"]);
+
+  // Press keyboard, mouse, gamepad, trigger, and wheel before losing focus
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
+  SDL_MouseButtonEvent btnDown{};
+  btnDown.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+  btnDown.button = SDL_BUTTON_LEFT;
+  eventBus->EmitEvent<MouseInputEvent>(btnDown);
+  eventBus->EmitEvent<GamepadButtonEvent>(0, SDL_GAMEPAD_BUTTON_SOUTH, "south", true);
+  inputSystem.SetGamepadAxis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.80f);
+  eventBus->EmitEvent<MouseWheelEvent>(1.5f, -2.0f);
+
+  Check(inputSystem.IsKeyDown("space"), "space held before focus loss");
+  Check(inputSystem.IsMouseDown(SDL_BUTTON_LEFT), "left mouse held before focus loss");
+  Check(inputSystem.IsGamepadButtonDown("south"), "south held before focus loss");
+  Check(inputSystem.IsGamepadButtonDown("rt"), "rt latched before focus loss");
+  CheckEq(lua["key_down_count"].get<int>(), 1, "on_key fired once before focus loss");
+
+  // Focus lost clears all held/edge inputs and UI button state, but preserves bindings and callbacks
+  eventBus->EmitEvent<WindowLifecycleEvent>(false, false, false, false, WindowLifecycleEvent::Reason::FocusLost);
+  Check(!inputSystem.IsWindowFocused(), "InputSystem reports unfocused after FocusLost");
+  Check(!inputSystem.IsKeyDown("space"), "space cleared on FocusLost");
+  Check(!inputSystem.IsKeyPressed("space"), "space pressed edge cleared on FocusLost");
+  Check(!inputSystem.IsMouseDown(SDL_BUTTON_LEFT), "mouse button cleared on FocusLost");
+  Check(!inputSystem.IsGamepadButtonDown("south"), "gamepad button cleared on FocusLost");
+  Check(!inputSystem.IsGamepadButtonDown("rt"), "rt cleared on FocusLost");
+  CheckEq(inputSystem.WheelDx(), 0.0f, "wheelDx cleared on FocusLost");
+  CheckEq(inputSystem.WheelDy(), 0.0f, "wheelDy cleared on FocusLost");
+  const auto& btn = registry.GetComponent<UIButtonComponent>(btnEntity);
+  Check(!btn.isHovered && !btn.isPressed, "UIButton hover/pressed cleared on FocusLost");
+  Check(inputSystem.GetActionKeyBindings("raise") == std::vector<std::string>{"space"},
+        "Action key bindings preserved across ClearHeldInputs");
+  Check(inputSystem.GetActionGamepadBindings("raise") == std::vector<std::string>{"rt"},
+        "Action gamepad bindings preserved across ClearHeldInputs");
+
+  // Focus regained: Lua callback still fires and trigger hysteresis was cleanly reset
+  eventBus->EmitEvent<WindowLifecycleEvent>(true, false, false, false, WindowLifecycleEvent::Reason::FocusGained);
+  Check(inputSystem.IsWindowFocused(), "InputSystem reports focused after FocusGained");
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true);
+  CheckEq(lua["key_down_count"].get<int>(), 2, "on_key Lua callback preserved across ClearHeldInputs");
+  Check(inputSystem.IsActionDown("raise"), "Action binding still triggers after FocusGained");
+
+  // Trigger at 0.40 is between release (0.35) and press (0.45): must NOT latch if hysteresis was reset
+  inputSystem.SetGamepadAxis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.40f);
+  Check(!inputSystem.IsGamepadButtonDown("rt"), "Trigger hysteresis reset prevents false hold at 0.40");
+  inputSystem.SetGamepadAxis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.50f);
+  Check(inputSystem.IsGamepadButtonPressed("rt"), "Trigger cleanly presses at 0.50 after reset");
+
+  // Overlay activation also clears held inputs and updates focus
+  eventBus->EmitEvent<WindowLifecycleEvent>(true, false, false, true, WindowLifecycleEvent::Reason::OverlayOpened);
+  Check(!inputSystem.IsWindowFocused(), "OverlayOpened marks effective focus false");
+  Check(!inputSystem.IsKeyDown("space"), "OverlayOpened clears held space key");
+
+  const sol::table events = lua["focus_events"];
+  CheckEq(events.size(), static_cast<size_t>(3), "3 effective focus transitions recorded");
+  Check(!events[1].get<sol::table>()["focused"].get<bool>(), "Event 1: focused=false");
+  CheckEq(events[1].get<sol::table>()["reason"].get<std::string>(), std::string("focus_lost"), "Event 1: focus_lost");
+  Check(events[2].get<sol::table>()["focused"].get<bool>(), "Event 2: focused=true");
+  CheckEq(events[2].get<sol::table>()["reason"].get<std::string>(), std::string("focus_gained"),
+          "Event 2: focus_gained");
+  Check(!events[3].get<sol::table>()["focused"].get<bool>(), "Event 3: focused=false on overlay");
+  CheckEq(events[3].get<sol::table>()["reason"].get<std::string>(), std::string("overlay_opened"),
+          "Event 3: overlay_opened");
+
+  // ResetLuaState clears on_window_focus_changed callbacks
+  inputSystem.ResetLuaState();
+  eventBus->EmitEvent<WindowLifecycleEvent>(true, false, false, false, WindowLifecycleEvent::Reason::OverlayClosed);
+  CheckEq(events.size(), static_cast<size_t>(3), "ResetLuaState cleared on_window_focus_changed callbacks");
+}
+
+void TestBackgroundMutePreservesAudioEnabledAndUserSettings() {
+  EngineOptions options{};
+  options.audioEnabled = true;
+  options.masterVolume = 0.75F;
+  options.muteInBackground = true;
+
+  CheckEq(FrameLoop::ComputeEffectiveMasterGain(options, true, false), 0.75F, "Focused window plays at masterVolume");
+  CheckEq(FrameLoop::ComputeEffectiveMasterGain(options, false, false), 0.0F,
+          "Unfocused window mutes when muteInBackground=true");
+  CheckEq(FrameLoop::ComputeEffectiveMasterGain(options, true, true), 0.0F,
+          "Minimized window mutes when muteInBackground=true");
+
+  // options.audioEnabled must remain untouched so SaveUserSettings() never persists audioMuted=true
+  Check(options.audioEnabled, "Background mute does not mutate options.audioEnabled");
+  octarine::UserSettings settings{};
+  settings.masterVolume = options.masterVolume;
+  settings.audioMuted = !options.audioEnabled;
+  Check(!settings.audioMuted, "UserSettings.audioMuted stays false when muted only for background");
+  const auto roundTripped = octarine::UserSettings::Parse(settings.Serialize());
+  Check(!roundTripped.audioMuted, "Serialized UserSettings keeps audioMuted=false");
+
+  // Disabling muteInBackground lets audio continue playing while unfocused/minimized
+  options.muteInBackground = false;
+  CheckEq(FrameLoop::ComputeEffectiveMasterGain(options, false, true), 0.75F,
+          "muteInBackground=false preserves masterVolume when unfocused/minimized");
+
+  // Explicit user mute still silences regardless of focus
+  options.audioEnabled = false;
+  CheckEq(FrameLoop::ComputeEffectiveMasterGain(options, true, false), 0.0F,
+          "audioEnabled=false silences mixer even when focused");
+}
+
+void TestGameModuleLifecycleHooks() {
+  // Ensure clean default no-op state
+  game_module::SetPreInitHook(nullptr);
+  game_module::SetPreWindowCreateHook(nullptr);
+  game_module::SetFrameTickHook(nullptr);
+  game_module::SetShutdownHook(nullptr);
+
+  Registry registry;
+  GameConfig config;
+  octarine::UserSettings settings;
+  Check(game_module::InvokeOnPreInit(false, false), "Default OnPreInit returns true");
+  game_module::InvokeOnPreWindowCreate(registry, config, settings);
+  game_module::InvokeOnFrameTick(registry, 0.016F);
+  game_module::InvokeOnShutdown();
+
+  static bool sPreInitSawHeadless = false;
+  static bool sPreInitSawBake = false;
+  static bool sPreWindowCalled = false;
+  static int sFrameTickCount = 0;
+  static float sLastFrameTickDt = 0.0F;
+  static bool sShutdownCalled = false;
+
+  sPreInitSawHeadless = false;
+  sPreInitSawBake = false;
+  sPreWindowCalled = false;
+  sFrameTickCount = 0;
+  sLastFrameTickDt = 0.0F;
+  sShutdownCalled = false;
+
+  game_module::SetPreInitHook([](const bool headless, const bool bakeMode) -> bool {
+    sPreInitSawHeadless = headless;
+    sPreInitSawBake = bakeMode;
+    return false;
+  });
+  game_module::SetPreWindowCreateHook([](Registry&, GameConfig&, octarine::UserSettings& s) {
+    sPreWindowCalled = true;
+    s.windowWidth = 1600;
+  });
+  game_module::SetFrameTickHook([](Registry&, const float realDt) {
+    ++sFrameTickCount;
+    sLastFrameTickDt = realDt;
+  });
+  game_module::SetShutdownHook([]() { sShutdownCalled = true; });
+
+  Check(!game_module::InvokeOnPreInit(true, false), "Registered OnPreInit can return false to request clean exit");
+  Check(sPreInitSawHeadless && !sPreInitSawBake, "OnPreInit forwarded headless/bakeMode flags");
+
+  game_module::InvokeOnPreWindowCreate(registry, config, settings);
+  Check(sPreWindowCalled && settings.windowWidth == 1600, "OnPreWindowCreate ran with mutable UserSettings");
+
+  config.GetEngineOptions().isPaused = true;
+  game_module::InvokeOnFrameTick(registry, 0.025F);
+  CheckEq(sFrameTickCount, 1, "OnFrameTick hook fires even when isPaused=true");
+  Check(std::abs(sLastFrameTickDt - 0.025F) < 0.0001F, "OnFrameTick received realDt");
+
+  game_module::InvokeOnShutdown();
+  Check(sShutdownCalled, "OnShutdown hook fired");
+
+  // Restore default no-ops so other test suites are unaffected
+  game_module::SetPreInitHook(nullptr);
+  game_module::SetPreWindowCreateHook(nullptr);
+  game_module::SetFrameTickHook(nullptr);
+  game_module::SetShutdownHook(nullptr);
+  registry.ValidateInvariants();
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(InputSystemTest) {
@@ -558,5 +766,8 @@ OCTARINE_TEST_SUITE(InputSystemTest) {
   TestExplicitDeviceBindingsAndQuery();
   TestCanonicalGamepadNamesSetBindingsAndFocusGuard();
   TestUnbindBranchesAndLuaCoverage();
+  TestClearHeldInputsAndWindowLifecycle();
+  TestBackgroundMutePreservesAudioEnabledAndUserSettings();
+  TestGameModuleLifecycleHooks();
   return octarine::test::ReportSummary("OctarineInputSystemTest");
 }
