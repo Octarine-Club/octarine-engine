@@ -95,6 +95,7 @@ class Game : public LuaBindingContext {
   [[nodiscard]] bool IsQuitOnError() const { return quit_on_error_; }
   void SetLogFileEnabled(bool enabled) { force_file_log_ = enabled; }
   void SetAllowMultipleInstances(bool allow) { allow_multiple_instances_ = allow; }
+  void SetCrashHandlerEnabled(bool enabled) { force_crash_handler_ = enabled; }
   [[nodiscard]] bool ExitedForAlreadyRunning() const { return exited_already_running_; }
   void MarkFatalError() override { has_fatal_error_ = true; }
   [[nodiscard]] bool HasFatalError() const override { return has_fatal_error_; }
@@ -180,6 +181,9 @@ class Game : public LuaBindingContext {
   // Size + create the window and the off-screen scene target. Returns false (→ Initialize aborts)
   // on window or render-target creation failure.
   [[nodiscard]] bool CreateWindowAndScene(bool projectLoaded);
+  void InstallDiagnosticsForSession(const std::string& saveDataPath, const GameConfig& gameConfig);
+  void ApplyRuntimeOverrides(GameConfig& gameConfig) const;
+  void ReleaseRendererAndRegistryResources();
   // Headless instance method behind the static Bake(): wires the minimal singleton + Lua surface
   // the startup script touches, force-scans the catalog, runs the startup script (which validates
   // its scene references via the bake-mode asset globals), then writes the manifest. Returns false
@@ -199,6 +203,7 @@ class Game : public LuaBindingContext {
   bool quit_on_error_ = false;
   bool force_file_log_ = false;
   bool allow_multiple_instances_ = false;
+  bool force_crash_handler_ = false;
   bool exited_already_running_ = false;
   bool has_fatal_error_ = false;
   std::string fatal_error_title_{};

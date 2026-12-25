@@ -21,6 +21,7 @@ struct StartupCliArgs {
   bool quitOnError = false;
   bool logFile = false;
   bool allowMultipleInstances = false;
+  bool enableCrashHandler = false;
   bool noErrorDialog = false;
   int devListenPort = 0;  // 0 = disabled; >0 = bind on that TCP port
   std::optional<RendererBackend> rendererBackendOverride{};
@@ -124,6 +125,10 @@ bool TryConsumeBoolFlag(const std::string& currentArg, StartupCliArgs& out) {
   }
   if (currentArg == "--allow-multiple-instances") {
     out.allowMultipleInstances = true;
+    return true;
+  }
+  if (currentArg == "--enable-crash-handler") {
+    out.enableCrashHandler = true;
     return true;
   }
   if (currentArg == "--no-error-dialog") {
@@ -238,6 +243,45 @@ std::string FormatFatalDialogBody(const std::string& detail, const std::string& 
   }
   return body;
 }
+void ApplyCliOptionsToGame(Game& game, const StartupCliArgs& cli) {
+  game.SetStartupMode(cli.startupMode);
+  game.SetUseManifest(cli.useManifest);
+  game.SetHeadless(cli.headless);
+  if (cli.rendererBackendOverride.has_value()) {
+    game.SetRendererBackendOverride(*cli.rendererBackendOverride);
+  }
+  game.SetDevMode(cli.devMode);
+  game.SetQuitOnError(cli.quitOnError);
+  game.SetLogFileEnabled(cli.logFile);
+  game.SetAllowMultipleInstances(cli.allowMultipleInstances);
+  game.SetCrashHandlerEnabled(cli.enableCrashHandler);
+#ifndef OCTARINE_SHIPPED
+  game.SetDevListen(cli.devListenPort);
+  game.SetUiPreviewOptions(cli.uiPreviewOpts);
+#endif
+}
+
+int FinalizeMainExit(const StartupCliArgs& cli, const bool alreadyRunning, const bool runOk,
+                     const std::string& fatalTitle, const std::string& fatalDetail, const std::string& logPath) {
+  if (alreadyRunning) {
+    if (ShouldShowErrorDialog(cli)) {
+      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Already Running",
+                               "Another instance of this application is already running.", nullptr);
+    }
+    Logger::Flush();
+    Logger::Shutdown();
+    return 0;
+  }
+
+  if (!runOk && ShouldShowErrorDialog(cli)) {
+    const std::string body = FormatFatalDialogBody(fatalDetail, logPath);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, fatalTitle.c_str(), body.c_str(), nullptr);
+  }
+
+  Logger::Flush();
+  Logger::Shutdown();
+  return runOk ? 0 : 1;
+}
 }  // namespace
 
 // <SDL3/SDL_main.h> renames this main to SDL_main and supplies the real platform entry point. On
@@ -289,20 +333,7 @@ int main(const int argc, char* argv[]) {
 #endif
 
   Game game{};
-  game.SetStartupMode(cli.startupMode);
-  game.SetUseManifest(cli.useManifest);
-  game.SetHeadless(cli.headless);
-  if (cli.rendererBackendOverride.has_value()) {
-    game.SetRendererBackendOverride(*cli.rendererBackendOverride);
-  }
-  game.SetDevMode(cli.devMode);
-  game.SetQuitOnError(cli.quitOnError);
-  game.SetLogFileEnabled(cli.logFile);
-  game.SetAllowMultipleInstances(cli.allowMultipleInstances);
-#ifndef OCTARINE_SHIPPED
-  game.SetDevListen(cli.devListenPort);
-  game.SetUiPreviewOptions(cli.uiPreviewOpts);
-#endif
+  ApplyCliOptionsToGame(game, cli);
 
   const bool initOk = game.Initialize(cli.gamePath);
   if (initOk) {
@@ -315,22 +346,5 @@ int main(const int argc, char* argv[]) {
   const std::string logPath = Logger::GetLogFilePath();
   game.Destroy();
 
-  if (alreadyRunning) {
-    if (ShouldShowErrorDialog(cli)) {
-      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Already Running",
-                               "Another instance of this application is already running.", nullptr);
-    }
-    Logger::Flush();
-    Logger::Shutdown();
-    return 0;
-  }
-
-  if (!runOk && ShouldShowErrorDialog(cli)) {
-    const std::string body = FormatFatalDialogBody(fatalDetail, logPath);
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, fatalTitle.c_str(), body.c_str(), nullptr);
-  }
-
-  Logger::Flush();
-  Logger::Shutdown();
-  return runOk ? 0 : 1;
+  return FinalizeMainExit(cli, alreadyRunning, runOk, fatalTitle, fatalDetail, logPath);
 }

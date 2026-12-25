@@ -54,6 +54,9 @@ function(octarine_apply_target_flags NAME)
         if (OCTARINE_ARCH_FLAG)
             target_compile_options(${NAME} PRIVATE $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_ARCH_FLAG}>)
         endif ()
+        if (OCTARINE_GENERATE_SYMBOLS)
+            target_compile_options(${NAME} PRIVATE $<$<NOT:$<CONFIG:Debug>>:/Z7>)
+        endif ()
     else ()
         target_compile_options(${NAME} PRIVATE
                 -Wall
@@ -87,6 +90,13 @@ function(octarine_apply_target_flags NAME)
                 $<$<NOT:$<CONFIG:Debug>>:-fvisibility=hidden>
                 $<$<NOT:$<CONFIG:Debug>>:-fvisibility-inlines-hidden>
         )
+        if (OCTARINE_GENERATE_SYMBOLS)
+            if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang")
+                target_compile_options(${NAME} PRIVATE $<$<NOT:$<CONFIG:Debug>>:-gline-tables-only>)
+            else ()
+                target_compile_options(${NAME} PRIVATE $<$<NOT:$<CONFIG:Debug>>:-g1>)
+            endif ()
+        endif ()
     endif ()
 endfunction()
 

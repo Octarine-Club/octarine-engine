@@ -119,14 +119,43 @@ jobs:
         shell: bash
         run: |
           set -e
-          bin_dir="build/${{ matrix.preset }}/bin/release"
-          vcpkg_dir="build/${{ matrix.preset }}/vcpkg_installed"
+          build_dir="build/${{ matrix.preset }}"
+          bin_dir="${build_dir}/bin/release"
+          vcpkg_dir="${build_dir}/vcpkg_installed"
           staging="_sdk_staging"
           rm -rf "$staging"
           mkdir -p "$staging"
-          bin=$(find "$bin_dir" -maxdepth 1 -type f -name "OctarineEngine*" ! -name "*.so*" ! -name "*.dylib" | head -n 1)
+          bin=$(find "$bin_dir" -maxdepth 1 -type f -name "OctarineEngine*" ! -name "*.so*" ! -name "*.dylib" ! -name "*.debug" ! -name "*.pdb" | head -n 1)
           [ -n "$bin" ] || { echo "ERROR: engine binary not found in $bin_dir"; ls -la "$bin_dir"; exit 1; }
           cp "$bin" "$staging/OctarineEngine"
+
+          if [ "${{ matrix.flavor }}" = "ship" ]; then
+            sym_dir="${build_dir}/symbols"
+            rm -rf "$sym_dir"
+            mkdir -p "$sym_dir"
+            if [ "${{ matrix.platform }}" = "macos" ]; then
+              dsymutil "$bin" -o "${sym_dir}/OctarineEngine.dSYM"
+              strip -x -S "$staging/OctarineEngine"
+              bin_uuids=$(dwarfdump --uuid "$staging/OctarineEngine" | awk '{print $2}' | sort)
+              dsym_uuids=$(dwarfdump --uuid "${sym_dir}/OctarineEngine.dSYM" | awk '{print $2}' | sort)
+              [ -n "$bin_uuids" ] || { echo "ERROR: failed to read binary UUID"; exit 1; }
+              [ "$bin_uuids" = "$dsym_uuids" ] || {
+                echo "ERROR: dSYM UUID mismatch (bin='$bin_uuids' vs dsym='$dsym_uuids')"
+                exit 1
+              }
+            else
+              objcopy --only-keep-debug "$bin" "${sym_dir}/OctarineEngine.debug"
+              strip --strip-all "$staging/OctarineEngine"
+              bin_id=$(readelf -n "$staging/OctarineEngine" | awk '/Build ID:/ {print $3}')
+              sym_id=$(readelf -n "${sym_dir}/OctarineEngine.debug" | awk '/Build ID:/ {print $3}')
+              [ -n "$bin_id" ] || { echo "ERROR: failed to read ELF Build ID"; exit 1; }
+              [ "$bin_id" = "$sym_id" ] || {
+                echo "ERROR: ELF Build ID mismatch (bin='$bin_id' vs debug='$sym_id')"
+                exit 1
+              }
+            fi
+          fi
+
           for f in "$bin_dir"/*.so* "$bin_dir"/*.dylib; do
             [ -f "$f" ] && cp "$f" "$staging/" || true
           done
@@ -138,25 +167,45 @@ jobs:
             "-DVCPKG_INSTALLED_DIR=$vcpkg_dir" \
             -P scripts/run-licenses.cmake
           cp LICENSE "$staging/LICENSE"
-          cp "build/${{ matrix.preset }}/sbom.cdx.json" "$staging/sbom.cdx.json"
+          cp "${build_dir}/sbom.cdx.json" "$staging/sbom.cdx.json"
           test -s "$staging/LICENSE"
           test -s "$staging/THIRD_PARTY_LICENSES.txt"
           test -s "$staging/sbom.cdx.json"
+          leaked=$(find "$staging" \( -name "*.pdb" -o -name "*.dSYM" -o -name "*.debug" \) | head -n 1)
+          [ -z "$leaked" ] || { echo "ERROR: debug symbols leaked into player archive: $leaked"; exit 1; }
           tar -czf "OctarineEngine-sdk.tar.gz" -C "$staging" .
+          if tar -tzf "OctarineEngine-sdk.tar.gz" | grep -E '\.(pdb|dSYM|debug)(/|$)'; then
+            echo "ERROR: debug symbols leaked into OctarineEngine-sdk.tar.gz"
+            exit 1
+          fi
 
       - name: Archive SDK binary (Windows)
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $binDir = "build\${{ matrix.preset }}\bin\release"
-          $vcpkgDir = "build\${{ matrix.preset }}\vcpkg_installed"
+          $buildDir = "build\${{ matrix.preset }}"
+          $binDir = "$buildDir\bin\release"
+          $vcpkgDir = "$buildDir\vcpkg_installed"
           $staging = "_sdk_staging"
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $staging
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
           $bin = Get-ChildItem "$binDir\OctarineEngine*.exe" | Select-Object -First 1
           if (-not $bin) { Write-Error "Engine binary not found in $binDir"; exit 1 }
           Copy-Item $bin.FullName "$staging\OctarineEngine.exe"
+
+          if ("${{ matrix.flavor }}" -eq "ship") {
+            $symDir = "$buildDir\symbols"
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $symDir
+            New-Item -ItemType Directory -Force -Path $symDir | Out-Null
+            $pdb = Get-ChildItem "$binDir\OctarineEngine*.pdb" | Select-Object -First 1
+            if (-not $pdb -or $pdb.Length -eq 0) {
+              Write-Error "Expected non-empty PDB symbol file in $binDir for ship build"
+              exit 1
+            }
+            Copy-Item $pdb.FullName "$symDir\OctarineEngine.pdb"
+          }
+
           Get-ChildItem "$binDir\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "$staging\"
           $tripletDir = Get-ChildItem $vcpkgDir -Directory | Where-Object { $_.Name -ne 'vcpkg' } | Select-Object -First 1
           if (-not $tripletDir) { Write-Error "vcpkg triplet dir not found in $vcpkgDir"; exit 1 }
@@ -167,12 +216,17 @@ jobs:
             -P scripts/run-licenses.cmake
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item "LICENSE" "$staging\LICENSE"
-          Copy-Item "build\${{ matrix.preset }}\sbom.cdx.json" "$staging\sbom.cdx.json"
+          Copy-Item "$buildDir\sbom.cdx.json" "$staging\sbom.cdx.json"
           foreach ($req in @("$staging\LICENSE", "$staging\THIRD_PARTY_LICENSES.txt", "$staging\sbom.cdx.json")) {
             if (-not (Test-Path $req) -or (Get-Item $req).Length -eq 0) {
               Write-Error "Missing or empty license/SBOM file: $req"
               exit 1
             }
+          }
+          $leaked = Get-ChildItem -Path $staging -Recurse | Where-Object { $_.Name -match '\.(pdb|dSYM|debug)$' }
+          if ($leaked) {
+            Write-Error "Debug symbols leaked into player staging directory: $($leaked.FullName -join ', ')"
+            exit 1
           }
           Compress-Archive -Path "$staging\*" -DestinationPath "OctarineEngine-sdk.zip" -Force
 
@@ -183,6 +237,15 @@ jobs:
           path: OctarineEngine-sdk.*
           if-no-files-found: error
           retention-days: 1
+
+      - name: Upload debug symbols (private)
+        if: matrix.flavor == 'ship'
+        uses: actions/upload-artifact@v4
+        with:
+          name: OctarineEngine-symbols-${{ matrix.platform }}-${{ matrix.flavor }}
+          path: build/${{ matrix.preset }}/symbols/
+          if-no-files-found: error
+          retention-days: 90
 
   # Build and smoke-test the standalone offline shader toolchain bundle (zero runtime compiler deps
   # in shipping engine binaries). Runs in parallel with `sdk` on v* tag pushes.

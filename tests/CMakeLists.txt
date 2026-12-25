@@ -165,6 +165,7 @@ set(OCTARINE_CORE_TEST_FILES
         FileWatcherTest.cpp
         LoggerTest.cpp
         InstanceLockTest.cpp
+        CrashHandlerTest.cpp
 )
 
 add_executable(OctarineCoreTests TestRunnerMain.cpp ${OCTARINE_CORE_TEST_FILES})

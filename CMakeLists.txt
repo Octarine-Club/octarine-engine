@@ -25,6 +25,11 @@ option(OCTARINE_ENABLE_ANDROID "Build with experimental Android shipping support
 option(OCTARINE_WITH_IMGUI "Build with Dear ImGui debug tools" ON)
 option(OCTARINE_ENABLE_PROFILING "Enable per-system performance instrumentation" OFF)
 option(OCTARINE_SHIPPED "Build a shipping artifact (loads baked asset manifest, skips filesystem scan)" OFF)
+set(_octarine_default_generate_symbols OFF)
+if (OCTARINE_SHIPPED)
+    set(_octarine_default_generate_symbols ON)
+endif ()
+option(OCTARINE_GENERATE_SYMBOLS "Generate pre-strip debug symbols for non-Debug targets" ${_octarine_default_generate_symbols})
 
 # Packaging & distribution
 set(OCTARINE_PACKAGE_PROJECT "" CACHE PATH "Game project directory to package into a standalone release artifact (empty = no packaging)")
@@ -226,6 +231,9 @@ endif ()
 if (OCTARINE_SHIPPED)
     message(STATUS "Octarine: SHIPPED build — asset catalog loads baked manifest (no scan)")
 endif ()
+if (OCTARINE_GENERATE_SYMBOLS)
+    message(STATUS "Octarine: Pre-strip symbol generation ENABLED")
+endif ()
 
 # =============================================================================
 # Dependencies
@@ -317,6 +325,15 @@ if (MSVC)
     if (OCTARINE_ARCH_FLAG)
         target_compile_options(${PROJECT_NAME} PRIVATE $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_ARCH_FLAG}>)
     endif ()
+    if (OCTARINE_GENERATE_SYMBOLS)
+        target_compile_options(${PROJECT_NAME} PRIVATE $<$<NOT:$<CONFIG:Debug>>:/Z7>)
+        target_link_options(${PROJECT_NAME} PRIVATE
+                $<$<NOT:$<CONFIG:Debug>>:/DEBUG>
+                $<$<NOT:$<CONFIG:Debug>>:/OPT:REF>
+                $<$<NOT:$<CONFIG:Debug>>:/OPT:ICF>
+                $<$<NOT:$<CONFIG:Debug>>:/PDBALTPATH:%_PDB%>
+        )
+    endif ()
 else ()
     target_compile_options(${PROJECT_NAME} PRIVATE
             -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wfatal-errors
@@ -345,16 +362,41 @@ else ()
             $<$<NOT:$<CONFIG:Debug>>:-fvisibility=hidden>
             $<$<NOT:$<CONFIG:Debug>>:-fvisibility-inlines-hidden>
     )
+    if (OCTARINE_GENERATE_SYMBOLS)
+        if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang")
+            target_compile_options(${PROJECT_NAME} PRIVATE $<$<NOT:$<CONFIG:Debug>>:-gline-tables-only>)
+        else ()
+            target_compile_options(${PROJECT_NAME} PRIVATE $<$<NOT:$<CONFIG:Debug>>:-g1>)
+        endif ()
+    endif ()
     if (APPLE)
         target_link_options(${PROJECT_NAME} PRIVATE
                 $<$<NOT:$<CONFIG:Debug>>:-Wl,-dead_strip>
-                $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-Wl,-x>
         )
+        if (OCTARINE_GENERATE_SYMBOLS)
+            if (OCTARINE_IPO_SUPPORTED)
+                target_link_options(${PROJECT_NAME} PRIVATE
+                        $<$<NOT:$<CONFIG:Debug>>:-Wl,-object_path_lto,${CMAKE_BINARY_DIR}/lto.objects>
+                )
+            endif ()
+        else ()
+            target_link_options(${PROJECT_NAME} PRIVATE
+                    $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-Wl,-x>
+            )
+        endif ()
     else ()
         target_link_options(${PROJECT_NAME} PRIVATE
                 $<$<NOT:$<CONFIG:Debug>>:-Wl,--gc-sections>
-                $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-s>
         )
+        if (OCTARINE_GENERATE_SYMBOLS)
+            target_link_options(${PROJECT_NAME} PRIVATE
+                    $<$<NOT:$<CONFIG:Debug>>:-Wl,--build-id=sha1>
+            )
+        else ()
+            target_link_options(${PROJECT_NAME} PRIVATE
+                    $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-s>
+            )
+        endif ()
     endif ()
 endif ()
 

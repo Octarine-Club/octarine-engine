@@ -46,6 +46,7 @@
 #include "Events/MouseWheelEvent.h"
 #include "Game/GameConfig.h"
 #include "Game/UserSettings.h"
+#include "General/CrashHandler.h"
 #include "General/Logger.h"
 #include "General/PerfUtils.h"
 #include "General/Rect.h"
@@ -476,6 +477,34 @@ void Game::SetFatalErrorMessage(std::string title, std::string detail) {
   has_fatal_error_ = true;
 }
 
+void Game::InstallDiagnosticsForSession(const std::string& saveDataPath, const GameConfig& gameConfig) {
+  if (!bake_mode_ && !saveDataPath.empty() && (!headless_ || force_file_log_ || CheckFileLogEnv())) {
+    Logger::AttachFileSink(saveDataPath);
+  }
+  if (!bake_mode_ && !IsUiPreviewMode() && !saveDataPath.empty() && (!headless_ || force_crash_handler_)) {
+    std::string buildVersion = "octarine";
+    if (const auto iniBytes = ReadProjectIniBytes(gameConfig, registry_->TryGet<AssetPak>())) {
+      const auto ini = octarine::project::ProjectIni::Parse(*iniBytes);
+      if (!ini.version_name.empty()) {
+        buildVersion = ini.version_name;
+      }
+    }
+    octarine::CrashHandler::Install(saveDataPath, buildVersion);
+  }
+}
+
+void Game::ApplyRuntimeOverrides(GameConfig& gameConfig) const {
+  if (headless_) {
+    ApplyHeadlessOptions(gameConfig.GetEngineOptions());
+  }
+  if (const auto envBackend = CheckRendererBackendEnv()) {
+    gameConfig.GetEngineOptions().rendererBackend = *envBackend;
+  }
+  if (renderer_backend_override_.has_value()) {
+    gameConfig.GetEngineOptions().rendererBackend = *renderer_backend_override_;
+  }
+}
+
 bool Game::Initialize(const std::string& assetPath) {
   if (!headless_) {
     headless_ = CheckHeadlessEnv();
@@ -505,14 +534,15 @@ bool Game::Initialize(const std::string& assetPath) {
   const bool enforceSingleInstance =
       !headless_ && !bake_mode_ && !IsUiPreviewMode() && !allow_multiple_instances_ && !saveDataPath.empty();
   if (enforceSingleInstance && !instance_lock_.TryAcquire(saveDataPath)) {
-    exited_already_running_ = true;
-    Logger::Info("Another instance is already running for save directory: " + saveDataPath);
-    return false;
+    if (instance_lock_.LastAcquireResult() == octarine::InstanceLock::AcquireResult::AlreadyRunning) {
+      exited_already_running_ = true;
+      Logger::Info("Another instance is already running for save directory: " + saveDataPath);
+      return false;
+    }
+    Logger::Warn("Single-instance lock could not be acquired due to I/O error; continuing startup.");
   }
 #endif
-  if (!bake_mode_ && !saveDataPath.empty() && (!headless_ || force_file_log_ || CheckFileLogEnv())) {
-    Logger::AttachFileSink(saveDataPath);
-  }
+  InstallDiagnosticsForSession(saveDataPath, gameConfig);
 
   InitUserSettings(*registry_, gameConfig, saveDataPath);
   registry_->Set<octarine::SaveStore>(octarine::SaveStore(saveDataPath));
@@ -536,15 +566,7 @@ bool Game::Initialize(const std::string& assetPath) {
     game_module::InvokeOnPreWindowCreate(*registry_, gameConfig, *userSettings);
   }
 
-  if (headless_) {
-    ApplyHeadlessOptions(gameConfig.GetEngineOptions());
-  }
-  if (const auto envBackend = CheckRendererBackendEnv()) {
-    gameConfig.GetEngineOptions().rendererBackend = *envBackend;
-  }
-  if (renderer_backend_override_.has_value()) {
-    gameConfig.GetEngineOptions().rendererBackend = *renderer_backend_override_;
-  }
+  ApplyRuntimeOverrides(gameConfig);
 
   if (!CreateWindowAndScene(projectLoaded)) {
     return false;
@@ -856,6 +878,25 @@ bool ShouldAbortAfterTick(const bool quitOnError, const bool headless, const uin
 }
 }  // namespace
 
+void Game::ReleaseRendererAndRegistryResources() {
+  if (renderer_ != nullptr) {
+    renderer_->SetMaterialRegistry(nullptr);
+  }
+  if (!registry_) {
+    return;
+  }
+  if (auto* materials = registry_->TryGet<MaterialRegistry>()) {
+    materials->DestroyAll();
+  }
+  if (auto* ctx = registry_->TryGet<EngineContext>(); ctx != nullptr && ctx->mixer != nullptr) {
+    MIX_StopAllTracks(ctx->mixer, 0);
+  }
+  if (auto* assetManager = registry_->TryGet<AssetManager>()) {
+    assetManager->ClearAssets();
+    assetManager->SetAssetPak(nullptr);
+  }
+}
+
 void Game::Destroy() {
   if (is_destroyed_) {
     return;
@@ -892,21 +933,7 @@ void Game::Destroy() {
   // SDL_Quit so any remaining sol::* refs in engine or downstream octarine_game_module singletons
   // or systems safely call luaL_unref on a live lua_State*, and SDL-backed systems can destroy
   // their handles while SDL is still live.
-  if (renderer_ != nullptr) {
-    renderer_->SetMaterialRegistry(nullptr);
-  }
-  if (registry_) {
-    if (auto* materials = registry_->TryGet<MaterialRegistry>()) {
-      materials->DestroyAll();
-    }
-    if (auto* ctx = registry_->TryGet<EngineContext>(); ctx != nullptr && ctx->mixer != nullptr) {
-      MIX_StopAllTracks(ctx->mixer, 0);
-    }
-    if (auto* assetManager = registry_->TryGet<AssetManager>()) {
-      assetManager->ClearAssets();
-      assetManager->SetAssetPak(nullptr);
-    }
-  }
+  ReleaseRendererAndRegistryResources();
   frame_loop_.reset();
   scene_loader_.reset();
   registry_.reset();
@@ -921,6 +948,7 @@ void Game::Destroy() {
   // the ImGui backend + window/renderer destroy + TTF_Quit + SDL_Quit, in that order).
   ShutdownRendererAndRuntime(runtime_, renderer_.get());
   game_module::InvokeOnShutdown();
+  octarine::CrashHandler::Uninstall();
   instance_lock_.Release();
 }
 
