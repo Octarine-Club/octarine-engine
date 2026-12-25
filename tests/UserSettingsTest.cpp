@@ -12,11 +12,14 @@
 #include "Components/CameraComponents.h"
 #include "Debug/DebugMenuRegistry.h"
 #include "ECS/Registry.h"
+#include "Engine/FrameLoop.h"
 #include "Game/EngineContext.h"
 #include "Game/Game.h"
 #include "Game/GameConfig.h"
 #include "Game/UserSettings.h"
+#include "General/DiagnosticBundle.h"
 #include "General/Logger.h"
+#include "General/Utf8Path.h"
 #include "Lua/LuaBindingContext.h"
 #include "Lua/Modules/GameModuleLuaBinding.h"
 #include "Renderer/Renderer.h"
@@ -56,6 +59,8 @@ class FakeSettingsHost : public LuaBindingContext {
     context_.userSettings = &registry_.Get<octarine::UserSettings>();
     registry_.Set<EngineContext>(context_);
   }
+
+  void SetSaveDataPath(std::string saveRoot) { save_root_ = std::move(saveRoot); }
 
   void SetRenderer(SDL_Renderer* renderer) {
     sdl_renderer_ = renderer;
@@ -106,6 +111,7 @@ void TestDefaults() {
   Check(!s.presentationMode.has_value(), "default presentationMode is nullopt");
   Check(!s.vsync.has_value(), "default vsync is nullopt");
   Check(!s.windowResizable.has_value(), "default windowResizable is nullopt");
+  Check(std::abs(s.uiScale - 1.0F) < 0.001F, "default uiScale is 1.0");
   Check(s.masterVolume == 1.0F, "default masterVolume is 1.0");
   Check(!s.audioMuted, "default audioMuted is false");
   Check(!s.fpsTarget.has_value(), "default fpsTarget is nullopt");
@@ -935,6 +941,192 @@ void TestDebugOverlayToggleKeyInFrameLoop() {
   std::filesystem::remove_all(tempRoot, ec);
 }
 
+void TestUiScalePersistenceAndClamping() {
+  std::cout << "[ui-scale] UserSettings uiScale default, save/load round-trip, and [0.75, 2.0] clamping\n";
+  const octarine::UserSettings def;
+  Check(std::abs(def.uiScale - 1.0F) < 0.001F, "default uiScale is 1.0F");
+
+  const auto tempDir = std::filesystem::temp_directory_path() / "octarine_uiscale_settings_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tempDir, ec);
+  std::filesystem::create_directories(tempDir, ec);
+
+  octarine::UserSettings saved;
+  saved.SetUiScale(1.35F);
+  Check(std::abs(saved.uiScale - 1.35F) < 0.001F, "SetUiScale stores in-range 1.35F");
+  Check(saved.Save(tempDir.string()), "UserSettings::Save writes uiScale");
+
+  octarine::UserSettings loaded;
+  Check(loaded.Load(tempDir.string()), "UserSettings::Load reads persisted uiScale");
+  Check(std::abs(loaded.uiScale - 1.35F) < 0.001F, "round-trip save/load preserves uiScale 1.35F");
+
+  // Clamping via SetUiScale and Parse (both [window] ui_scale and [Display] UiScale)
+  octarine::UserSettings clamped;
+  clamped.SetUiScale(0.25F);
+  Check(std::abs(clamped.uiScale - 0.75F) < 0.001F, "SetUiScale clamps < 0.75F to 0.75F");
+  clamped.SetUiScale(3.5F);
+  Check(std::abs(clamped.uiScale - 2.0F) < 0.001F, "SetUiScale clamps > 2.0F to 2.0F");
+
+  const auto parsedLow = octarine::UserSettings::Parse("[window]\nui_scale = 0.40\n");
+  Check(std::abs(parsedLow.uiScale - 0.75F) < 0.001F, "Parse clamps ui_scale < 0.75F to 0.75F");
+
+  const auto parsedHigh = octarine::UserSettings::Parse("[Display]\nUiScale = 2.75\n");
+  Check(std::abs(parsedHigh.uiScale - 2.0F) < 0.001F, "Parse clamps [Display] UiScale > 2.0F to 2.0F");
+
+  const auto parsedMid = octarine::UserSettings::Parse("[Display]\nUiScale = 1.25\n");
+  Check(std::abs(parsedMid.uiScale - 1.25F) < 0.001F, "Parse reads [Display] UiScale = 1.25");
+
+  // ResetSetting("ui_scale") restores built-in default uiScale.
+  saved.builtInDefaults.uiScale = 1.0F;
+  Check(saved.ResetSetting("ui_scale"), "ResetSetting('ui_scale') succeeds");
+  Check(std::abs(saved.uiScale - 1.0F) < 0.001F, "ResetSetting('ui_scale') restores 1.0F");
+  saved.SetUiScale(1.5F);
+  Check(saved.ResetSetting("display.ui_scale"), "ResetSetting('display.ui_scale') succeeds");
+  Check(std::abs(saved.uiScale - 1.0F) < 0.001F, "ResetSetting('display.ui_scale') restores 1.0F");
+
+  std::filesystem::remove_all(tempDir, ec);
+}
+
+void TestDiagnosticBundleAndSafeScreenshotLuaBindings() {
+  std::cout << "[diagnostics] SafeScreenshot path resolution and Lua diagnostic bindings\n";
+  namespace fs = std::filesystem;
+  const fs::path rootDir = fs::temp_directory_path() / "octarine_diag_lua_test";
+  std::error_code ec;
+  fs::remove_all(rootDir, ec);
+  fs::create_directories(rootDir / "diagnostics", ec);
+  fs::create_directories(rootDir / "screenshots", ec);
+  fs::create_directories(rootDir / "logs", ec);
+  {
+    std::ofstream out(rootDir / "logs" / "session.log", std::ios::binary | std::ios::trunc);
+    out << "hello /Users/alice/test\n";
+  }
+
+  const std::string base = octarine::PathToUtf8(rootDir);
+  Check(FrameLoop::ResolveSafeScreenshotPath("", "diagnostics/a.png").empty(), "empty saveDataPath rejected");
+  Check(FrameLoop::ResolveSafeScreenshotPath(base, "").empty(), "empty relativeSubpath rejected");
+  Check(FrameLoop::ResolveSafeScreenshotPath(base, std::string("diagnostics/a\0b.png", 19U)).empty(),
+        "NUL byte rejected");
+  Check(FrameLoop::ResolveSafeScreenshotPath(base, "diagnostics/C:a.png").empty(), "colon rejected");
+  Check(FrameLoop::ResolveSafeScreenshotPath(base, "/diagnostics/a.png").empty(), "leading slash rejected");
+  Check(FrameLoop::ResolveSafeScreenshotPath(base, "diagnostics/").empty(), "trailing slash rejected");
+  Check(FrameLoop::ResolveSafeScreenshotPath(base, "flat.png").empty(), "missing subdir rejected");
+  Check(FrameLoop::ResolveSafeScreenshotPath(base, "saves/a.png").empty(), "disallowed subdir rejected");
+  Check(FrameLoop::ResolveSafeScreenshotPath(base, "diagnostics/../evil.png").empty(), "parent traversal rejected");
+  Check(FrameLoop::ResolveSafeScreenshotPath(base, "diagnostics/./a.png").empty(), "dot segment rejected");
+  Check(!FrameLoop::ResolveSafeScreenshotPath(base, "diagnostics/shot.png").empty(),
+        "valid diagnostics/ subpath resolves");
+  Check(!FrameLoop::ResolveSafeScreenshotPath(base, "screenshots\\shot.png").empty(),
+        "valid screenshots\\ subpath resolves");
+
+  const fs::path symlinkTarget = rootDir / "outside.png";
+  {
+    std::ofstream out(symlinkTarget, std::ios::binary | std::ios::trunc);
+    out << "x";
+  }
+  fs::create_symlink(symlinkTarget, rootDir / "diagnostics" / "link.png", ec);
+  if (!ec) {
+    Check(FrameLoop::ResolveSafeScreenshotPath(base, "diagnostics/link.png").empty(), "symlink target rejected");
+  }
+
+  Game uninitGame;
+  bool cbCalled = false;
+  bool cbOk = true;
+  const bool queuedUninit =
+      uninitGame.RequestSafeScreenshot("diagnostics/a.png", [&](const bool ok, const std::string&) {
+        cbCalled = true;
+        cbOk = ok;
+      });
+  Check(!queuedUninit && cbCalled && !cbOk, "Game::RequestSafeScreenshot without FrameLoop invokes callback(false)");
+
+  FakeSettingsHost host(base);
+  sol::state lua;
+  lua.open_libraries(sol::lib::base, sol::lib::string, sol::lib::table, sol::lib::math);
+  LuaModuleBinding<GameModule>::install(lua, host);
+
+  const auto r1 = lua.safe_script(R"LUA(
+    local meta = {
+      ok = true,
+      flag = false,
+      count = 42,
+      bad_num = 0 / 0,
+      tags = { "alpha", "beta", 3 },
+      text = "quote\"slash\\bs\bff\fnl\ncr\rtab\tctrl\001end",
+      nested = { a = 1, b = { c = { d = "too_deep" } } },
+    }
+    local cb_res = nil
+    local res = export_diagnostic_bundle(meta, function(r) cb_res = r end)
+    assert(res.ok == true and #res.path > 0)
+    assert(cb_res ~= nil and cb_res.ok == true and cb_res.path == res.path)
+
+    local res_str = export_diagnostic_bundle('{"raw": 1}', function() error("boom") end)
+    assert(res_str.ok == true)
+  )LUA");
+  Check(r1.valid(), "export_diagnostic_bundle sync table/string metadata and callback work");
+
+  const auto r2 = lua.safe_script(R"LUA(
+    local cb_ok = true
+    local res = capture_screenshot(function(r) cb_ok = r.ok end)
+    assert(res.ok == false and cb_ok == false)
+  )LUA");
+  Check(r2.valid(), "capture_screenshot returns error when renderer unavailable");
+
+  int dummyRenderer = 0;
+  host.SetRenderer(reinterpret_cast<SDL_Renderer*>(&dummyRenderer));
+
+  octarine::SafeScreenshotRequester::Callback deferredCb;
+  host.GetRegistry()->Set<octarine::SafeScreenshotRequester>(octarine::SafeScreenshotRequester{
+      [&](const std::string&, const std::string&, octarine::SafeScreenshotRequester::Callback onComplete) {
+        deferredCb = std::move(onComplete);
+        return true;
+      }});
+
+  const auto r3 = lua.safe_script(R"LUA(
+    deferred_bundle = nil
+    local res = export_diagnostic_bundle({ step = 1 }, function(r) deferred_bundle = r end)
+    assert(res.ok == true and res.pending == true)
+  )LUA");
+  Check(r3.valid() && static_cast<bool>(deferredCb), "export_diagnostic_bundle defers when requester queues");
+  const fs::path fakeShot = rootDir / "diagnostics" / "_stub_shot.png";
+  {
+    std::ofstream out(fakeShot, std::ios::binary | std::ios::trunc);
+    out << "PNGDATA";
+  }
+  deferredCb(true, octarine::PathToUtf8(fakeShot));
+  Check(lua["deferred_bundle"]["ok"].get<bool>(), "deferred export_diagnostic_bundle callback receives ok=true");
+
+  const auto r4 = lua.safe_script(R"LUA(
+    deferred_shot = nil
+    local res = capture_screenshot(function(r) deferred_shot = r end)
+    assert(res.ok == true and res.pending == true)
+  )LUA");
+  Check(r4.valid() && static_cast<bool>(deferredCb), "capture_screenshot defers when requester queues");
+  deferredCb(true, "/tmp/shot.png");
+  Check(lua["deferred_shot"]["ok"].get<bool>(), "deferred capture_screenshot callback receives ok=true");
+
+  host.GetRegistry()->Set<octarine::SafeScreenshotRequester>(octarine::SafeScreenshotRequester{
+      [](const std::string&, const std::string&, const octarine::SafeScreenshotRequester::Callback& onComplete) {
+        if (onComplete) onComplete(false, "");
+        return false;
+      }});
+  const auto r5 = lua.safe_script(R"LUA(
+    local b = export_diagnostic_bundle({ sync_fallback = true }, function() end)
+    assert(b.ok == true)
+    local s = capture_screenshot(function() end)
+    assert(s.ok == false)
+  )LUA");
+  Check(r5.valid(), "synchronous requester failure paths handled cleanly");
+
+  host.SetSaveDataPath("");
+  const auto r6 = lua.safe_script(R"LUA(
+    local cb_err = nil
+    local b = export_diagnostic_bundle(nil, function(r) cb_err = r.error end)
+    assert(b.ok == false and cb_err ~= nil and #cb_err > 0)
+  )LUA");
+  Check(r6.valid(), "export_diagnostic_bundle reports error when saveDataPath is empty");
+
+  fs::remove_all(rootDir, ec);
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(UserSettingsTest) {
@@ -944,6 +1136,8 @@ OCTARINE_TEST_SUITE(UserSettingsTest) {
   TestParsing();
   TestSchemaAndTypeValidation();
   TestSerializationRoundTrip();
+  TestUiScalePersistenceAndClamping();
+  TestDiagnosticBundleAndSafeScreenshotLuaBindings();
   TestLuaSettingsModule();
   TestGameConfigAndCompositeRect();
   TestLuaDisplayApisAndReset();

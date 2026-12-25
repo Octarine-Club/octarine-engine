@@ -520,6 +520,49 @@ std::string FormatMatrixReportHtml(const UIPreviewer& previewer, const PreviewMa
 
 }  // namespace
 
+std::string NormalizeViewportPresetKey(const std::string_view raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (const char c : raw) {
+    const auto uc = static_cast<unsigned char>(c);
+    if (c == '-' || c == ' ') {
+      out.push_back('_');
+    } else {
+      out.push_back(static_cast<char>(std::tolower(uc)));
+    }
+  }
+  return out;
+}
+
+const std::vector<UIViewportPreset>& UIPreviewer::BuiltInViewportPresets() {
+  static const std::vector<UIViewportPreset> kPresets = {
+      {.name = "desktop_1080p", .width = 1920, .height = 1080, .minFontPx = 10.0F},
+      {.name = "desktop_720p", .width = 1280, .height = 720, .minFontPx = 10.0F},
+      {.name = "steam_deck", .width = 1280, .height = 800, .minFontPx = 12.0F},
+      {.name = "compact_800x600", .width = 800, .height = 600, .minFontPx = 10.0F},
+  };
+  return kPresets;
+}
+
+std::optional<UIViewportPreset> UIPreviewer::FindViewportPreset(const std::string_view name) {
+  const std::string normalized = NormalizeViewportPresetKey(name);
+  if (normalized.empty()) return std::nullopt;
+  for (const auto& preset : BuiltInViewportPresets()) {
+    if (preset.name == normalized || (normalized == "steamdeck" && preset.name == "steam_deck")) {
+      return preset;
+    }
+  }
+  return std::nullopt;
+}
+
+bool UIPreviewer::ApplyViewportPreset(const std::string_view name) {
+  const auto preset = FindViewportPreset(name);
+  if (!preset.has_value()) return false;
+  SetSimulatedViewport(preset->width, preset->height);
+  SetMinFontPx(preset->minFontPx);
+  return true;
+}
+
 void UIPreviewer::SetSimulatedViewport(const int width, const int height) {
   if (width <= 0 || height <= 0) {
     ClearSimulatedViewport();
@@ -992,6 +1035,8 @@ std::vector<std::pair<int, int>> UIPreviewer::ParseResolutionsCsv(const std::str
     int h = 0;
     if (TryParseSingleResolution(token, w, h)) {
       out.emplace_back(w, h);
+    } else if (const auto preset = FindViewportPreset(token); preset.has_value()) {
+      out.emplace_back(preset->width, preset->height);
     }
   }
   return out;
@@ -1016,6 +1061,19 @@ void WriteMatrixReports(const UIPreviewer& previewer, const std::string& outDir,
 
   result.ok = jsonOk && htmlOk;
 }
+
+float ResolveMatrixCellMinFontPx(const int w, const int h, const float explicitMinFontPx,
+                                 const float fallbackMinFontPx) {
+  if (explicitMinFontPx > 0.0F) {
+    return explicitMinFontPx;
+  }
+  for (const auto& vp : UIPreviewer::BuiltInViewportPresets()) {
+    if (vp.width == w && vp.height == h) {
+      return vp.minFontPx;
+    }
+  }
+  return fallbackMinFontPx;
+}
 }  // namespace
 
 PreviewMatrixResult UIPreviewer::RunPreviewMatrix(const PreviewMatrixOptions& opts) {
@@ -1035,6 +1093,10 @@ PreviewMatrixResult UIPreviewer::RunPreviewMatrix(const PreviewMatrixOptions& op
   }
 
   const LiveMatrixSnapshot snap = CaptureLiveMatrixSnapshot(*this, registry_);
+  const float prevMinFontPx = audit_config_.minFontPx;
+  if (opts.minFontPx > 0.0F) {
+    SetMinFontPx(opts.minFontPx);
+  }
   auto* engCtx = registry_->TryGet<EngineContext>();
   const float prevScale = engCtx != nullptr ? engCtx->sceneRenderScale : 1.0f;
   const float prevScaleX = engCtx != nullptr ? engCtx->sceneRenderScaleX : 1.0f;
@@ -1049,12 +1111,14 @@ PreviewMatrixResult UIPreviewer::RunPreviewMatrix(const PreviewMatrixOptions& op
     const bool presetOk = ActivateMatrixPreset(*this, registry_, snap, preset, pIdx, hasPresetsTbl);
     const std::string slug = SanitizePresetFilenameSlug(preset);
     for (const auto& [w, h] : resolutions) {
+      SetMinFontPx(ResolveMatrixCellMinFontPx(w, h, opts.minFontPx, prevMinFontPx));
       result.cells.push_back(RunSingleMatrixCell(*this, registry_, engCtx, cfg, capture_callback_, opts.outDir, preset,
                                                  slug, presetOk, w, h));
     }
   }
 
   RestoreLiveMatrixSnapshot(*this, registry_, snap);
+  SetMinFontPx(prevMinFontPx);
   if (engCtx != nullptr) {
     engCtx->sceneRenderScale = prevScale;
     engCtx->sceneRenderScaleX = prevScaleX;

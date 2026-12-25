@@ -411,8 +411,12 @@ void CheckEntityTextOverflow(Registry& registry, const Entity entity, const UIRe
   });
 }
 
+float SanitizeMinFontPx(const float minFontPx) noexcept {
+  return (std::isfinite(minFontPx) && minFontPx > 0.0F) ? minFontPx : UIAuditConfig::kDefaultMinFontPx;
+}
+
 void CheckEntityFontLegibility(const Registry& registry, const Entity entity, const UIRectComponent& rect,
-                               const float uiScale, std::vector<UILayoutIssue>& out) {
+                               const float uiScale, const float minFontPx, std::vector<UILayoutIssue>& out) {
   if (!registry.HasComponent<TextLabelComponent>(entity)) return;
   const auto& lbl = registry.GetComponent<TextLabelComponent>(entity);
   if (lbl.text.empty()) return;
@@ -425,8 +429,8 @@ void CheckEntityFontLegibility(const Registry& registry, const Entity entity, co
     }
   }
   const float effectivePx = authoredPx * uiScale;
-  static constexpr float kMinReadableFontPx = 10.0f;
-  if (effectivePx >= kMinReadableFontPx) return;
+  const float thresholdPx = SanitizeMinFontPx(minFontPx);
+  if (effectivePx >= thresholdPx) return;
 
   const std::string label = DescribeUIEntity(registry, entity);
   std::ostringstream msg;
@@ -434,7 +438,9 @@ void CheckEntityFontLegibility(const Registry& registry, const Entity entity, co
   msg.precision(1);
   msg << label << " effective text height " << effectivePx << "px (" << authoredPx << "px @ ";
   msg.precision(2);
-  msg << uiScale << "x scale) is below 10.0px legibility threshold.";
+  msg << uiScale << "x scale) is below ";
+  msg.precision(1);
+  msg << thresholdPx << "px legibility threshold.";
   out.push_back({
       .code = "font_too_small",
       .severity = "warning",
@@ -523,7 +529,7 @@ void CheckParentSiblingOverlaps(const Registry& registry, const Entity parent, s
 }
 
 void AuditSubtreeIterative(Registry& registry, const Entity root, const float viewW, const float viewH,
-                           const float uiScale, std::vector<UILayoutIssue>& out) {
+                           const float uiScale, const float minFontPx, std::vector<UILayoutIssue>& out) {
   if (!registry.IsAlive(root)) return;
   const bool rootFixed =
       !registry.HasComponent<UICanvasComponent>(root) || registry.GetComponent<UICanvasComponent>(root).isFixed;
@@ -542,7 +548,7 @@ void AuditSubtreeIterative(Registry& registry, const Entity root, const float vi
         CheckEntityViewportOverflow(registry, cur, rect, viewW, viewH, out);
       }
       CheckEntityTextOverflow(registry, cur, rect, uiScale, out);
-      CheckEntityFontLegibility(registry, cur, rect, uiScale, out);
+      CheckEntityFontLegibility(registry, cur, rect, uiScale, minFontPx, out);
       CheckEntityFocusFeedback(registry, cur, rect, out);
       CheckParentSiblingOverlaps(registry, cur, out);
     }
@@ -2421,7 +2427,17 @@ void UIPreviewer::ApplyAuditIssuesForContract(std::vector<UILayoutIssue>& out) c
   CheckMissingControllerCallbacks(active_contract_, luaPtr->lua_state(), root, out);
 }
 
-std::vector<UILayoutIssue> UIPreviewer::AuditLayout() const {
+void UIPreviewer::SetAuditConfig(const UIAuditConfig& config) noexcept {
+  audit_config_.minFontPx = SanitizeMinFontPx(config.minFontPx);
+}
+
+void UIPreviewer::SetMinFontPx(const float minFontPx) noexcept {
+  audit_config_.minFontPx = SanitizeMinFontPx(minFontPx);
+}
+
+std::vector<UILayoutIssue> UIPreviewer::AuditLayout() const { return AuditLayout(audit_config_); }
+
+std::vector<UILayoutIssue> UIPreviewer::AuditLayout(const UIAuditConfig& config) const {
   std::vector<UILayoutIssue> issues;
   if (registry_ == nullptr) return issues;
 
@@ -2429,11 +2445,12 @@ std::vector<UILayoutIssue> UIPreviewer::AuditLayout() const {
   const float viewW = cfg != nullptr ? static_cast<float>(cfg->windowWidth) : 0.0f;
   const float viewH = cfg != nullptr ? static_cast<float>(cfg->windowHeight) : 0.0f;
   const float uiScale = cfg != nullptr ? octarine::ui::ResolveUiScale(*cfg) : 1.0f;
+  const float minFontPx = SanitizeMinFontPx(config.minFontPx);
 
   if (IsActive()) {
     const Entity root = ActiveRootEntity();
     if (registry_->IsAlive(root)) {
-      AuditSubtreeIterative(*registry_, root, viewW, viewH, uiScale, issues);
+      AuditSubtreeIterative(*registry_, root, viewW, viewH, uiScale, minFontPx, issues);
       ApplyAuditIssuesForContract(issues);
       return issues;
     }
@@ -2442,7 +2459,7 @@ std::vector<UILayoutIssue> UIPreviewer::AuditLayout() const {
   auto canvasQuery = registry_->CreateQuery<UICanvasComponent>();
   canvasQuery->Update();
   canvasQuery->ForEach([&](const Entity root, const UICanvasComponent&) {
-    AuditSubtreeIterative(*registry_, root, viewW, viewH, uiScale, issues);
+    AuditSubtreeIterative(*registry_, root, viewW, viewH, uiScale, minFontPx, issues);
   });
   return issues;
 }
@@ -2465,6 +2482,7 @@ std::string UIPreviewer::AuditLayoutJson() const {
   ss << R"(  "mock_path": ")" << EscapeJsonString(active_mock_path_) << "\",\n";
   ss << R"(  "mock_modified": )" << (mock_modified_ ? "true" : "false") << ",\n";
   ss << R"(  "last_mock_error": ")" << EscapeJsonString(last_mock_error_) << "\",\n";
+  ss << R"(  "min_font_px": )" << audit_config_.minFontPx << ",\n";
   ss << R"(  "viewport": { "width": )" << (cfg != nullptr ? cfg->windowWidth : 0) << R"(, "height": )"
      << (cfg != nullptr ? cfg->windowHeight : 0) << R"(, "ui_scale": )" << uiScale << R"(, "simulated": )"
      << (HasSimulatedViewport() ? "true" : "false") << " },\n";

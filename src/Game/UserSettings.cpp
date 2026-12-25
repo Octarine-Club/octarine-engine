@@ -1,6 +1,7 @@
 #include "Game/UserSettings.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -35,6 +36,8 @@ void ApplyFullscreenResAndPresentationKeys(UserSettings& s, const std::string& k
     s.vsync = IniParser::ParseBool(val);
   } else if (key == "resizable" || key == "window_resizable" || key == "windowResizable") {
     s.windowResizable = IniParser::ParseBool(val);
+  } else if (key == "ui_scale" || key == "uiScale" || key == "UiScale") {
+    s.uiScale = UserSettings::ClampUiScale(std::stof(val));
   }
 }
 
@@ -137,6 +140,8 @@ void ApplyEngineKey(UserSettings& s, const std::string& key, const std::string& 
 void ApplyPrefixedOrCustomKey(UserSettings& settings, const std::string& key, const std::string& val) {
   if (key.starts_with("window.")) {
     ApplyWindowKey(settings, key.substr(7), val);
+  } else if (key.starts_with("display.")) {
+    ApplyWindowKey(settings, key.substr(8), val);
   } else if (key.starts_with("audio.")) {
     ApplyAudioKey(settings, key.substr(6), val);
   } else if (key.starts_with("engine.")) {
@@ -147,7 +152,7 @@ void ApplyPrefixedOrCustomKey(UserSettings& settings, const std::string& key, co
 }
 
 void DispatchSetting(UserSettings& settings, std::string_view section, const std::string& key, const std::string& val) {
-  if (section == "window") {
+  if (section == "window" || section == "display" || section == "Display") {
     ApplyWindowKey(settings, key, val);
   } else if (section == "audio") {
     ApplyAudioKey(settings, key, val);
@@ -308,34 +313,42 @@ std::string GetSettingsFilePath(const std::string& saveDataPath) {
   return saveDataPath + "/user_settings.ini";
 }
 
+bool MatchesAnyKey(std::string_view key, std::initializer_list<std::string_view> candidates) {
+  return std::any_of(candidates.begin(), candidates.end(), [key](std::string_view c) { return key == c; });
+}
+
 bool ResetBuiltInFullscreenAndPresentationKey(UserSettings& s, const std::string& key) {
-  if (key == "fullscreen_width" || key == "window.fullscreen_width") {
+  if (MatchesAnyKey(key, {"fullscreen_width", "window.fullscreen_width"})) {
     s.fullscreenWidth = 0;
     return true;
   }
-  if (key == "fullscreen_height" || key == "window.fullscreen_height") {
+  if (MatchesAnyKey(key, {"fullscreen_height", "window.fullscreen_height"})) {
     s.fullscreenHeight = 0;
     return true;
   }
-  if (key == "fullscreen_refresh_rate" || key == "window.fullscreen_refresh_rate") {
+  if (MatchesAnyKey(key, {"fullscreen_refresh_rate", "window.fullscreen_refresh_rate"})) {
     s.fullscreenRefreshRate = 0.0F;
     return true;
   }
-  if (key == "presentation_mode" || key == "window.presentation_mode" || key == "engine.presentation_mode") {
+  if (MatchesAnyKey(key, {"presentation_mode", "window.presentation_mode", "engine.presentation_mode"})) {
     s.presentationMode = s.builtInDefaults.presentationMode;
     return true;
   }
-  if (key == "texture_scale_mode" || key == "window.texture_scale_mode" || key == "engine.texture_scale_mode" ||
-      key == "scale_mode") {
+  if (MatchesAnyKey(key,
+                    {"texture_scale_mode", "window.texture_scale_mode", "engine.texture_scale_mode", "scale_mode"})) {
     s.textureScaleMode = s.builtInDefaults.textureScaleMode;
     return true;
   }
-  if (key == "vsync" || key == "window.vsync" || key == "engine.vsync") {
+  if (MatchesAnyKey(key, {"vsync", "window.vsync", "engine.vsync"})) {
     s.vsync = s.builtInDefaults.vsync;
     return true;
   }
-  if (key == "window_resizable" || key == "window.resizable" || key == "resizable") {
+  if (MatchesAnyKey(key, {"window_resizable", "window.resizable", "resizable"})) {
     s.windowResizable = s.builtInDefaults.windowResizable;
+    return true;
+  }
+  if (MatchesAnyKey(key, {"ui_scale", "window.ui_scale", "display.ui_scale"})) {
+    s.uiScale = UserSettings::ClampUiScale(s.builtInDefaults.uiScale);
     return true;
   }
   return false;
@@ -379,6 +392,11 @@ bool ResetBuiltInAudioOrEngineKey(UserSettings& s, const std::string& key) {
 }
 
 }  // namespace
+
+float UserSettings::ClampUiScale(const float scale) noexcept {
+  if (!std::isfinite(scale)) return 1.0F;
+  return std::clamp(scale, kMinUiScale, kMaxUiScale);
+}
 
 bool UserSettings::Load(const std::string& saveDataPath) {
   if (saveDataPath.empty()) return false;
@@ -573,6 +591,7 @@ void UserSettings::ResetAllSettings() {
   textureScaleMode = builtInDefaults.textureScaleMode;
   vsync = builtInDefaults.vsync;
   windowResizable = builtInDefaults.windowResizable;
+  uiScale = ClampUiScale(builtInDefaults.uiScale);
   masterVolume = builtInDefaults.masterVolume;
   audioMuted = builtInDefaults.audioMuted;
   fpsTarget = builtInDefaults.fpsTarget;
@@ -632,6 +651,7 @@ void SerializeWindowDisplayOptions(std::ostringstream& ss, const UserSettings& s
   if (s.windowResizable.has_value()) {
     ss << "resizable = " << (*s.windowResizable ? "true" : "false") << "\n";
   }
+  ss << "ui_scale = " << UserSettings::ClampUiScale(s.uiScale) << "\n";
 }
 
 void SerializeWindowSection(std::ostringstream& ss, const UserSettings& s) {

@@ -4865,6 +4865,114 @@ void TestDeclarativeOxmlMaterialIdBindings() {
   registry.ValidateInvariants();
 }
 
+#ifndef OCTARINE_SHIPPED
+void TestUiPreviewerMinFontPxAndSteamDeckPreset() {
+  std::cout << "[UIPreviewer configurable minFontPx and steam_deck 1280x800 preset]\n";
+  SDL_Init(0);
+  TTF_Init();
+  {
+    TempDirGuard tmp("oct_ui_min_font_deck");
+    WriteTempTextFile(tmp.dir / "config.ini",
+                      "Title=DeckAuditTest\nStartupScript=main.lua\n"
+                      "BaseResolutionWidth=1280\nBaseResolutionHeight=800\n");
+    WriteTempTextFile(tmp.dir / "assets/ui/deck_hud.oxml", R"oxml(
+      <Canvas width="0" height="0">
+        <Panel width="400" height="120" background="#112233ff">
+          <Label id="lbl_10" ref="lbl_10" font="body-10" text="Ten" height="20" />
+          <Label id="lbl_11" ref="lbl_11" font="body-11" text="Eleven" height="20" />
+          <Label id="lbl_12" ref="lbl_12" font="body-12" text="Twelve" height="20" />
+        </Panel>
+      </Canvas>
+    )oxml");
+
+    Registry reg;
+    TestUiBindingContext bindCtx(&reg);
+    sol::state lua;
+    SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
+    reg.RegisterBulkSystem(UILayoutSystem());
+    auto& am = reg.Get<AssetManager>();
+    am.AddFontFromMemory("body-10", kMinimalTestTtf, sizeof(kMinimalTestTtf), 10.0f);
+    am.AddFontFromMemory("body-11", kMinimalTestTtf, sizeof(kMinimalTestTtf), 11.0f);
+    am.AddFontFromMemory("body-12", kMinimalTestTtf, sizeof(kMinimalTestTtf), 12.0f);
+
+    auto& cfg = reg.Get<GameConfig>();
+    cfg.windowWidth = 1280;
+    cfg.windowHeight = 800;
+
+    auto& previewer = reg.Get<UIPreviewer>();
+    Check(std::abs(previewer.MinFontPx() - 10.0F) < 0.001F, "UIPreviewer default minFontPx is 10.0F");
+    Check(previewer.MountPreview("deck_hud.oxml"), "mounts deck_hud.oxml for minFontPx audit");
+    reg.Update(0.016f);
+
+    auto hasFontWarn = [](const std::vector<UILayoutIssue>& issues, const char* idToken) {
+      return std::ranges::any_of(issues, [&](const UILayoutIssue& it) {
+        return it.code == "font_too_small" && it.label.find(idToken) != std::string::npos;
+      });
+    };
+
+    // Default minFontPx = 10.0F allows 10px, 11px, and 12px.
+    const auto defaultIssues = previewer.AuditLayout();
+    Check(!hasFontWarn(defaultIssues, "lbl_10"), "minFontPx=10.0F allows 10px text node");
+    Check(!hasFontWarn(defaultIssues, "lbl_11"), "minFontPx=10.0F allows 11px text node");
+    Check(!hasFontWarn(defaultIssues, "lbl_12"), "minFontPx=10.0F allows 12px text node");
+
+    // Explicit UIAuditConfig with minFontPx = 12.0F flags 10px and 11px, allows 12px.
+    const auto strictIssues = previewer.AuditLayout(UIAuditConfig{.minFontPx = 12.0F});
+    Check(hasFontWarn(strictIssues, "lbl_10"), "minFontPx=12.0F flags 10px text node as font_too_small");
+    Check(hasFontWarn(strictIssues, "lbl_11"), "minFontPx=12.0F flags 11px text node as font_too_small");
+    Check(!hasFontWarn(strictIssues, "lbl_12"), "minFontPx=12.0F allows 12px text node");
+
+    // Built-in steam_deck preset sets 1280x800 and minFontPx = 12.0F.
+    const auto deckPreset = UIPreviewer::FindViewportPreset("steam_deck");
+    Check(deckPreset.has_value(), "FindViewportPreset('steam_deck') resolves built-in preset");
+    if (deckPreset.has_value()) {
+      CheckEq(deckPreset->width, 1280, "steam_deck preset width is 1280");
+      CheckEq(deckPreset->height, 800, "steam_deck preset height is 800");
+      Check(std::abs(deckPreset->minFontPx - 12.0F) < 0.001F, "steam_deck preset minFontPx is 12.0F");
+    }
+
+    Check(previewer.ApplyViewportPreset("steam_deck"), "ApplyViewportPreset('steam_deck') succeeds");
+    CheckEq(previewer.SimulatedWidth(), 1280, "steam_deck preset sets simulated width to 1280");
+    CheckEq(previewer.SimulatedHeight(), 800, "steam_deck preset sets simulated height to 800");
+    Check(std::abs(previewer.MinFontPx() - 12.0F) < 0.001F, "steam_deck preset sets minFontPx to 12.0F");
+
+    reg.Update(0.016f);
+    const auto deckIssues = previewer.AuditLayout();
+    Check(hasFontWarn(deckIssues, "lbl_10"), "steam_deck preset audit flags 10px label");
+    Check(hasFontWarn(deckIssues, "lbl_11"), "steam_deck preset audit flags 11px label");
+    Check(!hasFontWarn(deckIssues, "lbl_12"), "steam_deck preset audit allows 12px label");
+
+    previewer.UnmountPreview(true);
+    reg.ValidateInvariants();
+  }
+  {
+    Game::UiPreviewCliOptions cliOpts{};
+    bool consumedNext = false;
+    bool parseError = false;
+    Check(Game::TryConsumeUiPreviewFlag("--ui-min-font-px", "14", true, cliOpts, consumedNext, parseError),
+          "--ui-min-font-px flag recognized");
+    Check(consumedNext && !parseError && std::abs(cliOpts.minFontPx - 14.0F) < 0.001F,
+          "--ui-min-font-px 14 sets minFontPx to 14.0F");
+
+    cliOpts = {};
+    Check(Game::TryConsumeUiPreviewFlag("--ui-min-font-px=16.5", "", false, cliOpts, consumedNext, parseError),
+          "--ui-min-font-px=16.5 inline flag recognized");
+    Check(!consumedNext && !parseError && std::abs(cliOpts.minFontPx - 16.5F) < 0.001F,
+          "--ui-min-font-px=16.5 sets minFontPx to 16.5F");
+
+    Check(Game::TryConsumeUiPreviewFlag("--ui-min-font-px", "0", true, cliOpts, consumedNext, parseError) && parseError,
+          "--ui-min-font-px 0 reports parseError");
+    Check(Game::TryConsumeUiPreviewFlag("--ui-min-font-px=abc", "", false, cliOpts, consumedNext, parseError) &&
+              parseError,
+          "--ui-min-font-px=abc reports parseError");
+    Check(Game::TryConsumeUiPreviewFlag("--ui-min-font-px", "", false, cliOpts, consumedNext, parseError) && parseError,
+          "--ui-min-font-px missing arg reports parseError");
+  }
+  TTF_Quit();
+  SDL_Quit();
+}
+#endif
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(UILayoutTest) {
@@ -4915,6 +5023,7 @@ OCTARINE_TEST_SUITE(UILayoutTest) {
   TestStage13BatchMatrixAndDevLua();
   TestStage13CliFlagsAndHeadlessMatrix();
   TestPreviewerPreservesControllerOnSidecarAndPresetSaves();
+  TestUiPreviewerMinFontPxAndSteamDeckPreset();
 #endif
   TestImageSrcAndProgressBarFillColorAliases();
   TestBatchDUIRuntimeLifecycleExprAndSelectiveRefresh();
