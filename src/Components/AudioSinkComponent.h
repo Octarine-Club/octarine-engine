@@ -12,13 +12,13 @@ struct AudioSinkComponent {
   // to apply. SpatialAudioSystem resets lastPan to this when a source stops being spatial.
   static constexpr float kPanSentinel = 2.0f;
 
-  bool finished = false;
-
   // Initial sentinels (lastGain < 0, lastPan = kPanSentinel, lastRatio < 0) force the first frame
   // to apply regardless. `stereoApplied` separately tracks whether MIX_SetTrackStereo has a non-null
-  // override currently set; flipping a source from spatial→non-spatial clears it once.
+  // override currently set; flipping a source from spatial->non-spatial clears it once.
   float lastGain = -1.0f;
   float lastPan = kPanSentinel;
   float lastRatio = -1.0f;
+  float replayGain = 1.0f;
+  bool finished = false;
   bool stereoApplied = false;
 };

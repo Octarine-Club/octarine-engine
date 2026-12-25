@@ -60,6 +60,7 @@ struct CatalogEntry {
   // Audio
   bool stream{false};
   bool normalize{false};
+  float replayGain{1.0F};
 };
 
 // Directory-discovery + sidecar-parsing catalog: maps asset id -> CatalogEntry. Loads nothing;
@@ -121,6 +122,7 @@ class AssetCatalog {
   // splice in the new atlas entries themselves. Not for runtime use.
   void InsertOrReplace(CatalogEntry entry);
   void SetAtlasMembership(const std::string& memberId, std::string atlasId, SDL_FRect atlasSlice);
+  void SetAudioReplayGain(const std::string& assetId, float replayGain);
   void UpdateDefaultScaleMode(ScaleMode newDefault);
 
   // Removes AssetType::Shader binary entries whose format (e.g. "spv", "msl", "dxil", "metallib",
