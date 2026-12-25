@@ -38,7 +38,8 @@
       "features": [
         "x11",
         "wayland",
-        "dbus"
+        "dbus",
+        "vulkan"
       ],
       "platform": "linux"
     },
