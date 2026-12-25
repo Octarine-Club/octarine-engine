@@ -522,6 +522,39 @@ void TestGameModule(sol::state& lua, Game& game) {
     set_fixed_dt(0.01)
     read_dt = get_fixed_dt()
 
+    set_time_scale(2.5)
+    read_ts = get_time_scale()
+    set_time_scale(1.0)
+
+    set_max_frame_dt(0.05)
+    read_max_dt = get_max_frame_dt()
+    set_max_frame_dt(-1.0)
+    read_max_dt_after_invalid = get_max_frame_dt()
+    set_max_frame_dt(0.10)
+
+    read_frame_dt = get_frame_dt()
+    read_sim_dt = get_sim_dt()
+    read_sim_alpha = get_sim_alpha()
+
+    win_focused = is_window_focused()
+    win_minimized = is_window_minimized()
+    on_window_focus_changed(function(_) end)
+
+    set_mute_in_background(false)
+    mute_bg_false = get_mute_in_background()
+    set_mute_in_background(true)
+    mute_bg_true = get_mute_in_background()
+
+    local script_ent = load_entity({
+      components = {
+        script = {
+          on_fixed_update = function(_, _) end,
+          on_frame_update = function(_, _) end,
+        }
+      }
+    })
+    assert(script_ent ~= nil)
+
     set_master_volume(0.75)
     read_vol = get_master_volume()
 
@@ -544,6 +577,16 @@ void TestGameModule(sol::state& lua, Game& game) {
   CheckEq(lua["after_p"].get<bool>(), false, "game unpaused after registry.set_paused(false)");
   CheckEq(game.GetRegistry()->IsPaused(), false, "C++ registry syncs pause state");
   Check(std::abs(lua["read_dt"].get<double>() - 0.01) < 1e-4, "fixed dt set/get round-trip");
+  Check(std::abs(lua["read_ts"].get<double>() - 2.5) < 1e-4, "time scale set/get round-trip");
+  Check(std::abs(lua["read_max_dt"].get<double>() - 0.05) < 1e-4, "max frame dt set/get round-trip");
+  Check(std::abs(lua["read_max_dt_after_invalid"].get<double>() - 0.05) < 1e-4, "max frame dt ignores invalid <= 0");
+  Check(lua["read_frame_dt"].get<double>() >= 0.0, "get_frame_dt returns non-negative");
+  Check(lua["read_sim_dt"].get<double>() >= 0.0, "get_sim_dt returns non-negative");
+  Check(lua["read_sim_alpha"].get<double>() >= 0.0, "get_sim_alpha returns non-negative");
+  CheckEq(lua["win_focused"].get<bool>(), true, "is_window_focused defaults true");
+  CheckEq(lua["win_minimized"].get<bool>(), false, "is_window_minimized defaults false");
+  CheckEq(lua["mute_bg_false"].get<bool>(), false, "set_mute_in_background(false) round-trips");
+  CheckEq(lua["mute_bg_true"].get<bool>(), true, "set_mute_in_background(true) round-trips");
   Check(std::abs(lua["read_vol"].get<float>() - 0.75f) < 1e-4f, "master volume set/get round-trip");
   CheckEq(lua["muted_during"].get<bool>(), true, "audio muted set/get");
   CheckEq(lua["muted_after"].get<bool>(), false, "audio unmuted set/get");

@@ -26,12 +26,14 @@ class ScriptSystem {
   }
 
   void operator()(const ContextFacade& context, ScriptComponent& script) const {
-    if (script.updateFunction == sol::lua_nil) {
+    const sol::protected_function& callback =
+        (script.fixedUpdateFunction != sol::lua_nil) ? script.fixedUpdateFunction : script.updateFunction;
+    if (callback == sol::lua_nil) {
       return;
     }
 
-    sol::object entityObj = script.GetOrCacheEntity(script.updateFunction.lua_state(), context.GetEntity());
-    if (auto result = script.updateFunction(script.script_table, entityObj, context.GetDeltaTime()); !result.valid()) {
+    sol::object entityObj = script.GetOrCacheEntity(callback.lua_state(), context.GetEntity());
+    if (auto result = callback(script.script_table, entityObj, context.GetDeltaTime()); !result.valid()) {
       const sol::error err = result;
       Logger::ErrorLua(std::string(err.what()));
     }
@@ -62,10 +64,30 @@ class ScriptSystem {
         sol::property([](const octarine::Color& c) { return c.a; },
                       [](octarine::Color& c, std::uint8_t v) { c.a = v; }));
 
-    // Component usertypes — driven by LuaComponentRegistry. Add a new component by
+    // Component usertypes - driven by LuaComponentRegistry. Add a new component by
     // dropping a LuaBinding<T> header + one line in RegisterAllBindings.cpp.
     for (const auto& entry : LuaComponentRegistry::all()) {
       entry.bindUsertype(lua);
+    }
+  }
+};
+
+// Presentation-phase counterpart to ScriptSystem: runs optional `on_frame_update(self, entity, frameDt)`
+// once per rendered frame (including 0-step frames and when timeScale == 0.0).
+class ScriptPresentationSystem {
+ public:
+  ScriptPresentationSystem() = default;
+
+  void operator()(const ContextFacade& context, ScriptComponent& script) const {
+    if (script.frameUpdateFunction == sol::lua_nil) {
+      return;
+    }
+
+    sol::object entityObj = script.GetOrCacheEntity(script.frameUpdateFunction.lua_state(), context.GetEntity());
+    if (auto result = script.frameUpdateFunction(script.script_table, entityObj, context.GetDeltaTime());
+        !result.valid()) {
+      const sol::error err = result;
+      Logger::ErrorLua(std::string(err.what()));
     }
   }
 };

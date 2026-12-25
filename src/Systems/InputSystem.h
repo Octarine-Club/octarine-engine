@@ -69,9 +69,28 @@ class InputSystem {
   // to game-space (letterboxing and viewport scaling would alias raw coords).
   void BeginFrame();
 
-  // Called at the end of Game::Update — pressed/released are per-frame edges, wheel
-  // delta is a per-frame accumulator.
-  void ClearPerFrameInput() {
+  // Controls whether edge queries (Is*Pressed, Is*Released, WheelDx/Dy) read from the
+  // latched simulation edge buffer (true, during Simulation steps) or the per-frame buffer
+  // (false, during Presentation/UI and standalone tests).
+  void SetSimEdgePhase(const bool inSimPhase) noexcept { simEdgePhase_ = inSimPhase; }
+  [[nodiscard]] bool IsSimEdgePhase() const noexcept { return simEdgePhase_; }
+
+  // Clears only the simulation edge latch. Called immediately after Simulation step 0 so
+  // multi-step catch-up frames (steps > 1) never double-fire a single press/release/wheel edge.
+  void ClearSimEdgeInput() {
+    simPressedKeys_.clear();
+    simReleasedKeys_.clear();
+    simPressedMouseButtons_.clear();
+    simReleasedMouseButtons_.clear();
+    simPressedGamepadButtons_.clear();
+    simReleasedGamepadButtons_.clear();
+    simWheelDx_ = 0.0f;
+    simWheelDy_ = 0.0f;
+  }
+
+  // Clears only the per-frame edge signals (leaving the simulation latch intact across 0-step
+  // frames so fixed-step simulation never drops a single-frame tap).
+  void ClearFrameEdgeInput() {
     pressedKeys_.clear();
     releasedKeys_.clear();
     pressedMouseButtons_.clear();
@@ -82,23 +101,23 @@ class InputSystem {
     wheelDy_ = 0.0f;
   }
 
+  // Called at the end of Game::Update - pressed/released are per-frame edges, wheel
+  // delta is a per-frame accumulator. Clears both frame and simulation edge buffers.
+  void ClearPerFrameInput() {
+    ClearFrameEdgeInput();
+    ClearSimEdgeInput();
+  }
+
   // Clears all held/pressed/released input state, analog axes, trigger latches, and wheel deltas
   // without touching action bindings or Lua callbacks. Called on focus-lost, minimize, and overlay
   // activation to prevent sticky inputs.
   void ClearHeldInputs() {
-    pressedKeys_.clear();
-    releasedKeys_.clear();
+    ClearPerFrameInput();
     heldKeys_.clear();
-    pressedMouseButtons_.clear();
-    releasedMouseButtons_.clear();
     heldMouseButtons_.clear();
-    pressedGamepadButtons_.clear();
-    releasedGamepadButtons_.clear();
     heldGamepadButtons_.clear();
     gamepadAxes_.fill(0.0f);
     triggerDigitalDown_.fill(false);
-    wheelDx_ = 0.0f;
-    wheelDy_ = 0.0f;
   }
 
   // Called by Game on scene unload to drop callbacks/bindings owned by the previous scene's
@@ -136,8 +155,8 @@ class InputSystem {
   [[nodiscard]] Registry* GetRegistry() const { return registry_; }
   [[nodiscard]] float MouseX() const { return mouseX_; }
   [[nodiscard]] float MouseY() const { return mouseY_; }
-  [[nodiscard]] float WheelDx() const { return wheelDx_; }
-  [[nodiscard]] float WheelDy() const { return wheelDy_; }
+  [[nodiscard]] float WheelDx() const { return simEdgePhase_ ? simWheelDx_ : wheelDx_; }
+  [[nodiscard]] float WheelDy() const { return simEdgePhase_ ? simWheelDy_ : wheelDy_; }
 
   [[nodiscard]] bool IsKeyDown(const std::string& key) const;
   [[nodiscard]] bool IsKeyPressed(const std::string& key) const;
@@ -240,15 +259,21 @@ class InputSystem {
   std::unordered_set<std::string> pressedKeys_;
   std::unordered_set<std::string> releasedKeys_;
   std::unordered_set<std::string> heldKeys_;
+  std::unordered_set<std::string> simPressedKeys_;
+  std::unordered_set<std::string> simReleasedKeys_;
   std::unordered_map<std::string, std::unordered_set<std::string>> keyAliases_;
 
   std::unordered_set<int> pressedMouseButtons_;
   std::unordered_set<int> releasedMouseButtons_;
   std::unordered_set<int> heldMouseButtons_;
+  std::unordered_set<int> simPressedMouseButtons_;
+  std::unordered_set<int> simReleasedMouseButtons_;
 
   std::unordered_set<std::string> pressedGamepadButtons_;
   std::unordered_set<std::string> releasedGamepadButtons_;
   std::unordered_set<std::string> heldGamepadButtons_;
+  std::unordered_set<std::string> simPressedGamepadButtons_;
+  std::unordered_set<std::string> simReleasedGamepadButtons_;
   struct ConnectedGamepad {
     SDL_JoystickID id = 0;
     SDL_Gamepad* handle = nullptr;
@@ -266,6 +291,9 @@ class InputSystem {
   float mouseY_ = 0.0f;
   float wheelDx_ = 0.0f;
   float wheelDy_ = 0.0f;
+  float simWheelDx_ = 0.0f;
+  float simWheelDy_ = 0.0f;
+  bool simEdgePhase_ = false;
 
   std::unordered_map<std::string, std::vector<std::string>> actions_;
 

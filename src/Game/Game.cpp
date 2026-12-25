@@ -1178,6 +1178,8 @@ SystemId Game::SetupLuaBindingsAndCatalog(GameConfig& gameConfig) {
   }
 
   auto scriptSystem = registry_->RegisterSystem<ScriptComponent>(ScriptSystem());
+  auto scriptPresentation = registry_->RegisterSystem<ScriptComponent>(ScriptPresentationSystem());
+  registry_->SetPhase(scriptPresentation, SystemPhase::Presentation);
   auto& inputSystem = engine_bootstrap::InstallInputSystem(*registry_, event_bus_);
   InstallUIButtonSystem(*registry_, event_bus_);
   engine_bootstrap::RegisterAllComponentBindings();
@@ -1296,6 +1298,14 @@ void Game::RegisterRenderAndAudioSystems(const SystemId scriptSystemId) {
   registry_->Order(spatialAudio).After(transform).After(listenerTransform).After(audioCulling).After(audioSystem);
   registry_->Order(doppler).After(transform).After(listenerTransform).After(audioCulling).After(audioSystem);
   registry_->Order(cameraFollow).After(transform).After(scriptSystemId);
+
+  for (const SystemId id :
+       {audioSystem.Id(), listenerTransform.Id(), audioCulling.Id(), spatialAudio.Id(), doppler.Id(), cameraFollow.Id(),
+        uiLayout.Id(), tilemapRender.Id(), renderSprite.Id(), renderUISprite.Id(), renderUIPrimitive.Id(),
+        renderText.Id(), renderSquare.Id(), renderCircle.Id(), renderLine.Id(), renderTriangle.Id(), renderCapsule.Id(),
+        renderColorGrid.Id()}) {
+    registry_->SetPhase(id, SystemPhase::Presentation);
+  }
 
   if (renderer_ != nullptr) {
     game_module::InvokeRegisterRenderPasses(*registry_, *renderer_);

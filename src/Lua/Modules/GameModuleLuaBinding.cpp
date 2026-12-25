@@ -230,31 +230,75 @@ void BindDiagnostics(sol::state& lua, LuaBindingContext& ctx) {
 #endif
 }
 
-void BindSubsteppingAndDt(sol::state& lua, LuaBindingContext& ctx) {
-  LuaSchemaRegistry::SetFunction(lua, "set_sim_substeps", [&ctx](const int substeps) {
-    auto* gameConfig = ctx.GetRegistry()->TryGet<GameConfig>();
-    if (!gameConfig) return;
+void SetSimSubstepsState(LuaBindingContext& ctx, const int substeps) {
+  if (auto* gameConfig = ctx.GetRegistry()->TryGet<GameConfig>()) {
     gameConfig->GetEngineOptions().simSubSteps = std::clamp(substeps, 1, 64);
-  });
+  }
+}
 
-  LuaSchemaRegistry::SetFunction(lua, "get_sim_substeps", [&ctx]() -> int {
-    const auto* gameConfig = ctx.GetRegistry()->TryGet<GameConfig>();
-    if (!gameConfig) return 1;
-    return gameConfig->GetEngineOptions().simSubSteps;
-  });
+int GetSimSubstepsState(LuaBindingContext& ctx) {
+  const auto* gameConfig = ctx.GetRegistry()->TryGet<GameConfig>();
+  return gameConfig != nullptr ? gameConfig->GetEngineOptions().simSubSteps : 1;
+}
 
-  LuaSchemaRegistry::SetFunction(lua, "set_fixed_dt", [&ctx](const double dt) {
-    auto* gameConfig = ctx.GetRegistry()->TryGet<GameConfig>();
-    if (!gameConfig) return;
+void SetFixedDtState(LuaBindingContext& ctx, const double dt) {
+  if (auto* gameConfig = ctx.GetRegistry()->TryGet<GameConfig>()) {
     gameConfig->GetEngineOptions().fixedStepDt = std::max(0.0F, static_cast<float>(dt));
-  });
+  }
+}
 
-  LuaSchemaRegistry::SetFunction(lua, "get_fixed_dt", [&ctx]() -> double {
-    const auto* gameConfig = ctx.GetRegistry()->TryGet<GameConfig>();
-    if (!gameConfig) return 0.0;
-    return static_cast<double>(gameConfig->GetEngineOptions().fixedStepDt);
-  });
+double GetFixedDtState(LuaBindingContext& ctx) {
+  const auto* gameConfig = ctx.GetRegistry()->TryGet<GameConfig>();
+  return gameConfig != nullptr ? static_cast<double>(gameConfig->GetEngineOptions().fixedStepDt) : 0.0;
+}
 
+void SetTimeScaleState(LuaBindingContext& ctx, const double scale) {
+  if (auto* gameConfig = ctx.GetRegistry()->TryGet<GameConfig>()) {
+    const float value = std::isfinite(scale) ? static_cast<float>(scale) : 0.0F;
+    gameConfig->GetEngineOptions().timeScale = std::clamp(value, 0.0F, 8.0F);
+  }
+}
+
+double GetTimeScaleState(LuaBindingContext& ctx) {
+  const auto* gameConfig = ctx.GetRegistry()->TryGet<GameConfig>();
+  return gameConfig != nullptr ? static_cast<double>(gameConfig->GetEngineOptions().timeScale) : 1.0;
+}
+
+void SetMaxFrameDtState(LuaBindingContext& ctx, const double sec) {
+  auto* gameConfig = ctx.GetRegistry()->TryGet<GameConfig>();
+  if (gameConfig == nullptr || !std::isfinite(sec) || sec <= 0.0) {
+    return;
+  }
+  gameConfig->GetEngineOptions().maxFrameDt = std::clamp(static_cast<float>(sec), 0.001F, 1.0F);
+}
+
+double GetMaxFrameDtState(LuaBindingContext& ctx) {
+  const auto* gameConfig = ctx.GetRegistry()->TryGet<GameConfig>();
+  return gameConfig != nullptr ? static_cast<double>(gameConfig->GetEngineOptions().maxFrameDt) : 0.10;
+}
+
+void BindSubsteppingAndDt(sol::state& lua, LuaBindingContext& ctx) {
+  LuaSchemaRegistry::SetFunction(lua, "set_sim_substeps",
+                                 [&ctx](const int substeps) { SetSimSubstepsState(ctx, substeps); });
+  LuaSchemaRegistry::SetFunction(lua, "get_sim_substeps", [&ctx]() -> int { return GetSimSubstepsState(ctx); });
+  LuaSchemaRegistry::SetFunction(lua, "set_fixed_dt", [&ctx](const double dt) { SetFixedDtState(ctx, dt); });
+  LuaSchemaRegistry::SetFunction(lua, "get_fixed_dt", [&ctx]() -> double { return GetFixedDtState(ctx); });
+  LuaSchemaRegistry::SetFunction(lua, "set_time_scale", [&ctx](const double scale) { SetTimeScaleState(ctx, scale); });
+  LuaSchemaRegistry::SetFunction(lua, "get_time_scale", [&ctx]() -> double { return GetTimeScaleState(ctx); });
+  LuaSchemaRegistry::SetFunction(lua, "get_frame_dt", [&ctx]() -> double {
+    const auto* timing = ctx.GetRegistry()->TryGet<FrameTimingState>();
+    return timing != nullptr ? static_cast<double>(timing->frameDt) : 0.0;
+  });
+  LuaSchemaRegistry::SetFunction(lua, "get_sim_dt", [&ctx]() -> double {
+    const auto* timing = ctx.GetRegistry()->TryGet<FrameTimingState>();
+    return timing != nullptr ? static_cast<double>(timing->simDt) : 0.0;
+  });
+  LuaSchemaRegistry::SetFunction(lua, "get_sim_alpha", [&ctx]() -> double {
+    const auto* timing = ctx.GetRegistry()->TryGet<FrameTimingState>();
+    return timing != nullptr ? static_cast<double>(timing->simAlpha) : 0.0;
+  });
+  LuaSchemaRegistry::SetFunction(lua, "set_max_frame_dt", [&ctx](const double sec) { SetMaxFrameDtState(ctx, sec); });
+  LuaSchemaRegistry::SetFunction(lua, "get_max_frame_dt", [&ctx]() -> double { return GetMaxFrameDtState(ctx); });
   LuaSchemaRegistry::SetFunction(lua, "set_sim_seed", [](const double seed) {
     sim_random::Seed(static_cast<uint32_t>(static_cast<int64_t>(seed)));
   });
@@ -1719,6 +1763,32 @@ sol::table GetDisplayModesLuaTable(LuaBindingContext& ctx, const sol::optional<i
   return out;
 }
 
+bool IsWindowFocusedState(LuaBindingContext& ctx) {
+  if (auto* registry = ctx.GetRegistry()) {
+    if (const auto* input = registry->TryGet<InputSystem>()) {
+      return input->IsWindowFocused();
+    }
+  }
+  return true;
+}
+
+bool IsWindowMinimizedState(LuaBindingContext& ctx) {
+  if (auto* registry = ctx.GetRegistry()) {
+    if (const auto* input = registry->TryGet<InputSystem>()) {
+      return input->IsWindowMinimized();
+    }
+  }
+  return false;
+}
+
+void RegisterWindowFocusChangedState(LuaBindingContext& ctx, sol::protected_function cb) {
+  if (auto* registry = ctx.GetRegistry()) {
+    if (auto* input = registry->TryGet<InputSystem>()) {
+      input->AddOnWindowFocusChanged(std::move(cb));
+    }
+  }
+}
+
 void BindWindowAndDisplay(sol::state& lua, LuaBindingContext& ctx) {
   LuaSchemaRegistry::SetFunction(lua, "is_fullscreen", [&ctx]() -> bool { return GetFullscreenState(ctx); });
   LuaSchemaRegistry::SetFunction(lua, "set_fullscreen",
@@ -1755,28 +1825,10 @@ void BindWindowAndDisplay(sol::state& lua, LuaBindingContext& ctx) {
                                  [&ctx](const bool resizable) { SetWindowResizableState(ctx, resizable); });
   LuaSchemaRegistry::SetFunction(lua, "is_maximized", [&ctx]() -> bool { return GetMaximizedState(ctx); });
   LuaSchemaRegistry::SetFunction(lua, "set_maximized", [&ctx](const bool enabled) { SetMaximizedState(ctx, enabled); });
-  LuaSchemaRegistry::SetFunction(lua, "is_window_focused", [&ctx]() -> bool {
-    if (auto* registry = ctx.GetRegistry()) {
-      if (const auto* input = registry->TryGet<InputSystem>()) {
-        return input->IsWindowFocused();
-      }
-    }
-    return true;
-  });
-  LuaSchemaRegistry::SetFunction(lua, "is_window_minimized", [&ctx]() -> bool {
-    if (auto* registry = ctx.GetRegistry()) {
-      if (const auto* input = registry->TryGet<InputSystem>()) {
-        return input->IsWindowMinimized();
-      }
-    }
-    return false;
-  });
+  LuaSchemaRegistry::SetFunction(lua, "is_window_focused", [&ctx]() -> bool { return IsWindowFocusedState(ctx); });
+  LuaSchemaRegistry::SetFunction(lua, "is_window_minimized", [&ctx]() -> bool { return IsWindowMinimizedState(ctx); });
   LuaSchemaRegistry::SetFunction(lua, "on_window_focus_changed", [&ctx](sol::protected_function cb) {
-    if (auto* registry = ctx.GetRegistry()) {
-      if (auto* input = registry->TryGet<InputSystem>()) {
-        input->AddOnWindowFocusChanged(std::move(cb));
-      }
-    }
+    RegisterWindowFocusChangedState(ctx, std::move(cb));
   });
   LuaSchemaRegistry::SetFunction(lua, "get_window_size",
                                  [&ctx]() -> std::tuple<int, int> { return GetWindowSizeState(ctx); });

@@ -62,6 +62,16 @@ class FrameLoop {
   [[nodiscard]] bool IsWindowMinimized() const noexcept { return window_minimized_; }
   [[nodiscard]] static float ComputeEffectiveMasterGain(const EngineOptions& options, bool windowFocused,
                                                         bool windowMinimized) noexcept;
+  [[nodiscard]] static bool ShouldSoftwareCapFps(const EngineOptions& options, float displayRefreshHz) noexcept;
+
+  void ResetAccumulator() noexcept {
+    accumulator_ = 0.0F;
+    last_sim_alpha_ = 0.0F;
+  }
+  [[nodiscard]] float LastFrameDt() const noexcept { return last_frame_dt_; }
+  [[nodiscard]] float LastSimDt() const noexcept { return last_sim_dt_; }
+  [[nodiscard]] float LastSimAlpha() const noexcept { return last_sim_alpha_; }
+  [[nodiscard]] float Accumulator() const noexcept { return accumulator_; }
 
 #ifndef OCTARINE_SHIPPED
   void ConfigureOneShotCapture(const std::string& capturePath, const std::string& auditJsonPath, long captureFrame = 2);
@@ -93,7 +103,19 @@ class FrameLoop {
   void CheckHeadlessCapture();
   void SyncAudioGain(const EngineOptions& options);
   void PollHotReload(const EngineOptions& options, float deltaTime);
-  int ExecuteSimulationSteps(float deltaTime, EngineOptions& options, InputSystem* inputSystem);
+  bool CheckSceneSwapReset();
+  void PublishTimingState();
+  void PrepareFrameContext(const EngineOptions& options, float clampedFrameDt);
+  void FinalizeFrameInput(const EngineOptions& options, InputSystem* inputSystem, int stepsExecuted);
+  bool ShouldAbortMultiStep(int step, const EngineOptions& options);
+  int ComputePlannedFixedSteps(float clampedFrameDt, float fixedDt, float clampedTimeScale, int maxSteps,
+                               bool stepFrame);
+  void ExecuteSingleSimStep(int step, float dt, InputSystem* inputSystem);
+  void RunPresentationPass(float presentationDt);
+  int RunFastForwardSteps(EngineOptions& options, InputSystem* inputSystem);
+  int RunFixedTimestepSteps(float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem);
+  int RunVariableStep(float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem);
+  int ExecuteSimulationSteps(float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem);
 
   Game* game_;
   Registry* registry_;
@@ -130,4 +152,10 @@ class FrameLoop {
   bool window_minimized_ = false;
   bool window_occluded_ = false;
   bool external_overlay_active_ = false;
+  bool was_paused_ = false;
+  float accumulator_ = 0.0F;
+  float last_frame_dt_ = 0.0F;
+  float last_sim_dt_ = 0.0F;
+  float last_sim_alpha_ = 0.0F;
+  uint64_t last_clear_generation_ = 0;
 };

@@ -221,6 +221,12 @@ bool IsResizeOrDisplayEvent(const Uint32 eventType) {
 FrameLoop::FrameLoop(Game* game, Registry* registry, EventBus* eventBus, Renderer* renderer, EngineRuntime* runtime,
                      sol::state& lua)
     : game_(game), registry_(registry), event_bus_(eventBus), renderer_(renderer), runtime_(runtime), lua_(lua) {
+  if (registry_ != nullptr) {
+    last_clear_generation_ = registry_->ClearUserEntitiesGeneration();
+    if (registry_->TryGet<FrameTimingState>() == nullptr) {
+      registry_->Set<FrameTimingState>(FrameTimingState{});
+    }
+  }
   if (const std::string path = GetEnvVar("OCTARINE_CAPTURE_PATH"); !path.empty()) {
     capture_path_ = path;
     if (const std::string frame = GetEnvVar("OCTARINE_CAPTURE_FRAME"); !frame.empty()) {
@@ -230,14 +236,16 @@ FrameLoop::FrameLoop(Game* game, Registry* registry, EventBus* eventBus, Rendere
 }
 
 void FrameLoop::SyncSceneTargetAndScale(GameConfig& config) {
+  if (renderer_ == nullptr || runtime_ == nullptr) {
+    return;
+  }
 #ifndef OCTARINE_SHIPPED
   const auto* previewer = registry_ != nullptr ? registry_->TryGet<UIPreviewer>() : nullptr;
   const bool pendingCap = (previewer != nullptr && previewer->HasPendingCapture());
 #else
   constexpr bool pendingCap = false;
 #endif
-  const bool isHeadlessOrCapture =
-      game_->IsHeadless() || config.GetEngineOptions().headless || !capture_path_.empty() || pendingCap;
+  const bool isHeadlessOrCapture = IsHeadlessRuntime() || !capture_path_.empty() || pendingCap;
   PrepareSceneTargetForWindow(*renderer_, runtime_->SdlRenderer(), config, &lua_, registry_, isHeadlessOrCapture);
   if (auto* ctx = registry_->TryGet<EngineContext>()) {
     ctx->sceneRenderScale = renderer_->GetRenderScale();
@@ -248,6 +256,10 @@ void FrameLoop::SyncSceneTargetAndScale(GameConfig& config) {
 
 void FrameLoop::Begin() {
   nanoseconds_previous_frame_ = SDL_GetTicksNS();
+  ResetAccumulator();
+  if (registry_ != nullptr) {
+    last_clear_generation_ = registry_->ClearUserEntitiesGeneration();
+  }
   if (auto* gameConfig = registry_->TryGet<GameConfig>()) {
     SyncSceneTargetAndScale(*gameConfig);
     if (auto* viewportInfo = registry_->TryGet<ViewportInfo>()) {
@@ -634,6 +646,8 @@ void FrameLoop::SetExternalOverlayActive(const bool active) {
   external_overlay_active_ = active;
   if (active) {
     ClearStickyInputsOnFocusLoss();
+  } else {
+    ResetAccumulator();
   }
   if (event_bus_ != nullptr) {
     event_bus_->EmitEvent<WindowLifecycleEvent>(
@@ -658,6 +672,7 @@ bool FrameLoop::HandleWindowLifecycleEvent(const Uint32 eventType) {
       break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
       window_focused_ = true;
+      ResetAccumulator();
       reason = WindowLifecycleEvent::Reason::FocusGained;
       break;
     case SDL_EVENT_WINDOW_MINIMIZED:
@@ -667,6 +682,7 @@ bool FrameLoop::HandleWindowLifecycleEvent(const Uint32 eventType) {
       break;
     case SDL_EVENT_WINDOW_RESTORED:
       window_minimized_ = false;
+      ResetAccumulator();
       reason = WindowLifecycleEvent::Reason::Restored;
       break;
     case SDL_EVENT_WINDOW_OCCLUDED:
@@ -732,8 +748,8 @@ void FrameLoop::SyncAudioGain(const EngineOptions& options) {
   // Master volume + mute live at the mixer level so they apply to every track (including loops
   // already playing). Synced every frame - and outside the pause gate - so toggling mute or
   // losing focus reacts immediately without mutating options.audioEnabled.
-  if (auto* mixer = registry_->Get<EngineContext>().mixer) {
-    MIX_SetMixerGain(mixer, ComputeEffectiveMasterGain(options, window_focused_, window_minimized_));
+  if (auto* ctx = registry_->TryGet<EngineContext>(); ctx != nullptr && ctx->mixer != nullptr) {
+    MIX_SetMixerGain(ctx->mixer, ComputeEffectiveMasterGain(options, window_focused_, window_minimized_));
   }
 }
 
@@ -771,11 +787,20 @@ void FrameLoop::PollHotReload([[maybe_unused]] const EngineOptions& options, [[m
 }
 
 namespace {
-float ComputeStepDt(const float deltaTime, const EngineOptions& options, const int subSteps) {
-  constexpr float kDefaultFixedStepDt = 1.0F / 60.0F;
-  if (options.fixedStepDt > 0.0F) return options.fixedStepDt;
-  if (subSteps > 1) return kDefaultFixedStepDt;
-  return deltaTime * options.timeScale;
+constexpr float kMinMaxFrameDt = 0.001F;
+constexpr float kMaxTimeScale = 8.0F;
+constexpr float kDefaultFixedStepDt = 1.0F / 60.0F;
+
+float ComputeFastForwardStepDt(const EngineOptions& options) {
+  return options.fixedStepDt > 0.0F ? options.fixedStepDt : kDefaultFixedStepDt;
+}
+
+float QueryDisplayRefreshRate(SDL_Window* window) {
+  if (window == nullptr) return 0.0F;
+  const SDL_DisplayID displayId = SDL_GetDisplayForWindow(window);
+  if (displayId == 0) return 0.0F;
+  const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(displayId);
+  return (mode != nullptr && mode->refresh_rate > 0.0F) ? mode->refresh_rate : 0.0F;
 }
 
 void PruneDeadAudioTracks(Registry* registry) {
@@ -785,43 +810,229 @@ void PruneDeadAudioTracks(Registry* registry) {
 }
 }  // namespace
 
-int FrameLoop::ExecuteSimulationSteps(const float deltaTime, EngineOptions& options, InputSystem* inputSystem) {
-  if (options.isPaused && !options.stepFrame) {
-    MaybeRenderPausedUiPreview(registry_);
-    return 0;
+bool FrameLoop::ShouldSoftwareCapFps(const EngineOptions& options, const float displayRefreshHz) noexcept {
+  if (options.fpsTarget <= 0) {
+    return false;
   }
+  if (!options.vsync) {
+    return true;
+  }
+  return displayRefreshHz > 0.0F && static_cast<float>(options.fpsTarget) < (displayRefreshHz - 1.0F);
+}
 
-  // dt precedence: an explicit fixedStepDt wins; otherwise sub-stepping implies the default
-  // 1/60s fixed step; otherwise variable frame dt scaled by timeScale. timeScale is ignored
-  // whenever a fixed step is in effect - fast-forward is expressed through simSubSteps instead.
+bool FrameLoop::CheckSceneSwapReset() {
+  if (registry_ == nullptr) {
+    return false;
+  }
+  const uint64_t clearGen = registry_->ClearUserEntitiesGeneration();
+  if (clearGen != last_clear_generation_) {
+    last_clear_generation_ = clearGen;
+    ResetAccumulator();
+    return true;
+  }
+  return false;
+}
+
+void FrameLoop::PublishTimingState() {
+  if (registry_ == nullptr) {
+    return;
+  }
+  if (auto* timing = registry_->TryGet<FrameTimingState>()) {
+    timing->frameDt = last_frame_dt_;
+    timing->simDt = last_sim_dt_;
+    timing->simAlpha = last_sim_alpha_;
+  } else {
+    registry_->Set<FrameTimingState>(FrameTimingState{last_frame_dt_, last_sim_dt_, last_sim_alpha_});
+  }
+}
+
+void FrameLoop::RunPresentationPass(const float presentationDt) {
+  if (auto* renderQueue = registry_->TryGet<RenderQueue>()) {
+    renderQueue->Clear();
+  }
+  MaybeSyncPreviewBackdrop(registry_);
+  registry_->UpdatePresentation(presentationDt);
+}
+
+bool FrameLoop::ShouldAbortMultiStep(const int step, const EngineOptions& options) {
+  if (step == 0) {
+    return false;
+  }
+  if (game_ != nullptr) {
+    game_->FlushPendingSceneLoad();
+  }
+  return CheckSceneSwapReset() || (options.isPaused && !options.stepFrame);
+}
+
+void FrameLoop::ExecuteSingleSimStep(const int step, const float dt, InputSystem* inputSystem) {
+  if (step == 0 && inputSystem != nullptr) {
+    inputSystem->SetSimEdgePhase(true);
+  }
+  registry_->UpdateSimulation(dt);
+  PruneDeadAudioTracks(registry_);
+  if (step == 0 && inputSystem != nullptr) {
+    inputSystem->ClearSimEdgeInput();
+  }
+}
+
+int FrameLoop::RunFastForwardSteps(EngineOptions& options, InputSystem* inputSystem) {
   const int subSteps = std::max(1, options.simSubSteps);
   if (auto* collisionPtr = registry_->TryGet<KDTreeCollisionSystem*>(); collisionPtr && *collisionPtr) {
     (*collisionPtr)->SetActiveSubSteps(subSteps);
   }
-  const float stepDt = ComputeStepDt(deltaTime, options, subSteps);
+  const float stepDt = ComputeFastForwardStepDt(options);
+  last_sim_dt_ = stepDt;
+  last_sim_alpha_ = 0.0F;
 
-  auto& renderQueue = registry_->Get<RenderQueue>();
   int stepsExecuted = 0;
   for (int step = 0; step < subSteps; ++step) {
-    if (step > 0) {
-      game_->FlushPendingSceneLoad();
-      if (options.isPaused && !options.stepFrame) {
-        break;
-      }
+    if (ShouldAbortMultiStep(step, options)) {
+      break;
     }
-    renderQueue.Clear();
-    MaybeSyncPreviewBackdrop(registry_);
-    registry_->Update(stepDt);
-    PruneDeadAudioTracks(registry_);
+    ExecuteSingleSimStep(step, stepDt, inputSystem);
     ++stepsExecuted;
-    // Edge-triggered input (pressed/released, wheel) must be observed by exactly one sim step,
-    // otherwise a single key press would re-fire on every sub-step of a fast-forwarded frame.
-    if (step == 0 && subSteps > 1 && inputSystem) {
-      inputSystem->ClearPerFrameInput();
-    }
   }
+  if (inputSystem != nullptr) {
+    inputSystem->SetSimEdgePhase(false);
+  }
+  RunPresentationPass(stepDt);
   options.stepFrame = false;
   return stepsExecuted;
+}
+
+int FrameLoop::ComputePlannedFixedSteps(const float clampedFrameDt, const float fixedDt, const float clampedTimeScale,
+                                        const int maxSteps, const bool stepFrame) {
+  if (stepFrame) {
+    return (clampedTimeScale > 0.0F) ? 1 : 0;
+  }
+  if (clampedTimeScale <= 0.0F) {
+    return 0;
+  }
+  accumulator_ += clampedFrameDt * clampedTimeScale;
+  int plannedSteps = 0;
+  float simAcc = accumulator_;
+  while (simAcc >= fixedDt && plannedSteps < maxSteps) {
+    simAcc -= fixedDt;
+    ++plannedSteps;
+  }
+  return plannedSteps;
+}
+
+int FrameLoop::RunFixedTimestepSteps(const float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem) {
+  const float fixedDt = options.fixedStepDt;
+  const float clampedTimeScale = std::clamp(options.timeScale, 0.0F, kMaxTimeScale);
+  const int maxSteps = std::clamp(options.maxSimStepsPerFrame, 1, 64);
+  const int plannedSteps =
+      ComputePlannedFixedSteps(clampedFrameDt, fixedDt, clampedTimeScale, maxSteps, options.stepFrame);
+
+  if (auto* collisionPtr = registry_->TryGet<KDTreeCollisionSystem*>(); collisionPtr && *collisionPtr) {
+    (*collisionPtr)->SetActiveSubSteps(std::max(1, plannedSteps));
+  }
+
+  int stepsExecuted = 0;
+  for (int step = 0; step < plannedSteps; ++step) {
+    if (ShouldAbortMultiStep(step, options)) {
+      break;
+    }
+    ExecuteSingleSimStep(step, fixedDt, inputSystem);
+    ++stepsExecuted;
+    if (!options.stepFrame) {
+      accumulator_ = std::max(0.0F, accumulator_ - fixedDt);
+    }
+  }
+  if (inputSystem != nullptr) {
+    inputSystem->SetSimEdgePhase(false);
+  }
+
+  if (!options.stepFrame && stepsExecuted == maxSteps && accumulator_ >= fixedDt) {
+    accumulator_ = 0.0F;
+  }
+
+  last_sim_dt_ = stepsExecuted > 0 ? fixedDt : 0.0F;
+  last_sim_alpha_ = std::clamp(accumulator_ / fixedDt, 0.0F, 1.0F);
+  RunPresentationPass(clampedFrameDt);
+  options.stepFrame = false;
+  return stepsExecuted;
+}
+
+int FrameLoop::RunVariableStep(const float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem) {
+  const float clampedTimeScale = std::clamp(options.timeScale, 0.0F, kMaxTimeScale);
+  if (auto* collisionPtr = registry_->TryGet<KDTreeCollisionSystem*>(); collisionPtr && *collisionPtr) {
+    (*collisionPtr)->SetActiveSubSteps(1);
+  }
+
+  int stepsExecuted = 0;
+  if (clampedTimeScale > 0.0F) {
+    const float simDt = clampedFrameDt * clampedTimeScale;
+    if (inputSystem != nullptr) {
+      inputSystem->SetSimEdgePhase(true);
+    }
+    registry_->UpdateSimulation(simDt);
+    PruneDeadAudioTracks(registry_);
+    stepsExecuted = 1;
+    last_sim_dt_ = simDt;
+    if (inputSystem != nullptr) {
+      inputSystem->ClearSimEdgeInput();
+      inputSystem->SetSimEdgePhase(false);
+    }
+  } else {
+    last_sim_dt_ = 0.0F;
+  }
+
+  last_sim_alpha_ = 0.0F;
+  RunPresentationPass(clampedFrameDt);
+  options.stepFrame = false;
+  return stepsExecuted;
+}
+
+int FrameLoop::ExecuteSimulationSteps(const float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem) {
+  if (options.isPaused && !options.stepFrame) {
+    last_sim_dt_ = 0.0F;
+    MaybeRenderPausedUiPreview(registry_);
+    return 0;
+  }
+
+  if (options.simSubSteps > 1 || (IsHeadlessRuntime() && options.fixedStepDt > 0.0F)) {
+    return RunFastForwardSteps(options, inputSystem);
+  }
+  if (options.fixedStepDt > 0.0F) {
+    return RunFixedTimestepSteps(clampedFrameDt, options, inputSystem);
+  }
+  return RunVariableStep(clampedFrameDt, options, inputSystem);
+}
+
+void FrameLoop::PrepareFrameContext(const EngineOptions& options, const float clampedFrameDt) {
+  if (auto* ctx = registry_->TryGet<EngineContext>()) {
+    ctx->perfStats = &perf_tracker_.GetStats();
+    auto& gameConfig = registry_->Get<GameConfig>();
+    SyncSceneTargetAndScale(gameConfig);
+    if (!IsHeadlessRuntime() && runtime_ != nullptr) {
+      UpdateViewportInfo(options.showDebugGUI);
+    }
+  }
+  if (auto* uiButtons = registry_->TryGet<UIButtonSystem>()) {
+    uiButtons->TickAnalogNavigation(clampedFrameDt);
+  }
+  if (registry_ != nullptr) {
+    game_module::InvokeOnFrameTick(*registry_, clampedFrameDt);
+  }
+}
+
+void FrameLoop::FinalizeFrameInput(const EngineOptions& options, InputSystem* inputSystem, const int stepsExecuted) {
+  if (inputSystem == nullptr) {
+    return;
+  }
+  // Preserve latched sim edges across 0-step frames in real-time fixed-step mode so a tap on a
+  // 144Hz/240Hz frame is never dropped before Simulation observes it. Frame edges still clear
+  // every frame so Presentation/UI never double-sees an edge.
+  const float clampedTimeScale = std::clamp(options.timeScale, 0.0F, kMaxTimeScale);
+  const bool preserveSimEdges = (stepsExecuted == 0) && !options.isPaused && (options.simSubSteps <= 1) &&
+                                (options.fixedStepDt > 0.0F) && (clampedTimeScale > 0.0F);
+  if (preserveSimEdges) {
+    inputSystem->ClearFrameEdgeInput();
+  } else {
+    inputSystem->ClearPerFrameInput();
+  }
 }
 
 int FrameLoop::Update(const float deltaTime) {
@@ -832,10 +1043,13 @@ int FrameLoop::Update(const float deltaTime) {
   PROFILE_NAMED_SCOPE("Game::Update (total)");
 
   // Apply any scene swap requested during ProcessInput (UIButton clicks fire there) or by a script
-  // last frame. Done here — before systems run, after event dispatch finished — so the swap is
+  // last frame. Done here - before systems run, after event dispatch finished - so the swap is
   // outside every ForEach and the new scene's entities get their global transforms this same frame.
   // Runs regardless of pause so menu navigation works while the game is paused.
-  game_->FlushPendingSceneLoad();
+  if (game_ != nullptr) {
+    game_->FlushPendingSceneLoad();
+  }
+  CheckSceneSwapReset();
 
 #ifndef OCTARINE_SHIPPED
   if (auto* devListen = registry_->TryGet<octarine::dev::DevListenServer>()) {
@@ -844,38 +1058,28 @@ int FrameLoop::Update(const float deltaTime) {
 #endif
 
   auto& options = registry_->Get<GameConfig>().GetEngineOptions();
+  if (was_paused_ && !options.isPaused) {
+    ResetAccumulator();
+  }
+  was_paused_ = options.isPaused;
+
+  const float sanitizedRawDt = (std::isfinite(deltaTime) && deltaTime >= 0.0F) ? deltaTime : 0.0F;
+  const float maxFrameDt = std::max(kMinMaxFrameDt, options.maxFrameDt);
+  const float clampedFrameDt = std::min(sanitizedRawDt, maxFrameDt);
+  last_frame_dt_ = clampedFrameDt;
+
   SyncAudioGain(options);
 
-  if (auto* ctx = registry_->TryGet<EngineContext>()) {
-    ctx->perfStats = &perf_tracker_.GetStats();
-    auto& gameConfig = registry_->Get<GameConfig>();
-    SyncSceneTargetAndScale(gameConfig);
-    if (!game_->IsHeadless() && !options.headless) {
-      UpdateViewportInfo(options.showDebugGUI);
-    }
-  }
-
   auto* inputSystem = registry_->TryGet<InputSystem>();
-  if (inputSystem) {
+  if (inputSystem != nullptr) {
     inputSystem->BeginFrame();
   }
-  if (auto* uiButtons = registry_->TryGet<UIButtonSystem>()) {
-    uiButtons->TickAnalogNavigation(deltaTime);
-  }
+  PrepareFrameContext(options, clampedFrameDt);
+  PollHotReload(options, clampedFrameDt);
 
-  if (registry_ != nullptr) {
-    game_module::InvokeOnFrameTick(*registry_, deltaTime);
-  }
-
-  PollHotReload(options, deltaTime);
-
-  const int stepsExecuted = ExecuteSimulationSteps(deltaTime, options, inputSystem);
-
-  // Pressed/released keys and wheel deltas are per-frame edge signals — clear after every
-  // system in this frame has observed them.
-  if (inputSystem) {
-    inputSystem->ClearPerFrameInput();
-  }
+  const int stepsExecuted = ExecuteSimulationSteps(clampedFrameDt, options, inputSystem);
+  PublishTimingState();
+  FinalizeFrameInput(options, inputSystem, stepsExecuted);
   return stepsExecuted;
 }
 
@@ -1092,9 +1296,10 @@ void FrameLoop::Render(const float deltaTime) {
 float FrameLoop::WaitTime() {
   PROFILE_NAMED_SCOPE("Game::WaitTime");
   const auto& opts = registry_->Get<GameConfig>().GetEngineOptions();
+  const float displayRefreshHz = (runtime_ != nullptr) ? QueryDisplayRefreshRate(runtime_->Window()) : 0.0F;
   if (window_minimized_ && !IsHeadlessRuntime()) {
     SDL_Delay(50);
-  } else if (opts.fpsTarget > 0) {
+  } else if (ShouldSoftwareCapFps(opts, displayRefreshHz)) {
     const Uint64 nsPerFrame = SDL_NS_PER_SECOND / static_cast<Uint64>(opts.fpsTarget);
     const Uint64 elapsedTime = SDL_GetTicksNS() - nanoseconds_previous_frame_;
     if (elapsedTime < nsPerFrame) {
@@ -1114,11 +1319,11 @@ float FrameLoop::WaitTime() {
   const Uint64 now = SDL_GetTicksNS();
   const auto intermediate =
       static_cast<double>(now - nanoseconds_previous_frame_) / static_cast<double>(SDL_NS_PER_SECOND);
-  const auto deltaTime = static_cast<float>(intermediate);
+  const auto rawDeltaTime = static_cast<float>(intermediate);
 
   nanoseconds_previous_frame_ = now;
 
-  return deltaTime;
+  return rawDeltaTime;
 }
 
 KeyInputEvent FrameLoop::GetKeyInputEvent(SDL_KeyboardEvent* event) {

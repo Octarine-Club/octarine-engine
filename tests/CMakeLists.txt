@@ -188,6 +188,7 @@ endforeach ()
 
 set(OCTARINE_ENGINE_TEST_FILES
         GameplaySystemsTest.cpp
+        FrameLoopTimingTest.cpp
         AudioSystemsTest.cpp
         InputSystemTest.cpp
         LayoutInvariantsTest.cpp

@@ -24,13 +24,17 @@ struct LuaBinding<ScriptComponent> {
       return FromSource(spec, sourceObj.as<std::string>());
     }
 
-    // Inline form (status quo): table itself carries on_update / on_debug_gui / on_collision /
-    // on_collision_exit. sourcePath stays empty so the hot-reload subsystem leaves it alone.
+    // Inline form (status quo): table itself carries on_update / on_fixed_update / on_frame_update /
+    // on_debug_gui / on_collision / on_collision_exit. sourcePath stays empty so the hot-reload
+    // subsystem leaves it alone.
     const sol::protected_function updateFn = SafeGetProtectedFunction(spec, "on_update");
+    const sol::protected_function fixedUpdateFn = SafeGetProtectedFunction(spec, "on_fixed_update");
+    const sol::protected_function frameUpdateFn = SafeGetProtectedFunction(spec, "on_frame_update");
     const sol::protected_function onDebugGuiFn = SafeGetProtectedFunction(spec, "on_debug_gui");
     const sol::protected_function onCollisionFn = SafeGetProtectedFunction(spec, "on_collision");
     const sol::protected_function onCollisionExitFn = SafeGetProtectedFunction(spec, "on_collision_exit");
-    return ScriptComponent(spec, updateFn, onDebugGuiFn, onCollisionFn, onCollisionExitFn, /*t_sourcePath=*/"");
+    return ScriptComponent(spec, updateFn, onDebugGuiFn, onCollisionFn, onCollisionExitFn, /*t_sourcePath=*/"",
+                           fixedUpdateFn, frameUpdateFn);
   }
 
   static void bindUsertype(sol::state& lua) {
@@ -80,9 +84,12 @@ struct LuaBinding<ScriptComponent> {
     const sol::table loaded = returned.as<sol::table>();
     using namespace LuaComponentHelpers;
     const sol::protected_function updateFn = SafeGetProtectedFunction(loaded, "on_update");
+    const sol::protected_function fixedUpdateFn = SafeGetProtectedFunction(loaded, "on_fixed_update");
+    const sol::protected_function frameUpdateFn = SafeGetProtectedFunction(loaded, "on_frame_update");
     const sol::protected_function onDebugGuiFn = SafeGetProtectedFunction(loaded, "on_debug_gui");
     const sol::protected_function onCollisionFn = SafeGetProtectedFunction(loaded, "on_collision");
     const sol::protected_function onCollisionExitFn = SafeGetProtectedFunction(loaded, "on_collision_exit");
-    return ScriptComponent(loaded, updateFn, onDebugGuiFn, onCollisionFn, onCollisionExitFn, absPath);
+    return ScriptComponent(loaded, updateFn, onDebugGuiFn, onCollisionFn, onCollisionExitFn, absPath, fixedUpdateFn,
+                           frameUpdateFn);
   }
 };
