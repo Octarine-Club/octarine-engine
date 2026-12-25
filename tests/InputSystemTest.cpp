@@ -1,6 +1,8 @@
 #include <SDL3/SDL.h>
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <sol/sol.hpp>
 #include <string>
@@ -16,9 +18,12 @@
 #include "Events/MouseInputEvent.h"
 #include "Events/MouseWheelEvent.h"
 #include "Events/WindowLifecycleEvent.h"
+#include "Game/EngineContext.h"
 #include "Game/GameConfig.h"
 #include "Game/UserSettings.h"
 #include "Lua/Bindings/InputSystemLuaBinding.h"
+#include "Lua/LuaBindingContext.h"
+#include "Lua/Modules/GameModuleLuaBinding.h"
 #include "Systems/InputSystem.h"
 #include "Systems/UIButtonSystem.h"
 #include "TestHarness.h"
@@ -753,6 +758,389 @@ void TestGameModuleLifecycleHooks() {
   registry.ValidateInvariants();
 }
 
+void TestScancodeMatchingAliasesAndDisplayNames() {
+  sol::state lua;
+  lua.open_libraries(sol::lib::base);
+
+  auto eventBus = std::make_unique<EventBus>();
+  Registry registry;
+  SetupRegistry(registry);
+
+  InputSystem inputSystem;
+  inputSystem.SubscribeToEvents(eventBus, &registry);
+  LuaSystemBinding<InputSystem>::bind(lua, inputSystem);
+
+  inputSystem.BindKey("move_up", "W");
+  inputSystem.BindGamepad("move_up", "dpad_up");
+  inputSystem.BindKey("confirm", "Enter");
+  inputSystem.BindKey("crouch", "Left Ctrl");
+  inputSystem.BindKey("sprint", "Right Shift");
+  inputSystem.BindGamepad("pad_only", "south");
+
+  // Simulate AZERTY layout: physical W key produces logical SDLK_Z with SDL_SCANCODE_W.
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_Z, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true, SDL_SCANCODE_W);
+  Check(inputSystem.IsKeyDown("w"), "AZERTY physical W triggers IsKeyDown('w')");
+  Check(inputSystem.IsKeyPressed("W"), "AZERTY physical W triggers IsKeyPressed('W')");
+  Check(inputSystem.IsActionDown("move_up"), "AZERTY physical W triggers action bound to 'W'");
+  Check(!inputSystem.IsKeyDown("z"), "AZERTY physical W does NOT trigger logical 'z'");
+
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_Z, static_cast<SDL_Keymod>(SDL_KMOD_NONE), false, SDL_SCANCODE_W);
+  Check(inputSystem.IsKeyReleased("w"), "AZERTY physical W release triggers IsKeyReleased('w')");
+
+  // Keypad Enter matches Enter/Return action alias; Right Shift matches shift & Right Shift.
+  inputSystem.ClearPerFrameInput();
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_KP_ENTER, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true,
+                                     SDL_SCANCODE_KP_ENTER);
+  Check(inputSystem.IsKeyDown("keypad enter"), "Keypad Enter matches itself");
+  Check(inputSystem.IsKeyDown("enter"), "Keypad Enter matches enter alias");
+  Check(inputSystem.IsActionDown("confirm"), "Keypad Enter triggers action bound to Enter");
+
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_RSHIFT, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true, SDL_SCANCODE_RSHIFT);
+  Check(inputSystem.IsKeyDown("right shift"), "Right Shift matches itself");
+  Check(inputSystem.IsKeyDown("shift"), "Right Shift matches shift group alias");
+  Check(inputSystem.IsActionDown("sprint"), "Right Shift triggers sprint action");
+
+  // Alias resolution via ResolveScancode
+  CheckEq(InputSystem::ResolveScancode("Space"), SDL_SCANCODE_SPACE, "ResolveScancode('Space')");
+  CheckEq(InputSystem::ResolveScancode("Escape"), SDL_SCANCODE_ESCAPE, "ResolveScancode('Escape')");
+  CheckEq(InputSystem::ResolveScancode("esc"), SDL_SCANCODE_ESCAPE, "ResolveScancode('esc')");
+  CheckEq(InputSystem::ResolveScancode("Left Ctrl"), SDL_SCANCODE_LCTRL, "ResolveScancode('Left Ctrl')");
+  CheckEq(InputSystem::ResolveScancode("Up"), SDL_SCANCODE_UP, "ResolveScancode('Up')");
+
+  // Layout-aware display name lookups (C++ and Lua)
+  Check(!InputSystem::GetKeyDisplayName("w").empty(), "GetKeyDisplayName('w') returns non-empty label");
+  CheckEq(InputSystem::GetKeyDisplayName("space"), std::string("Space"), "GetKeyDisplayName('space') == 'Space'");
+  Check(!inputSystem.GetActionDisplayName("move_up").empty(), "GetActionDisplayName returns key label");
+  CheckEq(inputSystem.GetActionDisplayName("move_up", "gamepad"), std::string("D-Pad Up"),
+          "GetActionDisplayName(..., 'gamepad') returns gamepad label");
+  CheckEq(inputSystem.GetActionDisplayName("pad_only"), std::string("A"),
+          "GetActionDisplayName falls back to gamepad label when no key bound");
+
+  const auto res = lua.safe_script(R"(
+    assert(input.get_key_display_name("space") == "Space")
+    assert(#input.get_key_display_name("w") > 0)
+    assert(#input.get_action_display_name("move_up") > 0)
+    assert(input.get_action_display_name("pad_only") == "A")
+    assert(input.get_action_display_name("move_up", "gamepad") == "D-Pad Up")
+  )");
+  Check(res.valid(), "Lua display name helpers work");
+}
+
+void TestRebindCaptureAndUnsubscribe() {
+  sol::state lua;
+  lua.open_libraries(sol::lib::base, sol::lib::table);
+
+  auto eventBus = std::make_unique<EventBus>();
+  Registry registry;
+  SetupRegistry(registry);
+
+  InputSystem inputSystem;
+  inputSystem.SubscribeToEvents(eventBus, &registry);
+  LuaSystemBinding<InputSystem>::bind(lua, inputSystem);
+  inputSystem.BindKey("jump", "space");
+  inputSystem.BindGamepad("jump", "south");
+
+  const auto initRes = lua.safe_script(R"(
+    key_hits = 0
+    pad_hits = 0
+    captured = {}
+
+    k_id = input.on_key_down(function() key_hits = key_hits + 1 end)
+    p_id = input.on_gamepad_down(function() pad_hits = pad_hits + 1 end)
+    assert(type(k_id) == "number" and k_id > 0)
+    assert(type(p_id) == "number" and p_id > 0)
+
+    input.begin_rebind_capture(function(res)
+      table.insert(captured, res)
+    end)
+    assert(input.is_rebind_capture_active() == true)
+  )");
+  Check(initRes.valid(), "Rebind capture setup script valid");
+  Check(inputSystem.IsRebindCaptureActive(), "Rebind capture active after begin_rebind_capture");
+
+  // Emit Space while capture is active: must be captured and consumed (no action, no on_key_down).
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true, SDL_SCANCODE_SPACE);
+  Check(!inputSystem.IsRebindCaptureActive(), "Rebind capture ends automatically after key capture");
+  Check(inputSystem.IsRebindBlockingInput(), "Rebind blocks UI propagation for remainder of capture frame");
+  Check(!inputSystem.IsKeyDown("space"), "Captured key is NOT recorded as held");
+  Check(!inputSystem.IsActionPressed("jump"), "Captured key does NOT trigger bound action");
+  CheckEq(lua["key_hits"].get<int>(), 0, "Captured key does NOT fire on_key_down");
+
+  const sol::table cap1 = lua["captured"][1];
+  CheckEq(cap1["device"].get<std::string>(), std::string("keyboard"), "Capture 1 device is keyboard");
+  CheckEq(cap1["code"].get<std::string>(), std::string("space"), "Capture 1 code is space");
+  CheckEq(cap1["display"].get<std::string>(), std::string("Space"), "Capture 1 display is Space");
+
+  inputSystem.ClearFrameEdgeInput();
+  Check(!inputSystem.IsRebindBlockingInput(), "Rebind frame block clears on ClearFrameEdgeInput");
+
+  // Gamepad button capture consumes button event
+  const auto padCapRes = lua.safe_script(R"(
+    input.begin_rebind_capture(function(res) table.insert(captured, res) end)
+  )");
+  Check(padCapRes.valid(), "Second rebind capture started");
+  eventBus->EmitEvent<GamepadButtonEvent>(1, SDL_GAMEPAD_BUTTON_SOUTH, "south", true);
+  Check(!inputSystem.IsRebindCaptureActive(), "Gamepad capture ends automatically");
+  Check(!inputSystem.IsGamepadButtonDown("south"), "Captured gamepad button is NOT held");
+  Check(!inputSystem.IsActionPressed("jump"), "Captured gamepad button does NOT trigger bound action");
+  CheckEq(lua["pad_hits"].get<int>(), 0, "Captured gamepad button does NOT fire on_gamepad_down");
+  const sol::table cap2 = lua["captured"][2];
+  CheckEq(cap2["device"].get<std::string>(), std::string("gamepad"), "Capture 2 device is gamepad");
+  CheckEq(cap2["code"].get<std::string>(), std::string("south"), "Capture 2 code is south");
+  CheckEq(cap2["display"].get<std::string>(), std::string("A"), "Capture 2 display is A");
+
+  // Cancel rebind capture cleanly without firing callback
+  const auto cancelRes = lua.safe_script(R"(
+    input.begin_rebind_capture(function(res) table.insert(captured, res) end)
+    assert(input.is_rebind_capture_active() == true)
+    input.cancel_rebind_capture()
+    assert(input.is_rebind_capture_active() == false)
+  )");
+  Check(cancelRes.valid(), "cancel_rebind_capture works cleanly");
+
+  // Normal key/gamepad input works again and unsubscribe removes callbacks cleanly
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true, SDL_SCANCODE_SPACE);
+  CheckEq(lua["key_hits"].get<int>(), 1, "on_key_down fires normally after cancel");
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), false, SDL_SCANCODE_SPACE);
+
+  const auto unsubRes = lua.safe_script(R"(
+    assert(input.off_key_down(k_id) == true)
+    assert(input.off_key_down(k_id) == false)
+    assert(input.unsubscribe(p_id) == true)
+    assert(input.unsubscribe(p_id) == false)
+  )");
+  Check(unsubRes.valid(), "off_key_down and unsubscribe return expected bools");
+
+  eventBus->EmitEvent<KeyInputEvent>(SDLK_SPACE, static_cast<SDL_Keymod>(SDL_KMOD_NONE), true, SDL_SCANCODE_SPACE);
+  eventBus->EmitEvent<GamepadButtonEvent>(1, SDL_GAMEPAD_BUTTON_SOUTH, "south", true);
+  CheckEq(lua["key_hits"].get<int>(), 1, "Unsubscribed on_key_down does not fire again");
+  CheckEq(lua["pad_hits"].get<int>(), 0, "Unsubscribed on_gamepad_down does not fire again");
+  inputSystem.ResetLuaState();
+}
+
+void TestActiveGamepadDisconnectAndGamepadUx() {
+  sol::state lua;
+  lua.open_libraries(sol::lib::base, sol::lib::table);
+
+  auto eventBus = std::make_unique<EventBus>();
+  Registry registry;
+  SetupRegistry(registry);
+
+  InputSystem inputSystem;
+  inputSystem.SubscribeToEvents(eventBus, &registry);
+  LuaSystemBinding<InputSystem>::bind(lua, inputSystem);
+
+  const auto scriptRes = lua.safe_script(R"(
+    disconnects = {}
+    disc_id = input.on_gamepad_disconnected(function(id, has_other)
+      table.insert(disconnects, { id = id, has_other = has_other })
+    end)
+    assert(input.get_gamepad_type() == "none")
+    assert(input.rumble(0.5, 0.5, 100) == false)
+    assert(input.rumble_triggers(0.5, 0.5, 100) == false)
+    assert(input.get_button_label("south") == "A")
+    assert(input.get_button_label("lb") == "LB")
+  )");
+  Check(scriptRes.valid(), "Gamepad UX no-op and disconnect callback setup valid");
+
+  // Register two pads: 10 (active) and 20 (secondary).
+  inputSystem.RegisterVirtualGamepad(10);
+  inputSystem.RegisterVirtualGamepad(20);
+  CheckEq(inputSystem.ActiveGamepadId(), static_cast<SDL_JoystickID>(10), "First pad becomes active");
+  Check(inputSystem.IsGamepadConnected(), "IsGamepadConnected is true with 2 pads");
+
+  // Hold button on active pad 10, then unplug secondary pad 20 -> should NOT fire disconnect.
+  eventBus->EmitEvent<GamepadButtonEvent>(10, SDL_GAMEPAD_BUTTON_SOUTH, "south", true);
+  inputSystem.OnGamepadRemoved(20);
+  CheckEq(lua["disconnects"].get<sol::table>().size(), static_cast<size_t>(0),
+          "Removing secondary pad does not fire on_gamepad_disconnected");
+  Check(inputSystem.IsGamepadButtonDown("south"), "Active pad held state preserved when secondary pad removed");
+
+  // Re-add secondary pad 20, then unplug ACTIVE pad 10 -> MUST fire disconnect even with pad 20 present!
+  inputSystem.RegisterVirtualGamepad(20);
+  inputSystem.OnGamepadRemoved(10);
+  const sol::table disconnects = lua["disconnects"];
+  CheckEq(disconnects.size(), static_cast<size_t>(1),
+          "Unplugging active pad fires on_gamepad_disconnected even when 2nd pad remains");
+  CheckEq(disconnects[1].get<sol::table>()["id"].get<int>(), 10, "Disconnect event reports removed active pad id");
+  Check(disconnects[1].get<sol::table>()["has_other"].get<bool>(), "Disconnect event reports secondary pad present");
+  Check(!inputSystem.IsGamepadButtonDown("south"), "Active pad disconnect clears held gamepad buttons");
+  CheckEq(inputSystem.ActiveGamepadId(), static_cast<SDL_JoystickID>(20), "Active pad fails over to remaining pad");
+  Check(inputSystem.IsGamepadConnected(), "IsGamepadConnected remains true while secondary pad connected");
+
+  // Unsubscribe and remove remaining pad -> callback must not fire again.
+  const auto offRes = lua.safe_script(R"(assert(input.off_gamepad_disconnected(disc_id) == true))");
+  Check(offRes.valid(), "off_gamepad_disconnected unsubscribes cleanly");
+  inputSystem.OnGamepadRemoved(20);
+  CheckEq(disconnects.size(), static_cast<size_t>(1), "Unsubscribed disconnect callback does not fire");
+  CheckEq(inputSystem.ActiveGamepadId(), static_cast<SDL_JoystickID>(0), "ActiveGamepadId resets to 0");
+  inputSystem.ResetLuaState();
+}
+
+class CursorTestBindingContext final : public LuaBindingContext {
+ public:
+  explicit CursorTestBindingContext(Registry* reg) : registry_(reg) {}
+
+  [[nodiscard]] Registry* GetRegistry() const override { return registry_; }
+  [[nodiscard]] SDL_Renderer* GetRenderer() const override { return nullptr; }
+  [[nodiscard]] EngineContext& GetContext() override { return engineCtx_; }
+
+  void LoadScene(const std::string&) override {}
+  void ReloadScene() override {}
+  void StopScene() override {}
+  void TrackSceneAssets(const std::vector<std::string>&) override {}
+
+  [[nodiscard]] bool IsBakeMode() const override { return false; }
+  void RecordBakeValidationFailures(int) override {}
+  [[nodiscard]] std::string GetProjectPath() const override { return {}; }
+  std::string GetSaveDataPath() override { return {}; }
+  void RequestQuit() override {}
+
+ private:
+  Registry* registry_;
+  EngineContext engineCtx_{};
+};
+
+void TestCursorStateAndFocusLossRestore() {
+  sol::state lua;
+  lua.open_libraries(sol::lib::base);
+
+  auto eventBus = std::make_unique<EventBus>();
+  Registry registry;
+  SetupRegistry(registry);
+
+  auto& inputSystem = registry.Set<InputSystem>(InputSystem{});
+  inputSystem.SubscribeToEvents(eventBus, &registry);
+
+  CursorTestBindingContext ctx(&registry);
+  LuaModuleBinding<GameModule>::install(lua, ctx);
+
+  Check(inputSystem.IsCursorVisible(), "Cursor starts visible");
+  Check(inputSystem.IsEffectiveCursorVisible(), "Effective cursor starts visible");
+  CheckEq(inputSystem.CurrentCursorStyle(), std::string("default"), "Cursor style starts default");
+
+  const auto scriptRes = lua.safe_script(R"(
+    set_cursor_visible(false)
+    assert(is_cursor_visible() == false)
+    assert(set_system_cursor("pointer") == true)
+    assert(set_system_cursor("crosshair") == true)
+    assert(set_system_cursor("text") == true)
+    assert(set_system_cursor("wait") == true)
+    assert(set_system_cursor("invalid_cursor_name") == false)
+    assert(set_custom_cursor("nonexistent/cursor.png", 4, 4) == false)
+  )");
+  Check(scriptRes.valid(), "Lua cursor API calls work as expected");
+  Check(!inputSystem.IsCursorVisible(), "Desired cursor visibility is false");
+  Check(!inputSystem.IsEffectiveCursorVisible(), "Effective cursor visibility is false while focused");
+  CheckEq(inputSystem.CurrentCursorStyle(), std::string("wait"), "Cursor style updated to wait");
+
+  // Focus loss temporarily restores OS cursor while preserving desired visibility = false.
+  eventBus->EmitEvent<WindowLifecycleEvent>(false, false, false, false, WindowLifecycleEvent::Reason::FocusLost);
+  Check(!inputSystem.IsCursorVisible(), "Desired cursor visibility remains false on FocusLost");
+  Check(inputSystem.IsEffectiveCursorVisible(), "Effective cursor visibility auto-restored on FocusLost");
+
+  // Focus regain re-applies desired hidden cursor.
+  eventBus->EmitEvent<WindowLifecycleEvent>(true, false, false, false, WindowLifecycleEvent::Reason::FocusGained);
+  Check(!inputSystem.IsCursorVisible(), "Desired cursor visibility still false on FocusGained");
+  Check(!inputSystem.IsEffectiveCursorVisible(), "Effective cursor visibility re-hidden on FocusGained");
+
+  // Reset restores default style and visibility.
+  const auto resetRes = lua.safe_script(R"(
+    reset_cursor()
+    assert(is_cursor_visible() == true)
+  )");
+  Check(resetRes.valid(), "reset_cursor restores visibility");
+  CheckEq(inputSystem.CurrentCursorStyle(), std::string("default"), "reset_cursor restores default style");
+  Check(inputSystem.IsEffectiveCursorVisible(), "reset_cursor restores effective visibility");
+
+  // Exercise invalid image file decoding path and project sandbox enforcement for SetCustomCursor (A2).
+  const auto sandboxDir = std::filesystem::temp_directory_path() / "octarine_cursor_sandbox_test";
+  std::error_code ec;
+  std::filesystem::remove_all(sandboxDir, ec);
+  std::filesystem::create_directories(sandboxDir, ec);
+  const auto badImgPath = std::filesystem::temp_directory_path() / "octarine_bad_cursor_test.png";
+  {
+    std::ofstream out(badImgPath, std::ios::binary);
+    out << "not a valid image";
+  }
+  Check(!inputSystem.SetCustomCursor(badImgPath.string(), 0, 0), "SetCustomCursor rejects corrupt image");
+  Check(!inputSystem.SetCustomCursor("../octarine_bad_cursor_test.png", 0, 0, nullptr, sandboxDir.string()),
+        "SetCustomCursor rejects parent traversal outside projectPath sandbox");
+  Check(!inputSystem.SetCustomCursor(badImgPath.string(), 0, 0, nullptr, sandboxDir.string()),
+        "SetCustomCursor rejects absolute path outside projectPath sandbox");
+  std::filesystem::remove(badImgPath, ec);
+  std::filesystem::remove_all(sandboxDir, ec);
+}
+
+void TestGamepadAxisRebindAndButtonLabels() {
+  sol::state lua;
+  lua.open_libraries(sol::lib::base);
+
+  auto eventBus = std::make_unique<EventBus>();
+  Registry registry;
+  SetupRegistry(registry);
+
+  InputSystem inputSystem;
+  inputSystem.SubscribeToEvents(eventBus, &registry);
+  LuaSystemBinding<InputSystem>::bind(lua, inputSystem);
+
+  // Axis rebind capture: trigger press and stick push with initial-high guard.
+  const auto res = lua.safe_script(R"(
+    captures = {}
+    input.begin_rebind_capture(function(ev)
+      captures[#captures + 1] = ev
+    end)
+  )");
+  Check(res.valid(), "begin_rebind_capture for trigger setup succeeds");
+  inputSystem.SetGamepadAxis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0.7f);
+  CheckEq(lua["captures"].get<sol::table>().size(), static_cast<size_t>(1), "Trigger axis captured during rebind");
+  CheckEq(lua["captures"][1].get<sol::table>()["code"].get<std::string>(), std::string("lt"),
+          "Left trigger captured as lt");
+
+  // Hold stick high before starting capture so initial-high guard requires returning to center first.
+  inputSystem.SetGamepadAxis(SDL_GAMEPAD_AXIS_LEFTX, 0.9f);
+  lua.script(R"(
+    input.begin_rebind_capture(function(ev)
+      captures[#captures + 1] = ev
+    end)
+  )");
+  inputSystem.SetGamepadAxis(SDL_GAMEPAD_AXIS_LEFTX, 0.9f);
+  CheckEq(lua["captures"].get<sol::table>().size(), static_cast<size_t>(1),
+          "Pre-deflected stick ignored until recentered");
+  inputSystem.SetGamepadAxis(SDL_GAMEPAD_AXIS_LEFTX, 0.0f);
+  inputSystem.SetGamepadAxis(SDL_GAMEPAD_AXIS_LEFTX, 0.85f);
+  CheckEq(lua["captures"].get<sol::table>().size(), static_cast<size_t>(2), "Recentered stick push captured");
+  CheckEq(lua["captures"][2].get<sol::table>()["code"].get<std::string>(), std::string("leftx"),
+          "Left stick X captured as leftx");
+
+  // Pre-held trigger must require release below 0.35 before capturing (A10).
+  inputSystem.SetGamepadAxis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.8f);
+  lua.script(R"(
+    input.begin_rebind_capture(function(ev)
+      captures[#captures + 1] = ev
+    end)
+  )");
+  inputSystem.SetGamepadAxis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.8f);
+  CheckEq(lua["captures"].get<sol::table>().size(), static_cast<size_t>(2),
+          "Pre-held trigger ignored until released below hysteresis threshold");
+  inputSystem.SetGamepadAxis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.1f);
+  inputSystem.SetGamepadAxis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.7f);
+  CheckEq(lua["captures"].get<sol::table>().size(), static_cast<size_t>(3), "Released then pressed trigger captured");
+  CheckEq(lua["captures"][3].get<sol::table>()["code"].get<std::string>(), std::string("rt"),
+          "Right trigger captured as rt");
+
+  // Exercise Rumble/RumbleTriggers/Unsubscribe(0) and fallback button labels.
+  Check(!inputSystem.Rumble(0.5f, 0.5f, 100), "Rumble returns false with no active gamepad");
+  Check(!inputSystem.RumbleTriggers(0.5f, 0.5f, 100), "RumbleTriggers returns false with no active gamepad");
+  Check(!inputSystem.Unsubscribe(0), "Unsubscribe(0) returns false");
+  CheckEq(inputSystem.GetButtonLabel("south"), std::string("A"), "Fallback south label is A");
+  CheckEq(inputSystem.GetButtonLabel("dpad_up"), std::string("D-Pad Up"), "Fallback dpad_up label");
+  CheckEq(inputSystem.GetButtonLabel("guide"), std::string("Guide"), "Fallback guide label");
+  CheckEq(inputSystem.GetButtonLabel("unknown_btn_xyz"), std::string("unknown_btn_xyz"),
+          "Unknown button returns canonical fallback");
+  inputSystem.ResetLuaState();
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(InputSystemTest) {
@@ -769,5 +1157,10 @@ OCTARINE_TEST_SUITE(InputSystemTest) {
   TestClearHeldInputsAndWindowLifecycle();
   TestBackgroundMutePreservesAudioEnabledAndUserSettings();
   TestGameModuleLifecycleHooks();
+  TestScancodeMatchingAliasesAndDisplayNames();
+  TestRebindCaptureAndUnsubscribe();
+  TestActiveGamepadDisconnectAndGamepadUx();
+  TestCursorStateAndFocusLossRestore();
+  TestGamepadAxisRebindAndButtonLabels();
   return octarine::test::ReportSummary("OctarineInputSystemTest");
 }

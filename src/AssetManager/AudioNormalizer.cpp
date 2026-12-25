@@ -1,8 +1,12 @@
 #include "AssetManager/AudioNormalizer.h"
 
+#include <SDL3/SDL.h>
+#include <SDL3_mixer/SDL_mixer.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -192,18 +196,10 @@ void ApplyBiquadInPlace(std::vector<double>& x, const Biquad& bq) {
   }
 }
 
-// Integrated loudness in LUFS for the interleaved PCM in `data`. Returns NaN when the entire
-// signal is below the absolute gate (-70 LUFS) — caller treats that as "skip, too quiet to align".
-double MeasureLufs(const WavData& data) {
-  if (data.samples.empty() || data.sampleRate == 0) {
-    return std::numeric_limits<double>::quiet_NaN();
-  }
-
-  // K-weighting filter chain (Stage 1 + Stage 2) at the source rate.
+std::vector<std::vector<double>> FilterChannelsKWeighted(const WavData& data) {
   const Biquad stage1 = MakeHighShelf(1681.974450955533, 4.0, 0.7071752369554196, data.sampleRate);
   const Biquad stage2 = MakeHighPass(38.13547087602444, 0.5003270373238773, data.sampleRate);
 
-  // Per-channel K-weighted square energies, interleaved framewise.
   const std::size_t numFrames = data.samples.size() / data.numChannels;
   std::vector<std::vector<double>> chans(data.numChannels, std::vector<double>(numFrames, 0.0));
   for (std::size_t i = 0; i < numFrames; ++i) {
@@ -215,64 +211,150 @@ double MeasureLufs(const WavData& data) {
     ApplyBiquadInPlace(ch, stage1);
     ApplyBiquadInPlace(ch, stage2);
   }
+  return chans;
+}
 
-  // 400 ms gated blocks at 75% overlap (step = 100 ms).
-  const std::size_t blockSize = static_cast<std::size_t>(0.4 * data.sampleRate);
-  const std::size_t hop = static_cast<std::size_t>(0.1 * data.sampleRate);
-  if (numFrames < blockSize) {
-    return std::numeric_limits<double>::quiet_NaN();
+double ComputeBlockMeanSquare(const std::vector<std::vector<double>>& chans, const std::size_t start,
+                              const std::size_t blockSize) {
+  constexpr std::array<double, 6> kChannelWeights = {1.0, 1.0, 1.0, 0.0, 1.41, 1.41};
+  double blockMS = 0.0;
+  for (std::size_t c = 0; c < chans.size(); ++c) {
+    double sum = 0.0;
+    for (std::size_t i = 0; i < blockSize; ++i) {
+      const double v = chans[c][start + i];
+      sum += v * v;
+    }
+    const double channelMS = sum / static_cast<double>(blockSize);
+    const double w = c < kChannelWeights.size() ? kChannelWeights[c] : 1.0;
+    blockMS += w * channelMS;
   }
-  constexpr std::array<double, 6> kChannelWeights = {1.0, 1.0, 1.0, 1.41, 1.41, 1.0};
+  return blockMS;
+}
 
+std::vector<double> ComputeBlockLufs(const std::vector<std::vector<double>>& chans, const std::size_t numFrames,
+                                     const std::size_t blockSize, const std::size_t hop) {
   std::vector<double> blockLufs;
   for (std::size_t start = 0; start + blockSize <= numFrames; start += hop) {
-    double blockMS = 0.0;
-    for (std::uint16_t c = 0; c < data.numChannels; ++c) {
-      double sum = 0.0;
-      for (std::size_t i = 0; i < blockSize; ++i) {
-        const double v = chans[c][start + i];
-        sum += v * v;
-      }
-      const double channelMS = sum / static_cast<double>(blockSize);
-      const double w = c < kChannelWeights.size() ? kChannelWeights[c] : 1.0;
-      blockMS += w * channelMS;
-    }
+    const double blockMS = ComputeBlockMeanSquare(chans, start, blockSize);
     if (blockMS > 0.0) {
       blockLufs.push_back(-0.691 + 10.0 * std::log10(blockMS));
     }
   }
+  return blockLufs;
+}
+
+double ComputeGatedMeanEnergy(const std::vector<double>& blockLufs, const double minGateLufs, std::size_t& outCount) {
+  double sum = 0.0;
+  outCount = 0;
+  for (const double l : blockLufs) {
+    if (l >= minGateLufs) {
+      sum += std::pow(10.0, (l + 0.691) / 10.0);
+      ++outCount;
+    }
+  }
+  return sum;
+}
+
+// Integrated loudness in LUFS for the interleaved PCM in `data`. Returns NaN when the entire
+// signal is below the absolute gate (-70 LUFS) - caller treats that as "skip, too quiet to align".
+double MeasurePcmLufs(const WavData& data) {
+  if (data.samples.empty() || data.sampleRate == 0 || data.numChannels == 0) {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+
+  const std::size_t numFrames = data.samples.size() / data.numChannels;
+  const auto blockSize = static_cast<std::size_t>(0.4 * data.sampleRate);
+  const auto hop = static_cast<std::size_t>(0.1 * data.sampleRate);
+  if (blockSize == 0 || hop == 0 || numFrames < blockSize) {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+
+  const auto chans = FilterChannelsKWeighted(data);
+  const auto blockLufs = ComputeBlockLufs(chans, numFrames, blockSize, hop);
   if (blockLufs.empty()) {
     return std::numeric_limits<double>::quiet_NaN();
   }
 
   // Absolute gate -70 LUFS.
-  double absSum = 0.0;
   std::size_t absCount = 0;
-  for (const double l : blockLufs) {
-    if (l >= kAbsoluteGateLufs) {
-      absSum += std::pow(10.0, (l + 0.691) / 10.0);
-      ++absCount;
-    }
-  }
+  const double absSum = ComputeGatedMeanEnergy(blockLufs, kAbsoluteGateLufs, absCount);
   if (absCount == 0) {
     return std::numeric_limits<double>::quiet_NaN();
   }
   const double ungatedLufs = -0.691 + 10.0 * std::log10(absSum / absCount);
-  const double relGate = ungatedLufs - kRelativeGateLU;
+  const double relGate = std::max(kAbsoluteGateLufs, ungatedLufs - kRelativeGateLU);
 
   // Relative gate; final integrated loudness from blocks past both thresholds.
-  double finalSum = 0.0;
   std::size_t finalCount = 0;
-  for (const double l : blockLufs) {
-    if (l >= kAbsoluteGateLufs && l >= relGate) {
-      finalSum += std::pow(10.0, (l + 0.691) / 10.0);
-      ++finalCount;
-    }
-  }
+  const double finalSum = ComputeGatedMeanEnergy(blockLufs, relGate, finalCount);
   if (finalCount == 0) {
     return ungatedLufs;
   }
   return -0.691 + 10.0 * std::log10(finalSum / finalCount);
+}
+
+bool DecodeAudioWithMixer(const std::string& path, WavData& out) {
+  struct MixInitGuard {
+    bool ok = false;
+    MixInitGuard() : ok(MIX_Init()) {}
+    MixInitGuard(const MixInitGuard&) = delete;
+    MixInitGuard& operator=(const MixInitGuard&) = delete;
+    MixInitGuard(MixInitGuard&&) = delete;
+    MixInitGuard& operator=(MixInitGuard&&) = delete;
+    ~MixInitGuard() {
+      if (ok) {
+        MIX_Quit();
+      }
+    }
+  };
+
+  const MixInitGuard guard;
+  if (!guard.ok) {
+    Logger::Warn("AudioNormalizer: MIX_Init failed: " + std::string(SDL_GetError()));
+    return false;
+  }
+
+  MIX_AudioDecoder* decoder = MIX_CreateAudioDecoder(path.c_str(), 0);
+  if (decoder == nullptr) {
+    Logger::Warn("AudioNormalizer: MIX_CreateAudioDecoder failed for " + path + ": " + std::string(SDL_GetError()));
+    return false;
+  }
+
+  SDL_AudioSpec srcSpec{};
+  if (!MIX_GetAudioDecoderFormat(decoder, &srcSpec) || srcSpec.channels <= 0 || srcSpec.freq <= 0) {
+    Logger::Warn("AudioNormalizer: MIX_GetAudioDecoderFormat failed for " + path);
+    MIX_DestroyAudioDecoder(decoder);
+    return false;
+  }
+
+  SDL_AudioSpec dstSpec{};
+  dstSpec.format = SDL_AUDIO_F32;
+  dstSpec.channels = srcSpec.channels;
+  dstSpec.freq = srcSpec.freq;
+
+  out.numChannels = static_cast<std::uint16_t>(dstSpec.channels);
+  out.sampleRate = static_cast<std::uint32_t>(dstSpec.freq);
+  out.samples.clear();
+
+  constexpr int kChunkFloats = 16384;
+  std::vector<float> chunk(static_cast<std::size_t>(kChunkFloats));
+  while (true) {
+    const int bytesRead =
+        MIX_DecodeAudio(decoder, chunk.data(), static_cast<int>(chunk.size() * sizeof(float)), &dstSpec);
+    if (bytesRead < 0) {
+      Logger::Warn("AudioNormalizer: MIX_DecodeAudio failed for " + path + ": " + std::string(SDL_GetError()));
+      MIX_DestroyAudioDecoder(decoder);
+      return false;
+    }
+    if (bytesRead == 0) {
+      break;
+    }
+    const std::size_t floatsRead = static_cast<std::size_t>(bytesRead) / sizeof(float);
+    out.samples.insert(out.samples.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(floatsRead));
+  }
+
+  MIX_DestroyAudioDecoder(decoder);
+  return !out.samples.empty();
 }
 
 }  // namespace
@@ -282,7 +364,7 @@ bool AudioNormalizer::NormalizeWav(const std::string& srcPath, const std::string
   if (!ReadWav(srcPath, data)) {
     return false;
   }
-  const double measured = MeasureLufs(data);
+  const double measured = MeasurePcmLufs(data);
   if (!std::isfinite(measured)) {
     Logger::Warn("AudioNormalizer: " + srcPath + " is below the -70 LUFS absolute gate; skipping normalize");
     return false;
@@ -306,5 +388,32 @@ double AudioNormalizer::MeasureWavLufs(const std::string& wavPath) {
   if (!ReadWav(wavPath, data)) {
     return std::numeric_limits<double>::quiet_NaN();
   }
-  return MeasureLufs(data);
+  return MeasurePcmLufs(data);
+}
+
+double AudioNormalizer::MeasureLufs(const std::string& audioPath) {
+  WavData data;
+  if (!DecodeAudioWithMixer(audioPath, data)) {
+    if (!ReadWav(audioPath, data)) {
+      return std::numeric_limits<double>::quiet_NaN();
+    }
+  }
+  return MeasurePcmLufs(data);
+}
+
+AudioNormalizer::ReplayGainResult AudioNormalizer::ComputeReplayGain(const std::string& audioPath,
+                                                                     const double targetLufs) {
+  ReplayGainResult result{};
+  result.measuredLufs = MeasureLufs(audioPath);
+  if (!std::isfinite(result.measuredLufs)) {
+    return result;
+  }
+  const double gainDb = targetLufs - result.measuredLufs;
+  const double linear = std::pow(10.0, gainDb / 20.0);
+  if (!std::isfinite(linear) || linear <= 0.0) {
+    return result;
+  }
+  result.linearGain = static_cast<float>(std::clamp(linear, 0.001, 16.0));
+  result.valid = true;
+  return result;
 }

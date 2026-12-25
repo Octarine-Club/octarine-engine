@@ -194,6 +194,8 @@ set(OCTARINE_ENGINE_TEST_FILES
         FrameLoopTimingTest.cpp
         AudioSystemsTest.cpp
         InputSystemTest.cpp
+        InputRecorderTest.cpp
+        ParticleSystemTest.cpp
         LayoutInvariantsTest.cpp
         RenderQueueStatsTest.cpp
         CryptoTest.cpp

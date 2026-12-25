@@ -489,6 +489,30 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
     return false;
   }
 
+  // Audio ReplayGain pass: for every Audio catalog entry with `meta.normalize=true`,
+  // decode via SDL3_mixer MIX_AudioDecoder (non-destructively supporting both .ogg and .wav
+  // without lossy re-encoding), measure BS.1770 integrated LUFS, and record the linear
+  // ReplayGain multiplier in the catalog so WriteManifest persists it to asset_manifest.lua.
+  // Hold a single MIX_Init scope across all normalized audio files so codecs stay warm.
+  bool mixInitialized = false;
+  for (const auto& [id, entry] : assetManager.GetCatalog().Entries()) {
+    if (entry.type != AssetType::Audio || !entry.normalize) continue;
+    if (!mixInitialized) {
+      mixInitialized = MIX_Init();
+    }
+    const auto rg = AudioNormalizer::ComputeReplayGain(entry.fullPath);
+    if (rg.valid) {
+      assetManager.GetCatalog().SetAudioReplayGain(id, rg.linearGain);
+      Logger::Info("Bake: ReplayGain for " + id + " = " + std::to_string(rg.linearGain) + " (" +
+                   std::to_string(rg.measuredLufs) + " LUFS -> -16.0 LUFS)");
+    } else {
+      Logger::Warn("Bake: could not measure BS.1770 loudness for " + entry.fullPath + "; keeping replay_gain=1.0");
+    }
+  }
+  if (mixInitialized) {
+    MIX_Quit();
+  }
+
   const std::string manifestPath = octarine::PathToUtf8(projectRoot / AssetCatalog::kManifestFilename);
   const bool wrote = assetManager.GetCatalog().WriteManifest(manifestPath, assetPath);
   if (wrote) {
@@ -528,38 +552,10 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
     TTF_Quit();
   }
 
-  // Audio normalize pass: for every Audio catalog entry with `meta.normalize=true`,
-  // run BS.1770 integrated loudness measurement + apply the gain to land at -16 LUFS, writing
-  // the normalized WAV to a temporary staging dir cleaned up after AssetPak::Pack completes.
-  std::map<std::string, std::string> audioOverrides;
-  if (wrote) {
-    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    std::error_code tmpEc;
-    const std::filesystem::path normRoot =
-        std::filesystem::temp_directory_path(tmpEc) / ("octarine_bake_normalized_" + std::to_string(stamp));
-    bool createdNormRoot = false;
-    for (const auto& [id, entry] : assetManager.GetCatalog().Entries()) {
-      if (entry.type != AssetType::Audio || !entry.normalize) continue;
-      const std::filesystem::path src = octarine::Utf8Path(entry.fullPath);
-      std::error_code relEc;
-      const std::filesystem::path rel = std::filesystem::relative(src, projectRoot, relEc);
-      if (relEc || rel.empty()) continue;
-      const std::filesystem::path dst = normRoot / rel;
-      std::error_code ec;
-      std::filesystem::create_directories(dst.parent_path(), ec);
-      if (!createdNormRoot) {
-        intermediateCleanup.dirs.push_back(normRoot);
-        createdNormRoot = true;
-      }
-      const std::string dstUtf8 = octarine::PathToUtf8(dst);
-      if (AudioNormalizer::NormalizeWav(entry.fullPath, dstUtf8)) {
-        audioOverrides[octarine::PathToGenericUtf8(rel)] = dstUtf8;
-      }
-    }
-  }
-
-  // Pack every cataloged asset (+ any derived atlas files, Lua scripts, w/ optional normalized-audio
-  // and script overrides) into a single asset_bundle.pak alongside the manifest. Shipped builds
+  // Pack every cataloged asset (+ any derived atlas files, Lua scripts, w/ optional script
+  // overrides) into a single asset_bundle.pak alongside the manifest. Audio loudness
+  // normalization is non-destructive via manifest `replay_gain` (computed above before
+  // WriteManifest), so source .ogg/.wav bytes are packaged unmodified. Shipped builds
   // (OCTARINE_SHIPPED) open this in place of the loose asset tree; dev builds ignore it.
   // Manifest write is the source-of-truth gate - if that failed, skip the pak so a stale
   // archive doesn't ship.
@@ -569,7 +565,7 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
     for (const auto& f : atlasFiles) {
       AppendUniqueFile(extraFiles, seenExtraFiles, octarine::Utf8Path(f));
     }
-    std::map<std::string, std::string> pakOverrides = audioOverrides;
+    std::map<std::string, std::string> pakOverrides;
 
     // Always embed the freshly written asset_manifest.lua regardless of package_exclude patterns.
     AppendUniqueFile(extraFiles, seenExtraFiles, projectRoot / AssetCatalog::kManifestFilename);

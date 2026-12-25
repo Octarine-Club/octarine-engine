@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "Audio/AudioGainRegistry.h"
 #include "Components/BoxColliderComponent.h"
 #include "Components/CameraComponents.h"
 #include "Components/GlobalTransformComponent.h"
@@ -169,12 +170,14 @@ class UIButtonSystem {
 
   void OnKeyInput(const KeyInputEvent& event) {
     if (!event.isPressed || !HasViewportFocus()) return;
+    auto* inputSystem = registry_->TryGet<InputSystem>();
+    if (inputSystem && inputSystem->IsRebindBlockingInput()) return;
     if (HandleFocusKeyNavigation(event.inputKey, event.inputModifier)) return;
 
-    const std::string key = InputSystem::MakeKey(SDL_GetKeyName(event.inputKey));
+    const SDL_Scancode sc = InputSystem::ResolveEventScancode(event);
+    const std::string key = InputSystem::ScancodeToCanonicalName(sc);
     if (key.empty()) return;
 
-    auto* inputSystem = registry_->TryGet<InputSystem>();
     TriggerMatchingButtons([&](const UIButtonComponent& button) {
       return MatchesKeyString(button.key, key, inputSystem) || MatchesActionKey(button.action, key, inputSystem);
     });
@@ -182,12 +185,13 @@ class UIButtonSystem {
 
   void OnGamepadButton(const GamepadButtonEvent& event) {
     if (!event.isPressed || !HasViewportFocus()) return;
+    auto* inputSystem = registry_->TryGet<InputSystem>();
+    if (inputSystem && inputSystem->IsRebindBlockingInput()) return;
     if (HandleFocusGamepadNavigation(event.button)) return;
 
     const std::string& buttonName = event.buttonName;
     if (buttonName.empty()) return;
 
-    auto* inputSystem = registry_->TryGet<InputSystem>();
     const size_t triggered = TriggerMatchingButtons([&](const UIButtonComponent& button) {
       return MatchesGamepadString(button.controllerButton, buttonName, inputSystem) ||
              MatchesActionGamepad(button.action, buttonName, inputSystem);
@@ -339,7 +343,7 @@ class UIButtonSystem {
     const auto* viewport = registry_->TryGet<ViewportInfo>();
     if (viewport && !viewport->isFocused) return;
     const auto* inputSystem = registry_->TryGet<InputSystem>();
-    if (!inputSystem) return;
+    if (!inputSystem || inputSystem->IsRebindBlockingInput()) return;
 
     HandleAnalogLeftStickNav(dt, inputSystem->GamepadStick("left", 0.35f));
     HandleAnalogRightStickScroll(dt, inputSystem->GamepadStick("right", 0.20f));
@@ -406,7 +410,7 @@ class UIButtonSystem {
 
   void EmitButtonSound(const std::string& clipId) const {
     if (!event_bus_ || clipId.empty()) return;
-    event_bus_->EmitEvent<AudioPlayEvent>(clipId, 1.0f);
+    event_bus_->EmitEvent<AudioPlayEvent>(clipId, 1.0f, true, 1.0f, "ui");
   }
 
   void UpdateMouseHover(const octarine::Rect& camera, const float zoom, const glm::vec2 mousePos) {

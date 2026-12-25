@@ -20,10 +20,11 @@ struct AudioClipLimit {
 
 // Applies per-cue gain and SFX volume scaling to AudioPlayEvents that opt into master SFX scaling
 // (event.applyMasterSfxVolume == true) before AudioSystem::OnAudioPlay consumes them, and holds
-// per-clip concurrency/cooldown limits enforced by AudioSystem::OnAudioPlay.
+// per-clip concurrency/cooldown limits and bus routing metadata consumed by AudioSystem::OnAudioPlay.
 struct AudioGainRegistry {
   std::unordered_map<std::string, float> cue_gains{};
   std::unordered_map<std::string, AudioClipLimit> clip_limits{};
+  std::unordered_map<std::string, std::string> clip_buses{};
   std::unordered_map<std::string, std::uint64_t> last_play_ticks_ns{};
   std::unordered_map<MIX_Track*, std::string> active_track_clips{};
   int default_max_voices = 8;
@@ -34,6 +35,16 @@ struct AudioGainRegistry {
 
   void Subscribe(EventBus& eventBus) {
     sub = eventBus.SubscribeEvent<AudioGainRegistry, AudioPlayEvent>(this, &AudioGainRegistry::OnAudioPlay);
+  }
+
+  [[nodiscard]] std::string ResolveEventBus(const AudioPlayEvent& event) const {
+    if (!event.bus.empty()) {
+      return event.bus;
+    }
+    if (const auto it = clip_buses.find(event.clipId); it != clip_buses.end() && !it->second.empty()) {
+      return it->second;
+    }
+    return "sfx";
   }
 
   [[nodiscard]] AudioClipLimit ResolveClipLimit(const std::string& clipId) const {
@@ -78,7 +89,9 @@ struct AudioGainRegistry {
     }
     const auto it = cue_gains.find(event.clipId);
     const float cueGain = (it != cue_gains.end()) ? it->second : 1.0F;
-    event.volume = std::clamp(event.volume * cueGain * sfx_volume, 0.0F, 1.0F);
+    const std::string bus = ResolveEventBus(event);
+    const float busScale = (bus == "sfx") ? sfx_volume : 1.0F;
+    event.volume = std::clamp(event.volume * cueGain * busScale, 0.0F, 1.0F);
   }
 };
 

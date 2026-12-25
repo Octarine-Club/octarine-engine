@@ -1,6 +1,7 @@
 #include "Systems/InputSystem.h"
 
 #include <SDL3/SDL.h>
+#include <SDL3_image/SDL_image.h>
 
 #include <algorithm>
 #include <array>
@@ -9,10 +10,18 @@
 #include <string>
 #include <string_view>
 
+#include "AssetManager/AssetManager.h"
 #include "Components/ViewportInfo.h"
 #include "Game/GameConfig.h"
+#include "General/FileSandbox.h"
+#include "Systems/InputRecorder.h"
 
 void InputSystem::BeginFrame() {
+  const auto* recorder = registry_ ? registry_->TryGet<InputRecorder>() : nullptr;
+  if (recorder != nullptr && recorder->IsPlayingBack()) {
+    return;
+  }
+
   float mx = 0.0f;
   float my = 0.0f;
   SDL_GetMouseState(&mx, &my);
@@ -51,35 +60,52 @@ bool InputSystem::ShouldLogInput() const {
 }
 #endif
 
-void InputSystem::OnKeyInput(const KeyInputEvent& event) {
-  if (registry_ && event.isPressed) {
-    const auto* viewport = registry_->TryGet<ViewportInfo>();
-    if (viewport && !viewport->isFocused) {
-      return;
+void InputSystem::ApplyKeyScancodeTransition(const size_t idx, const std::string& key, const bool isPressed) {
+  if (isPressed) {
+    if (!heldScancodes_.test(idx)) {
+      pressedScancodes_.set(idx);
+      simPressedScancodes_.set(idx);
+      Dispatch(onKeyDown_, key);
     }
+    heldScancodes_.set(idx);
+    return;
+  }
+  if (heldScancodes_.test(idx)) {
+    heldScancodes_.reset(idx);
+    pressedScancodes_.reset(idx);
+    releasedScancodes_.set(idx);
+    simReleasedScancodes_.set(idx);
+    Dispatch(onKeyUp_, key);
+  }
+}
+
+void InputSystem::OnKeyInput(const KeyInputEvent& event) {
+  if (event.isPressed && !IsViewportFocused()) {
+    return;
   }
 
-  const std::string key = MakeKey(SDL_GetKeyName(event.inputKey));
+  const SDL_Scancode sc = ResolveEventScancode(event);
+  if (sc == SDL_SCANCODE_UNKNOWN || sc >= SDL_SCANCODE_COUNT) {
+    return;
+  }
+
+  const std::string key = ScancodeToCanonicalName(sc);
+  if (rebindCaptureActive_) {
+    if (event.isPressed && !key.empty()) {
+      DeliverRebindCapture("keyboard", key, GetKeyDisplayName(key));
+    } else if (!event.isPressed) {
+      heldScancodes_.reset(static_cast<size_t>(sc));
+      pressedScancodes_.reset(static_cast<size_t>(sc));
+    }
+    return;
+  }
+
 #ifndef OCTARINE_SHIPPED
   if (ShouldLogInput()) {
     Logger::Info("[input] key " + std::string(event.isPressed ? "down" : "up") + ": " + key);
   }
 #endif
-  if (event.isPressed) {
-    if (heldKeys_.find(key) == heldKeys_.end()) {
-      pressedKeys_.insert(key);
-      simPressedKeys_.insert(key);
-      Dispatch(onKeyDown_, key);
-    }
-    heldKeys_.insert(key);
-  } else {
-    if (heldKeys_.erase(key) > 0) {
-      pressedKeys_.erase(key);
-      releasedKeys_.insert(key);
-      simReleasedKeys_.insert(key);
-      Dispatch(onKeyUp_, key);
-    }
-  }
+  ApplyKeyScancodeTransition(static_cast<size_t>(sc), key, event.isPressed);
 }
 
 void InputSystem::OnMouseInput(const MouseInputEvent& event) {
@@ -100,6 +126,12 @@ void InputSystem::OnMouseInput(const MouseInputEvent& event) {
     const glm::vec2 transformed = viewport.TransformCoordinates(x, y, config.windowWidth, config.windowHeight);
     x = transformed.x;
     y = transformed.y;
+  }
+
+  if (event.event.type == SDL_EVENT_MOUSE_MOTION) {
+    mouseX_ = x;
+    mouseY_ = y;
+    return;
   }
 
 #ifndef OCTARINE_SHIPPED
@@ -252,6 +284,16 @@ void InputSystem::OnGamepadButton(const GamepadButtonEvent& event) {
     NoteGamepadActivity(event.which);
   }
 
+  if (rebindCaptureActive_) {
+    if (event.isPressed) {
+      DeliverRebindCapture("gamepad", btn, GetButtonLabel(btn));
+    } else {
+      heldGamepadButtons_.erase(btn);
+      pressedGamepadButtons_.erase(btn);
+    }
+    return;
+  }
+
 #ifndef OCTARINE_SHIPPED
   if (ShouldLogInput()) {
     Logger::Info("[input] gamepad " + std::string(event.isPressed ? "down" : "up") + ": " + btn);
@@ -271,6 +313,9 @@ void InputSystem::OnWindowLifecycle(const WindowLifecycleEvent& event) {
       event.reason == WindowLifecycleEvent::Reason::Minimized ||
       event.reason == WindowLifecycleEvent::Reason::OverlayOpened) {
     ClearHeldInputs();
+    OnWindowFocusLost();
+  } else if (nowEffectiveFocused && !wasEffectiveFocused) {
+    OnWindowFocusGained();
   }
   if (nowEffectiveFocused != wasEffectiveFocused) {
     Dispatch(onWindowFocusChanged_, nowEffectiveFocused, std::string(WindowLifecycleReasonToString(event.reason)));
@@ -282,7 +327,7 @@ bool InputSystem::IsKeyDown(const std::string& key) const {
     const auto* viewport = registry_->TryGet<ViewportInfo>();
     if (viewport && !viewport->isFocused) return false;
   }
-  return MatchesSet(key, heldKeys_);
+  return MatchesScancodeSet(key, heldScancodes_);
 }
 
 bool InputSystem::IsKeyPressed(const std::string& key) const {
@@ -290,7 +335,7 @@ bool InputSystem::IsKeyPressed(const std::string& key) const {
     const auto* viewport = registry_->TryGet<ViewportInfo>();
     if (viewport && !viewport->isFocused) return false;
   }
-  return MatchesSet(key, simEdgePhase_ ? simPressedKeys_ : pressedKeys_);
+  return MatchesScancodeSet(key, simEdgePhase_ ? simPressedScancodes_ : pressedScancodes_);
 }
 
 bool InputSystem::IsKeyReleased(const std::string& key) const {
@@ -298,18 +343,7 @@ bool InputSystem::IsKeyReleased(const std::string& key) const {
     const auto* viewport = registry_->TryGet<ViewportInfo>();
     if (viewport && !viewport->isFocused) return false;
   }
-  return MatchesSet(key, simEdgePhase_ ? simReleasedKeys_ : releasedKeys_);
-}
-
-bool InputSystem::MatchesSet(const std::string& key, const std::unordered_set<std::string>& set) const {
-  if (key.empty()) return false;
-  const std::string lower = MakeKey(key);
-  if (const auto it = keyAliases_.find(lower); it != keyAliases_.end()) {
-    for (const auto& alias : it->second) {
-      if (set.find(alias) != set.end()) return true;
-    }
-  }
-  return set.find(lower) != set.end();
+  return MatchesScancodeSet(key, simEdgePhase_ ? simReleasedScancodes_ : releasedScancodes_);
 }
 
 bool InputSystem::IsGamepadButtonDown(const std::string& button) const {
@@ -336,7 +370,9 @@ bool InputSystem::IsGamepadButtonReleased(const std::string& button) const {
   return MatchesGamepadSet(button, simEdgePhase_ ? simReleasedGamepadButtons_ : releasedGamepadButtons_);
 }
 
-bool InputSystem::IsGamepadConnected() const { return !connectedGamepads_.empty() || SDL_HasGamepad(); }
+bool InputSystem::IsGamepadConnected() const {
+  return !connectedGamepads_.empty() || activeGamepadId_ != 0 || SDL_HasGamepad();
+}
 
 void InputSystem::SyncConnectedGamepads() {
   int count = 0;
@@ -367,12 +403,32 @@ void InputSystem::OnGamepadAdded(const SDL_JoystickID id, SDL_Gamepad* pad) {
   }
 }
 
-void InputSystem::OnGamepadRemoved(const SDL_JoystickID id) {
-  std::erase_if(connectedGamepads_, [id](const ConnectedGamepad& entry) { return entry.id == id; });
-  if (activeGamepadId_ == id) {
-    activeGamepadId_ = connectedGamepads_.empty() ? 0 : connectedGamepads_.front().id;
+void InputSystem::RegisterVirtualGamepad(const SDL_JoystickID id) {
+  if (id == 0) return;
+  for (const auto& entry : connectedGamepads_) {
+    if (entry.id == id) return;
   }
-  if (connectedGamepads_.empty()) {
+  connectedGamepads_.push_back({id, nullptr});
+  if (activeGamepadId_ == 0) {
+    activeGamepadId_ = id;
+  }
+}
+
+void InputSystem::OnGamepadRemoved(const SDL_JoystickID id) {
+  if (id == 0) return;
+  const bool wasActive = (activeGamepadId_ != 0 && activeGamepadId_ == id);
+  std::erase_if(connectedGamepads_, [id](const ConnectedGamepad& entry) { return entry.id == id; });
+  if (wasActive) {
+    heldGamepadButtons_.clear();
+    pressedGamepadButtons_.clear();
+    releasedGamepadButtons_.clear();
+    simPressedGamepadButtons_.clear();
+    simReleasedGamepadButtons_.clear();
+    gamepadAxes_.fill(0.0f);
+    triggerDigitalDown_.fill(false);
+    activeGamepadId_ = connectedGamepads_.empty() ? 0 : connectedGamepads_.front().id;
+    Dispatch(onGamepadDisconnected_, static_cast<uint32_t>(id), !connectedGamepads_.empty());
+  } else if (connectedGamepads_.empty()) {
     heldGamepadButtons_.clear();
     gamepadAxes_.fill(0.0f);
     triggerDigitalDown_.fill(false);
@@ -430,10 +486,56 @@ void InputSystem::UpdateTriggerDigitalState(const SDL_GamepadAxis axis, const fl
   }
 }
 
+void InputSystem::HandleGamepadAxisRebindCapture(const SDL_GamepadAxis axis, const bool isTrigger,
+                                                 const float clamped) {
+  const auto axisIdx = static_cast<size_t>(axis);
+  if (isTrigger) {
+    if (clamped < 0.35f) {
+      rebindInitialAxisHigh_[axisIdx] = false;
+      return;
+    }
+    if (clamped >= 0.45f && !rebindInitialAxisHigh_[axisIdx]) {
+      const std::string code = (axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER) ? "lt" : "rt";
+      DeliverRebindCapture("gamepad", code, GetButtonLabel(code));
+      gamepadAxes_[axisIdx] = 0.0f;
+    }
+    return;
+  }
+  if (std::abs(clamped) < 0.35f) {
+    rebindInitialAxisHigh_[axisIdx] = false;
+    return;
+  }
+  if (std::abs(clamped) < 0.75f || rebindInitialAxisHigh_[axisIdx]) {
+    return;
+  }
+  struct StickAxisDesc {
+    SDL_GamepadAxis axis;
+    const char* code;
+    const char* label;
+  };
+  static constexpr std::array<StickAxisDesc, 4> kStickAxes = {{
+      {SDL_GAMEPAD_AXIS_LEFTX, "leftx", "Left Stick X"},
+      {SDL_GAMEPAD_AXIS_LEFTY, "lefty", "Left Stick Y"},
+      {SDL_GAMEPAD_AXIS_RIGHTX, "rightx", "Right Stick X"},
+      {SDL_GAMEPAD_AXIS_RIGHTY, "righty", "Right Stick Y"},
+  }};
+  for (const auto& entry : kStickAxes) {
+    if (entry.axis == axis) {
+      DeliverRebindCapture("gamepad", entry.code, entry.label);
+      gamepadAxes_[axisIdx] = 0.0f;
+      return;
+    }
+  }
+}
+
 void InputSystem::SetGamepadAxis(const SDL_GamepadAxis axis, const float normalizedValue) {
   if (axis < 0 || axis >= SDL_GAMEPAD_AXIS_COUNT) return;
   const bool isTrigger = (axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
   const float clamped = std::clamp(normalizedValue, isTrigger ? 0.0f : -1.0f, 1.0f);
+  if (rebindCaptureActive_) {
+    HandleGamepadAxisRebindCapture(axis, isTrigger, clamped);
+    return;
+  }
   gamepadAxes_[static_cast<size_t>(axis)] = clamped;
   UpdateTriggerDigitalState(axis, clamped);
 }
@@ -595,7 +697,269 @@ SDL_GamepadAxis ResolveAxisAlias(const std::string_view lower) {
   }
   return SDL_GAMEPAD_AXIS_INVALID;
 }
+
+constexpr bool IsValidScancode(const SDL_Scancode sc) noexcept {
+  return sc != SDL_SCANCODE_UNKNOWN && sc >= 0 && sc < SDL_SCANCODE_COUNT;
+}
+
+struct ScancodeAliasEntry {
+  std::string_view alias;
+  SDL_Scancode scancode;
+};
+
+constexpr std::array<ScancodeAliasEntry, 27> kScancodeAliases = {{
+    {"esc", SDL_SCANCODE_ESCAPE},
+    {"escape", SDL_SCANCODE_ESCAPE},
+    {"enter", SDL_SCANCODE_RETURN},
+    {"return", SDL_SCANCODE_RETURN},
+    {"keypad enter", SDL_SCANCODE_KP_ENTER},
+    {"kp enter", SDL_SCANCODE_KP_ENTER},
+    {"kp_enter", SDL_SCANCODE_KP_ENTER},
+    {"numpad enter", SDL_SCANCODE_KP_ENTER},
+    {"space", SDL_SCANCODE_SPACE},
+    {"spacebar", SDL_SCANCODE_SPACE},
+    {"grave", SDL_SCANCODE_GRAVE},
+    {"`", SDL_SCANCODE_GRAVE},
+    {"tilde", SDL_SCANCODE_GRAVE},
+    {"left ctrl", SDL_SCANCODE_LCTRL},
+    {"lctrl", SDL_SCANCODE_LCTRL},
+    {"left_ctrl", SDL_SCANCODE_LCTRL},
+    {"left control", SDL_SCANCODE_LCTRL},
+    {"right ctrl", SDL_SCANCODE_RCTRL},
+    {"rctrl", SDL_SCANCODE_RCTRL},
+    {"right_ctrl", SDL_SCANCODE_RCTRL},
+    {"right control", SDL_SCANCODE_RCTRL},
+    {"left shift", SDL_SCANCODE_LSHIFT},
+    {"lshift", SDL_SCANCODE_LSHIFT},
+    {"left_shift", SDL_SCANCODE_LSHIFT},
+    {"right shift", SDL_SCANCODE_RSHIFT},
+    {"rshift", SDL_SCANCODE_RSHIFT},
+    {"right_shift", SDL_SCANCODE_RSHIFT},
+}};
+
+constexpr std::array<ScancodeAliasEntry, 13> kExtraScancodeAliases = {{
+    {"left alt", SDL_SCANCODE_LALT},
+    {"lalt", SDL_SCANCODE_LALT},
+    {"left_alt", SDL_SCANCODE_LALT},
+    {"right alt", SDL_SCANCODE_RALT},
+    {"ralt", SDL_SCANCODE_RALT},
+    {"right_alt", SDL_SCANCODE_RALT},
+    {"ctrl", SDL_SCANCODE_LCTRL},
+    {"control", SDL_SCANCODE_LCTRL},
+    {"shift", SDL_SCANCODE_LSHIFT},
+    {"alt", SDL_SCANCODE_LALT},
+    {"up", SDL_SCANCODE_UP},
+    {"down", SDL_SCANCODE_DOWN},
+    {"left", SDL_SCANCODE_LEFT},
+}};
+
+struct ScancodePair {
+  SDL_Scancode first = SDL_SCANCODE_UNKNOWN;
+  SDL_Scancode second = SDL_SCANCODE_UNKNOWN;
+};
+
+ScancodePair ResolveScancodeGroup(const std::string_view lower) noexcept {
+  if (lower == "ctrl" || lower == "control") return {SDL_SCANCODE_LCTRL, SDL_SCANCODE_RCTRL};
+  if (lower == "shift") return {SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RSHIFT};
+  if (lower == "alt") return {SDL_SCANCODE_LALT, SDL_SCANCODE_RALT};
+  if (lower == "enter" || lower == "return") return {SDL_SCANCODE_RETURN, SDL_SCANCODE_KP_ENTER};
+  return {};
+}
+
+SDL_GamepadButton CanonicalToSdlGamepadButton(const std::string_view canon) noexcept {
+  if (canon == "south") return SDL_GAMEPAD_BUTTON_SOUTH;
+  if (canon == "east") return SDL_GAMEPAD_BUTTON_EAST;
+  if (canon == "west") return SDL_GAMEPAD_BUTTON_WEST;
+  if (canon == "north") return SDL_GAMEPAD_BUTTON_NORTH;
+  if (canon == "lb") return SDL_GAMEPAD_BUTTON_LEFT_SHOULDER;
+  if (canon == "rb") return SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER;
+  if (canon == "ls") return SDL_GAMEPAD_BUTTON_LEFT_STICK;
+  if (canon == "rs") return SDL_GAMEPAD_BUTTON_RIGHT_STICK;
+  if (canon == "dpad_up") return SDL_GAMEPAD_BUTTON_DPAD_UP;
+  if (canon == "dpad_down") return SDL_GAMEPAD_BUTTON_DPAD_DOWN;
+  if (canon == "dpad_left") return SDL_GAMEPAD_BUTTON_DPAD_LEFT;
+  if (canon == "dpad_right") return SDL_GAMEPAD_BUTTON_DPAD_RIGHT;
+  if (canon == "start") return SDL_GAMEPAD_BUTTON_START;
+  if (canon == "back") return SDL_GAMEPAD_BUTTON_BACK;
+  if (canon == "guide") return SDL_GAMEPAD_BUTTON_GUIDE;
+  return SDL_GAMEPAD_BUTTON_INVALID;
+}
+
+std::string SdlButtonLabelToString(const SDL_GamepadButtonLabel label) {
+  switch (label) {
+    case SDL_GAMEPAD_BUTTON_LABEL_A:
+      return "A";
+    case SDL_GAMEPAD_BUTTON_LABEL_B:
+      return "B";
+    case SDL_GAMEPAD_BUTTON_LABEL_X:
+      return "X";
+    case SDL_GAMEPAD_BUTTON_LABEL_Y:
+      return "Y";
+    case SDL_GAMEPAD_BUTTON_LABEL_CROSS:
+      return "Cross";
+    case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE:
+      return "Circle";
+    case SDL_GAMEPAD_BUTTON_LABEL_SQUARE:
+      return "Square";
+    case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE:
+      return "Triangle";
+    default:
+      return {};
+  }
+}
+
+std::string FallbackGamepadButtonLabel(const std::string_view canon, const std::string_view padType) {
+  struct ButtonLabelEntry {
+    std::string_view canon;
+    std::string_view xbox;
+    std::string_view playstation;
+    std::string_view nintendo;
+  };
+  static constexpr std::array<ButtonLabelEntry, 17> kLabels = {{
+      {"south", "A", "Cross", "B"},
+      {"east", "B", "Circle", "A"},
+      {"west", "X", "Square", "Y"},
+      {"north", "Y", "Triangle", "X"},
+      {"lb", "LB", "L1", "L"},
+      {"rb", "RB", "R1", "R"},
+      {"lt", "LT", "L2", "ZL"},
+      {"rt", "RT", "R2", "ZR"},
+      {"ls", "LS", "L3", "LS"},
+      {"rs", "RS", "R3", "RS"},
+      {"start", "Start", "Options", "+"},
+      {"back", "Back", "Share", "-"},
+      {"dpad_up", "D-Pad Up", "D-Pad Up", "D-Pad Up"},
+      {"dpad_down", "D-Pad Down", "D-Pad Down", "D-Pad Down"},
+      {"dpad_left", "D-Pad Left", "D-Pad Left", "D-Pad Left"},
+      {"dpad_right", "D-Pad Right", "D-Pad Right", "D-Pad Right"},
+      {"guide", "Guide", "Guide", "Guide"},
+  }};
+  for (const auto& entry : kLabels) {
+    if (entry.canon != canon) continue;
+    if (padType == "playstation") return std::string(entry.playstation);
+    if (padType == "nintendo") return std::string(entry.nintendo);
+    return std::string(entry.xbox);
+  }
+  return std::string(canon);
+}
+
+std::optional<SDL_SystemCursor> ResolveSystemCursorId(const std::string_view lower) noexcept {
+  if (lower == "default" || lower == "arrow") return SDL_SYSTEM_CURSOR_DEFAULT;
+  if (lower == "pointer" || lower == "hand") return SDL_SYSTEM_CURSOR_POINTER;
+  if (lower == "text" || lower == "ibeam") return SDL_SYSTEM_CURSOR_TEXT;
+  if (lower == "crosshair") return SDL_SYSTEM_CURSOR_CROSSHAIR;
+  if (lower == "wait" || lower == "busy") return SDL_SYSTEM_CURSOR_WAIT;
+  return std::nullopt;
+}
+
+SDL_IOStream* OpenCursorAssetIO(const std::string& assetOrPath, const AssetManager* assetManager,
+                                const std::string& projectPath) {
+  if (assetManager != nullptr) {
+    if (const auto* entry = assetManager->GetCatalog().Find(assetOrPath); entry != nullptr) {
+      if (SDL_IOStream* io = assetManager->OpenAssetIO(entry->fullPath); io != nullptr) {
+        return io;
+      }
+    }
+  }
+  if (!projectPath.empty()) {
+    const std::string resolved = file_sandbox::Resolve(projectPath, assetOrPath);
+    if (resolved.empty()) {
+      return nullptr;
+    }
+    if (assetManager != nullptr) {
+      if (SDL_IOStream* io = assetManager->OpenAssetIO(resolved); io != nullptr) {
+        return io;
+      }
+    }
+    return SDL_IOFromFile(resolved.c_str(), "rb");
+  }
+  if (assetManager != nullptr) {
+    return nullptr;
+  }
+  return SDL_IOFromFile(assetOrPath.c_str(), "rb");
+}
 }  // namespace
+
+SDL_Scancode InputSystem::ResolveEventScancode(const KeyInputEvent& event) noexcept {
+  if (IsValidScancode(event.scancode)) {
+    return event.scancode;
+  }
+  if (event.inputKey != SDLK_UNKNOWN) {
+    const SDL_Scancode derived = SDL_GetScancodeFromKey(event.inputKey, nullptr);
+    if (IsValidScancode(derived)) {
+      return derived;
+    }
+  }
+  return SDL_SCANCODE_UNKNOWN;
+}
+
+SDL_Scancode InputSystem::ResolveScancode(const std::string_view raw) {
+  const std::string_view stripped = StripAnyDevicePrefix(raw);
+  if (stripped.empty()) return SDL_SCANCODE_UNKNOWN;
+
+  const std::string lower = MakeKey(std::string(stripped));
+  if (lower == "right") return SDL_SCANCODE_RIGHT;
+  for (const auto& entry : kScancodeAliases) {
+    if (entry.alias == lower) return entry.scancode;
+  }
+  for (const auto& entry : kExtraScancodeAliases) {
+    if (entry.alias == lower) return entry.scancode;
+  }
+
+  const std::string trimmedStr(stripped);
+  if (const SDL_Scancode direct = SDL_GetScancodeFromName(trimmedStr.c_str()); IsValidScancode(direct)) {
+    return direct;
+  }
+  if (const SDL_Keycode kc = SDL_GetKeyFromName(trimmedStr.c_str()); kc != SDLK_UNKNOWN) {
+    if (const SDL_Scancode fromKey = SDL_GetScancodeFromKey(kc, nullptr); IsValidScancode(fromKey)) {
+      return fromKey;
+    }
+  }
+  return SDL_SCANCODE_UNKNOWN;
+}
+
+std::string InputSystem::ScancodeToCanonicalName(const SDL_Scancode scancode) {
+  if (!IsValidScancode(scancode)) return {};
+  const char* name = SDL_GetScancodeName(scancode);
+  if (name == nullptr || *name == '\0') return {};
+  return MakeKey(name);
+}
+
+std::string InputSystem::GetKeyDisplayName(const std::string_view scancodeName) {
+  const SDL_Scancode sc = ResolveScancode(scancodeName);
+  if (!IsValidScancode(sc)) return {};
+  const SDL_Keycode kc = SDL_GetKeyFromScancode(sc, SDL_KMOD_NONE, false);
+  const char* name = (kc != SDLK_UNKNOWN) ? SDL_GetKeyName(kc) : nullptr;
+  if (name == nullptr || *name == '\0') {
+    name = SDL_GetScancodeName(sc);
+  }
+  return (name != nullptr) ? std::string(name) : std::string{};
+}
+
+std::string InputSystem::GetActionDisplayName(const std::string& action, const std::string_view preferredDevice) const {
+  const bool preferGamepad = (MakeKey(std::string(preferredDevice)) == "gamepad");
+  const auto keyBindings = GetActionKeyBindings(action);
+  const auto padBindings = GetActionGamepadBindings(action);
+  if (preferGamepad) {
+    if (!padBindings.empty()) return GetButtonLabel(padBindings.front());
+    if (!keyBindings.empty()) return GetKeyDisplayName(keyBindings.front());
+    return {};
+  }
+  if (!keyBindings.empty()) return GetKeyDisplayName(keyBindings.front());
+  if (!padBindings.empty()) return GetButtonLabel(padBindings.front());
+  return {};
+}
+
+bool InputSystem::MatchesScancodeSet(const std::string_view key, const std::bitset<SDL_SCANCODE_COUNT>& set) const {
+  if (key.empty()) return false;
+  const std::string lower = MakeKey(std::string(StripAnyDevicePrefix(key)));
+  if (const auto group = ResolveScancodeGroup(lower); IsValidScancode(group.first)) {
+    return set.test(static_cast<size_t>(group.first)) ||
+           (IsValidScancode(group.second) && set.test(static_cast<size_t>(group.second)));
+  }
+  const SDL_Scancode sc = ResolveScancode(lower);
+  return IsValidScancode(sc) && set.test(static_cast<size_t>(sc));
+}
 
 std::string_view InputSystem::LookupCanonicalGamepadButton(const std::string_view lower) noexcept {
   for (const auto& entry : kCanonicalGamepadButtons) {
@@ -616,10 +980,18 @@ std::string InputSystem::CanonicalizeGamepadButton(const std::string_view raw) {
 }
 
 std::string InputSystem::CanonicalizeKeyName(const std::string_view raw) {
-  std::string lower = MakeKey(std::string(StripAnyDevicePrefix(raw)));
+  const std::string lower = MakeKey(std::string(StripAnyDevicePrefix(raw)));
+  if (lower == "ctrl" || lower == "control") return "ctrl";
+  if (lower == "shift") return "shift";
+  if (lower == "alt") return "alt";
   if (lower == "esc") return "escape";
   if (lower == "enter" || lower == "keypad enter") return "return";
   if (lower == "spacebar") return "space";
+  if (const SDL_Scancode sc = ResolveScancode(lower); IsValidScancode(sc)) {
+    if (std::string canon = ScancodeToCanonicalName(sc); !canon.empty()) {
+      return canon;
+    }
+  }
   return lower;
 }
 
@@ -684,18 +1056,29 @@ bool InputSystem::MatchesGamepadAlias(const std::string& requested, const std::s
   return false;
 }
 
+bool InputSystem::HasExplicitKeyAlias(const std::string& lhs, const std::string& rhs) const {
+  const auto it = keyAliases_.find(lhs);
+  return it != keyAliases_.end() && it->second.find(rhs) != it->second.end();
+}
+
 bool InputSystem::MatchesKeyAlias(const std::string& requested, const std::string& actual) const {
   if (requested.empty() || actual.empty()) return false;
-  const std::string reqLower = MakeKey(requested);
-  const std::string actLower = MakeKey(actual);
+  const std::string reqLower = MakeKey(std::string(StripAnyDevicePrefix(requested)));
+  const std::string actLower = MakeKey(std::string(StripAnyDevicePrefix(actual)));
   if (reqLower == actLower) return true;
-  if (const auto it = keyAliases_.find(reqLower); it != keyAliases_.end()) {
-    if (it->second.find(actLower) != it->second.end()) return true;
+
+  const auto reqGroup = ResolveScancodeGroup(reqLower);
+  const auto actGroup = ResolveScancodeGroup(actLower);
+  const SDL_Scancode reqSc = IsValidScancode(reqGroup.first) ? reqGroup.first : ResolveScancode(reqLower);
+  const SDL_Scancode actSc = IsValidScancode(actGroup.first) ? actGroup.first : ResolveScancode(actLower);
+  if (IsValidScancode(reqSc) && IsValidScancode(actSc)) {
+    const SDL_Scancode reqSc2 = IsValidScancode(reqGroup.second) ? reqGroup.second : reqSc;
+    const SDL_Scancode actSc2 = IsValidScancode(actGroup.second) ? actGroup.second : actSc;
+    if (reqSc == actSc || reqSc == actSc2 || reqSc2 == actSc || reqSc2 == actSc2) {
+      return true;
+    }
   }
-  if (const auto it = keyAliases_.find(actLower); it != keyAliases_.end()) {
-    if (it->second.find(reqLower) != it->second.end()) return true;
-  }
-  return false;
+  return HasExplicitKeyAlias(reqLower, actLower) || HasExplicitKeyAlias(actLower, reqLower);
 }
 
 // Entries in actions_ use "key:" / "gamepad:" prefixes when explicitly bound by device;
@@ -768,35 +1151,91 @@ bool InputSystem::IsMouseReleased(const int btn) const {
   return btn > 0 && set.find(btn) != set.end();
 }
 
+namespace {
+
+void AppendResolvedKeyScancodes(const std::string_view keyToken, std::vector<SDL_Scancode>& out) {
+  if (keyToken.empty()) return;
+  const std::string lower = InputSystem::MakeKey(std::string(StripAnyDevicePrefix(keyToken)));
+  if (const auto group = ResolveScancodeGroup(lower); IsValidScancode(group.first)) {
+    out.push_back(group.first);
+    if (IsValidScancode(group.second) && group.second != group.first) {
+      out.push_back(group.second);
+    }
+    return;
+  }
+  if (const SDL_Scancode sc = InputSystem::ResolveScancode(lower); IsValidScancode(sc)) {
+    out.push_back(sc);
+  }
+}
+
+}  // namespace
+
+void InputSystem::RebuildActionCache(const std::string& actionKey) {
+  const auto it = actions_.find(actionKey);
+  if (it == actions_.end()) {
+    actionCache_.erase(actionKey);
+    return;
+  }
+  CachedActionBindings cached{};
+  for (const std::string& entry : it->second) {
+    AppendResolvedKeyScancodes(ResolveKeyToken(entry), cached.scancodes);
+    if (const std::string_view padToken = ResolveGamepadToken(entry); !padToken.empty()) {
+      if (std::string canon = CanonicalizeGamepadButton(padToken); !canon.empty()) {
+        cached.gamepadButtons.push_back(std::move(canon));
+      }
+    }
+  }
+  actionCache_[actionKey] = std::move(cached);
+}
+
+bool InputSystem::MatchesCachedAction(const std::string& action, const std::bitset<SDL_SCANCODE_COUNT>& keySet,
+                                      const std::unordered_set<std::string>& padSet) const {
+  if (!IsViewportFocused()) return false;
+  const auto it = actionCache_.find(MakeKey(action));
+  if (it == actionCache_.end()) return false;
+  const bool keyMatch =
+      std::ranges::any_of(it->second.scancodes, [&keySet](const SDL_Scancode sc) { return keySet.test(sc); });
+  if (keyMatch) return true;
+  return std::ranges::any_of(it->second.gamepadButtons,
+                             [&padSet](const std::string& btn) { return padSet.contains(btn); });
+}
+
 void InputSystem::Bind(const std::string& action, const std::string& key) {
-  auto& keys = actions_[MakeKey(action)];
+  const std::string actionKey = MakeKey(action);
+  auto& keys = actions_[actionKey];
   const std::string lower = MakeKey(key);
   if (std::find(keys.begin(), keys.end(), lower) == keys.end()) {
     keys.push_back(lower);
   }
+  RebuildActionCache(actionKey);
 }
 
 void InputSystem::Unbind(const std::string& action, const std::string& key) {
-  const auto it = actions_.find(MakeKey(action));
+  const std::string actionKey = MakeKey(action);
+  const auto it = actions_.find(actionKey);
   if (it == actions_.end()) return;
   const std::string lower = MakeKey(key);
   auto& keys = it->second;
   keys.erase(std::remove(keys.begin(), keys.end(), lower), keys.end());
   if (keys.empty()) actions_.erase(it);
+  RebuildActionCache(actionKey);
 }
 
 void InputSystem::BindKey(const std::string& action, const std::string& key) {
   const std::string clean = CanonicalizeKeyName(key);
   if (clean.empty()) return;
-  auto& entries = actions_[MakeKey(action)];
+  const std::string actionKey = MakeKey(action);
+  auto& entries = actions_[actionKey];
   const std::string prefixed = "key:" + clean;
   if (std::ranges::find(entries, prefixed) == entries.end()) {
     entries.push_back(prefixed);
   }
+  RebuildActionCache(actionKey);
 }
 
 void InputSystem::UnbindKey(const std::string& action, const std::string& key) {
-  const auto it = actions_.find(MakeKey(action));
+  const std::string actionKey = MakeKey(action);
+  const auto it = actions_.find(actionKey);
   if (it == actions_.end()) return;
   const std::string clean = CanonicalizeKeyName(key);
   if (clean.empty()) return;
@@ -818,10 +1257,12 @@ void InputSystem::UnbindKey(const std::string& action, const std::string& key) {
   } else {
     it->second = std::move(kept);
   }
+  RebuildActionCache(actionKey);
 }
 
 void InputSystem::UnbindActionKeys(const std::string& action) {
-  const auto it = actions_.find(MakeKey(action));
+  const std::string actionKey = MakeKey(action);
+  const auto it = actions_.find(actionKey);
   if (it == actions_.end()) return;
 
   std::vector<std::string> kept;
@@ -836,6 +1277,7 @@ void InputSystem::UnbindActionKeys(const std::string& action) {
   } else {
     it->second = std::move(kept);
   }
+  RebuildActionCache(actionKey);
 }
 
 void InputSystem::BindGamepad(const std::string& action, const std::string& button) {
@@ -848,15 +1290,18 @@ void InputSystem::BindGamepad(const std::string& action, const std::string& butt
   }
 #endif
   const std::string canon = canonView.empty() ? stripped : std::string(canonView);
-  auto& entries = actions_[MakeKey(action)];
+  const std::string actionKey = MakeKey(action);
+  auto& entries = actions_[actionKey];
   const std::string prefixed = "gamepad:" + canon;
   if (std::ranges::find(entries, prefixed) == entries.end()) {
     entries.push_back(prefixed);
   }
+  RebuildActionCache(actionKey);
 }
 
 void InputSystem::UnbindGamepad(const std::string& action, const std::string& button) {
-  const auto it = actions_.find(MakeKey(action));
+  const std::string actionKey = MakeKey(action);
+  const auto it = actions_.find(actionKey);
   if (it == actions_.end()) return;
   const std::string stripped = MakeKey(std::string(StripAnyDevicePrefix(button)));
   if (stripped.empty()) return;
@@ -885,10 +1330,12 @@ void InputSystem::UnbindGamepad(const std::string& action, const std::string& bu
   } else {
     it->second = std::move(kept);
   }
+  RebuildActionCache(actionKey);
 }
 
 void InputSystem::UnbindActionGamepad(const std::string& action) {
-  const auto it = actions_.find(MakeKey(action));
+  const std::string actionKey = MakeKey(action);
+  const auto it = actions_.find(actionKey);
   if (it == actions_.end()) return;
 
   std::vector<std::string> kept;
@@ -903,6 +1350,7 @@ void InputSystem::UnbindActionGamepad(const std::string& action) {
   } else {
     it->second = std::move(kept);
   }
+  RebuildActionCache(actionKey);
 }
 
 std::vector<std::string> InputSystem::GetActionKeyBindings(const std::string& action) const {
@@ -946,28 +1394,216 @@ std::vector<std::string> InputSystem::GetBoundActions() const {
 }
 
 bool InputSystem::IsActionDown(const std::string& action) const {
-  return AnyBoundKey(action, [this](const std::string& k) {
-    const std::string_view keyToken = ResolveKeyToken(k);
-    const std::string_view padToken = ResolveGamepadToken(k);
-    return (!keyToken.empty() && IsKeyDown(std::string(keyToken))) ||
-           (!padToken.empty() && IsGamepadButtonDown(std::string(padToken)));
-  });
+  return MatchesCachedAction(action, heldScancodes_, heldGamepadButtons_);
 }
 
 bool InputSystem::IsActionPressed(const std::string& action) const {
-  return AnyBoundKey(action, [this](const std::string& k) {
-    const std::string_view keyToken = ResolveKeyToken(k);
-    const std::string_view padToken = ResolveGamepadToken(k);
-    return (!keyToken.empty() && IsKeyPressed(std::string(keyToken))) ||
-           (!padToken.empty() && IsGamepadButtonPressed(std::string(padToken)));
-  });
+  return MatchesCachedAction(action, simEdgePhase_ ? simPressedScancodes_ : pressedScancodes_,
+                             simEdgePhase_ ? simPressedGamepadButtons_ : pressedGamepadButtons_);
 }
 
 bool InputSystem::IsActionReleased(const std::string& action) const {
-  return AnyBoundKey(action, [this](const std::string& k) {
-    const std::string_view keyToken = ResolveKeyToken(k);
-    const std::string_view padToken = ResolveGamepadToken(k);
-    return (!keyToken.empty() && IsKeyReleased(std::string(keyToken))) ||
-           (!padToken.empty() && IsGamepadButtonReleased(std::string(padToken)));
-  });
+  return MatchesCachedAction(action, simEdgePhase_ ? simReleasedScancodes_ : releasedScancodes_,
+                             simEdgePhase_ ? simReleasedGamepadButtons_ : releasedGamepadButtons_);
+}
+
+bool InputSystem::Rumble(const float lowFreq, const float highFreq, const Uint32 durationMs) {
+  SDL_Gamepad* pad = FindActiveGamepad();
+  if (pad == nullptr) return false;
+  const auto low = static_cast<Uint16>(std::lround(std::clamp(lowFreq, 0.0f, 1.0f) * 65535.0f));
+  const auto high = static_cast<Uint16>(std::lround(std::clamp(highFreq, 0.0f, 1.0f) * 65535.0f));
+  return SDL_RumbleGamepad(pad, low, high, durationMs);
+}
+
+bool InputSystem::RumbleTriggers(const float left, const float right, const Uint32 durationMs) {
+  SDL_Gamepad* pad = FindActiveGamepad();
+  if (pad == nullptr) return false;
+  const auto leftU16 = static_cast<Uint16>(std::lround(std::clamp(left, 0.0f, 1.0f) * 65535.0f));
+  const auto rightU16 = static_cast<Uint16>(std::lround(std::clamp(right, 0.0f, 1.0f) * 65535.0f));
+  return SDL_RumbleGamepadTriggers(pad, leftU16, rightU16, durationMs);
+}
+
+std::string InputSystem::GetGamepadType() const {
+  SDL_Gamepad* pad = FindActiveGamepad();
+  if (pad == nullptr) return "none";
+
+  constexpr Uint16 kValveVid = 0x28DE;
+  constexpr Uint16 kSteamDeckPid = 0x1205;
+  if (SDL_GetGamepadVendor(pad) == kValveVid && SDL_GetGamepadProduct(pad) == kSteamDeckPid) {
+    return "steam_deck";
+  }
+  if (const char* name = SDL_GetGamepadName(pad); name != nullptr) {
+    const std::string lowerName = MakeKey(name);
+    if (lowerName.find("steam deck") != std::string::npos || lowerName.find("steamdeck") != std::string::npos) {
+      return "steam_deck";
+    }
+  }
+
+  switch (SDL_GetGamepadType(pad)) {
+    case SDL_GAMEPAD_TYPE_XBOX360:
+    case SDL_GAMEPAD_TYPE_XBOXONE:
+      return "xbox";
+    case SDL_GAMEPAD_TYPE_PS3:
+    case SDL_GAMEPAD_TYPE_PS4:
+    case SDL_GAMEPAD_TYPE_PS5:
+      return "playstation";
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+      return "nintendo";
+    default:
+      return "generic";
+  }
+}
+
+std::string InputSystem::GetButtonLabel(const std::string& button) const {
+  const std::string canon = CanonicalizeGamepadButton(button);
+  if (canon.empty()) return {};
+
+  if (SDL_Gamepad* pad = FindActiveGamepad(); pad != nullptr) {
+    if (const SDL_GamepadButton sdlBtn = CanonicalToSdlGamepadButton(canon); sdlBtn != SDL_GAMEPAD_BUTTON_INVALID) {
+      const std::string label = SdlButtonLabelToString(SDL_GetGamepadButtonLabel(pad, sdlBtn));
+      if (!label.empty()) return label;
+    }
+  }
+  return FallbackGamepadButtonLabel(canon, GetGamepadType());
+}
+
+bool InputSystem::Unsubscribe(const uint64_t id) {
+  if (id == 0) return false;
+  return RemoveOnKeyDown(id) || RemoveOnKeyUp(id) || RemoveOnMouseDown(id) || RemoveOnMouseUp(id) ||
+         RemoveOnMouseWheel(id) || RemoveOnGamepadDown(id) || RemoveOnGamepadUp(id) ||
+         RemoveOnGamepadDisconnected(id) || RemoveOnWindowFocusChanged(id);
+}
+
+void InputSystem::BeginRebindCapture(sol::protected_function callback) {
+  for (size_t i = 0; i < gamepadAxes_.size(); ++i) {
+    const bool isTrigger = (i == static_cast<size_t>(SDL_GAMEPAD_AXIS_LEFT_TRIGGER) ||
+                            i == static_cast<size_t>(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+    const float threshold = isTrigger ? 0.40f : 0.50f;
+    rebindInitialAxisHigh_[i] = std::abs(gamepadAxes_[i]) >= threshold;
+  }
+  ClearHeldInputs();
+  rebindCallback_ = std::move(callback);
+  rebindCaptureActive_ = (rebindCallback_.valid() && rebindCallback_ != sol::lua_nil);
+  rebindConsumedThisFrame_ = false;
+}
+
+void InputSystem::CancelRebindCapture() {
+  rebindCaptureActive_ = false;
+  rebindConsumedThisFrame_ = false;
+  rebindCallback_ = sol::lua_nil;
+  rebindInitialAxisHigh_.fill(false);
+}
+
+void InputSystem::DeliverRebindCapture(const std::string& device, const std::string& code, const std::string& display) {
+  sol::protected_function cb = std::move(rebindCallback_);
+  rebindCallback_ = sol::lua_nil;
+  rebindCaptureActive_ = false;
+  rebindConsumedThisFrame_ = true;
+  rebindInitialAxisHigh_.fill(false);
+  if (!cb.valid() || cb == sol::lua_nil) return;
+
+  sol::state_view lua(cb.lua_state());
+  sol::table resultTbl = lua.create_table();
+  resultTbl["device"] = device;
+  resultTbl["code"] = code;
+  resultTbl["display"] = display;
+  auto res = cb(resultTbl);
+  if (!res.valid()) {
+    const sol::error err = res;
+    Logger::ErrorLua(std::string(err.what()));
+  }
+}
+
+void InputSystem::ApplyEffectiveCursorVisibility() const {
+  if ((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) == 0) return;
+  if (IsEffectiveCursorVisible()) {
+    SDL_ShowCursor();
+  } else {
+    SDL_HideCursor();
+  }
+}
+
+void InputSystem::SetCursorVisible(const bool visible) {
+  desiredCursorVisible_ = visible;
+  ApplyEffectiveCursorVisibility();
+}
+
+bool InputSystem::SetSystemCursor(const std::string_view name) {
+  const std::string lower = MakeKey(std::string(TrimAsciiSv(name)));
+  const auto sysId = ResolveSystemCursorId(lower);
+  if (!sysId.has_value()) {
+    return false;
+  }
+  if ((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) != 0) {
+    SDL_Cursor* created = SDL_CreateSystemCursor(*sysId);
+    if (created != nullptr) {
+      SDL_SetCursor(created);
+      activeCursor_.reset(created);
+    }
+  }
+  cursorStyle_ = (lower == "arrow")   ? "default"
+                 : (lower == "hand")  ? "pointer"
+                 : (lower == "ibeam") ? "text"
+                 : (lower == "busy")  ? "wait"
+                                      : lower;
+  return true;
+}
+
+bool InputSystem::SetCustomCursor(const std::string& assetOrPath, const int hotX, const int hotY,
+                                  const AssetManager* assetManager, const std::string& projectPath) {
+  if (assetOrPath.empty()) return false;
+  SDL_IOStream* io = OpenCursorAssetIO(assetOrPath, assetManager, projectPath);
+  if (io == nullptr) {
+    Logger::Warn("set_custom_cursor: failed to open '" + assetOrPath + "'");
+    return false;
+  }
+  SDL_Surface* surface = IMG_Load_IO(io, true);
+  if (surface == nullptr) {
+    Logger::Warn("set_custom_cursor: failed to decode image '" + assetOrPath + "': " + std::string(SDL_GetError()));
+    return false;
+  }
+  const int clampedHotX = std::clamp(hotX, 0, std::max(0, surface->w - 1));
+  const int clampedHotY = std::clamp(hotY, 0, std::max(0, surface->h - 1));
+  bool ok = true;
+  if ((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) != 0) {
+    SDL_Cursor* created = SDL_CreateColorCursor(surface, clampedHotX, clampedHotY);
+    if (created == nullptr) {
+      Logger::Warn("set_custom_cursor: SDL_CreateColorCursor failed: " + std::string(SDL_GetError()));
+      ok = false;
+    } else {
+      SDL_SetCursor(created);
+      activeCursor_.reset(created);
+    }
+  }
+  SDL_DestroySurface(surface);
+  if (ok) {
+    cursorStyle_ = "custom";
+  }
+  return ok;
+}
+
+void InputSystem::ResetCursor() {
+  if ((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) != 0) {
+    if (SDL_Cursor* defCursor = SDL_GetDefaultCursor(); defCursor != nullptr) {
+      SDL_SetCursor(defCursor);
+    }
+  }
+  activeCursor_.reset();
+  cursorStyle_ = "default";
+  desiredCursorVisible_ = true;
+  cursorTempRestoredForFocusLoss_ = false;
+  ApplyEffectiveCursorVisibility();
+}
+
+void InputSystem::OnWindowFocusLost() {
+  cursorTempRestoredForFocusLoss_ = true;
+  ApplyEffectiveCursorVisibility();
+}
+
+void InputSystem::OnWindowFocusGained() {
+  cursorTempRestoredForFocusLoss_ = false;
+  ApplyEffectiveCursorVisibility();
 }

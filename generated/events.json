@@ -12,6 +12,10 @@
           "name": "clipId"
         },
         {
+          "type": "std::string",
+          "name": "bus"
+        },
+        {
           "type": "float",
           "name": "volume"
         },
@@ -27,22 +31,22 @@
       "emit_sites": [
         {
           "file": "src/Lua/Modules/AudioModuleLuaBinding.cpp",
-          "line": 49
+          "line": 59
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 409
+          "line": 413
         }
       ],
       "subscribe_sites": [
         {
           "file": "src/Audio/AudioGainRegistry.h",
-          "line": 36,
+          "line": 37,
           "owner": "AudioGainRegistry"
         },
         {
           "file": "src/Systems/AudioSystem.cpp",
-          "line": 79,
+          "line": 231,
           "owner": "AudioSystem"
         }
       ]
@@ -110,22 +114,26 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 764
+          "line": 823
+        },
+        {
+          "file": "src/Systems/InputRecorder.cpp",
+          "line": 316
         },
         {
           "file": "src/Systems/InputSystem.cpp",
-          "line": 427
+          "line": 483
         }
       ],
       "subscribe_sites": [
         {
           "file": "src/Systems/InputSystem.h",
-          "line": 62,
+          "line": 64,
           "owner": "InputSystem"
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 58,
+          "line": 59,
           "owner": "UIButtonSystem"
         }
       ]
@@ -146,23 +154,31 @@
         {
           "type": "bool",
           "name": "isPressed"
+        },
+        {
+          "type": "SDL_Scancode",
+          "name": "scancode"
         }
       ],
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 578
+          "line": 750
+        },
+        {
+          "file": "src/Systems/InputRecorder.cpp",
+          "line": 282
         }
       ],
       "subscribe_sites": [
         {
           "file": "src/Systems/InputSystem.h",
-          "line": 58,
+          "line": 60,
           "owner": "InputSystem"
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 56,
+          "line": 57,
           "owner": "UIButtonSystem"
         }
       ]
@@ -180,22 +196,30 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 584
+          "line": 762
         },
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 592
+          "line": 777
+        },
+        {
+          "file": "src/Systems/InputRecorder.cpp",
+          "line": 290
+        },
+        {
+          "file": "src/Systems/InputRecorder.cpp",
+          "line": 302
         }
       ],
       "subscribe_sites": [
         {
           "file": "src/Systems/InputSystem.h",
-          "line": 59,
+          "line": 61,
           "owner": "InputSystem"
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 54,
+          "line": 55,
           "owner": "UIButtonSystem"
         }
       ]
@@ -217,18 +241,22 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 596
+          "line": 788
+        },
+        {
+          "file": "src/Systems/InputRecorder.cpp",
+          "line": 306
         }
       ],
       "subscribe_sites": [
         {
           "file": "src/Systems/InputSystem.h",
-          "line": 60,
+          "line": 62,
           "owner": "InputSystem"
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 60,
+          "line": 61,
           "owner": "UIButtonSystem"
         }
       ]
@@ -262,22 +290,22 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 802
+          "line": 880
         },
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 857
+          "line": 935
         }
       ],
       "subscribe_sites": [
         {
           "file": "src/Systems/InputSystem.h",
-          "line": 64,
+          "line": 66,
           "owner": "InputSystem"
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 62,
+          "line": 63,
           "owner": "UIButtonSystem"
         }
       ]

@@ -182,20 +182,79 @@ void BindGamepadAndCallbackApi(sol::table& input, InputSystem& system) {
         const glm::vec2 v = system.GamepadStick(stick, deadzone.value_or(0.18f));
         return {v.x, v.y};
       });
-  LuaSchemaRegistry::SetFunction(input, "input", "on_key_down",
-                                 [&system](sol::protected_function fn) { system.AddOnKeyDown(std::move(fn)); });
-  LuaSchemaRegistry::SetFunction(input, "input", "on_key_up",
-                                 [&system](sol::protected_function fn) { system.AddOnKeyUp(std::move(fn)); });
-  LuaSchemaRegistry::SetFunction(input, "input", "on_mouse_down",
-                                 [&system](sol::protected_function fn) { system.AddOnMouseDown(std::move(fn)); });
-  LuaSchemaRegistry::SetFunction(input, "input", "on_mouse_up",
-                                 [&system](sol::protected_function fn) { system.AddOnMouseUp(std::move(fn)); });
-  LuaSchemaRegistry::SetFunction(input, "input", "on_mouse_wheel",
-                                 [&system](sol::protected_function fn) { system.AddOnMouseWheel(std::move(fn)); });
-  LuaSchemaRegistry::SetFunction(input, "input", "on_gamepad_down",
-                                 [&system](sol::protected_function fn) { system.AddOnGamepadDown(std::move(fn)); });
-  LuaSchemaRegistry::SetFunction(input, "input", "on_gamepad_up",
-                                 [&system](sol::protected_function fn) { system.AddOnGamepadUp(std::move(fn)); });
+  LuaSchemaRegistry::SetFunction(
+      input, "input", "rumble", [&system](const float lowFreq, const float highFreq, const int durationMs) -> bool {
+        return system.Rumble(lowFreq, highFreq, static_cast<Uint32>(std::max(0, durationMs)));
+      });
+  LuaSchemaRegistry::SetFunction(
+      input, "input", "rumble_triggers", [&system](const float left, const float right, const int durationMs) -> bool {
+        return system.RumbleTriggers(left, right, static_cast<Uint32>(std::max(0, durationMs)));
+      });
+  LuaSchemaRegistry::SetFunction(input, "input", "get_gamepad_type",
+                                 [&system]() -> std::string { return system.GetGamepadType(); });
+  LuaSchemaRegistry::SetFunction(input, "input", "get_button_label", [&system](const std::string& btn) -> std::string {
+    return system.GetButtonLabel(btn);
+  });
+  LuaSchemaRegistry::SetFunction(
+      input, "input", "get_key_display_name",
+      [](const std::string& scancodeName) -> std::string { return InputSystem::GetKeyDisplayName(scancodeName); });
+  LuaSchemaRegistry::SetFunction(
+      input, "input", "get_action_display_name",
+      [&system](const std::string& action, const sol::optional<std::string>& device) -> std::string {
+        return system.GetActionDisplayName(action, device.value_or(""));
+      });
+
+  LuaSchemaRegistry::SetFunction(input, "input", "on_key_down", [&system](sol::protected_function fn) -> uint64_t {
+    return system.AddOnKeyDown(std::move(fn));
+  });
+  LuaSchemaRegistry::SetFunction(input, "input", "on_key_up", [&system](sol::protected_function fn) -> uint64_t {
+    return system.AddOnKeyUp(std::move(fn));
+  });
+  LuaSchemaRegistry::SetFunction(input, "input", "on_mouse_down", [&system](sol::protected_function fn) -> uint64_t {
+    return system.AddOnMouseDown(std::move(fn));
+  });
+  LuaSchemaRegistry::SetFunction(input, "input", "on_mouse_up", [&system](sol::protected_function fn) -> uint64_t {
+    return system.AddOnMouseUp(std::move(fn));
+  });
+  LuaSchemaRegistry::SetFunction(input, "input", "on_mouse_wheel", [&system](sol::protected_function fn) -> uint64_t {
+    return system.AddOnMouseWheel(std::move(fn));
+  });
+  LuaSchemaRegistry::SetFunction(input, "input", "on_gamepad_down", [&system](sol::protected_function fn) -> uint64_t {
+    return system.AddOnGamepadDown(std::move(fn));
+  });
+  LuaSchemaRegistry::SetFunction(input, "input", "on_gamepad_up", [&system](sol::protected_function fn) -> uint64_t {
+    return system.AddOnGamepadUp(std::move(fn));
+  });
+  LuaSchemaRegistry::SetFunction(
+      input, "input", "on_gamepad_disconnected",
+      [&system](sol::protected_function fn) -> uint64_t { return system.AddOnGamepadDisconnected(std::move(fn)); });
+
+  LuaSchemaRegistry::SetFunction(input, "input", "off_key_down",
+                                 [&system](const uint64_t id) -> bool { return system.RemoveOnKeyDown(id); });
+  LuaSchemaRegistry::SetFunction(input, "input", "off_key_up",
+                                 [&system](const uint64_t id) -> bool { return system.RemoveOnKeyUp(id); });
+  LuaSchemaRegistry::SetFunction(input, "input", "off_mouse_down",
+                                 [&system](const uint64_t id) -> bool { return system.RemoveOnMouseDown(id); });
+  LuaSchemaRegistry::SetFunction(input, "input", "off_mouse_up",
+                                 [&system](const uint64_t id) -> bool { return system.RemoveOnMouseUp(id); });
+  LuaSchemaRegistry::SetFunction(input, "input", "off_mouse_wheel",
+                                 [&system](const uint64_t id) -> bool { return system.RemoveOnMouseWheel(id); });
+  LuaSchemaRegistry::SetFunction(input, "input", "off_gamepad_down",
+                                 [&system](const uint64_t id) -> bool { return system.RemoveOnGamepadDown(id); });
+  LuaSchemaRegistry::SetFunction(input, "input", "off_gamepad_up",
+                                 [&system](const uint64_t id) -> bool { return system.RemoveOnGamepadUp(id); });
+  LuaSchemaRegistry::SetFunction(input, "input", "off_gamepad_disconnected", [&system](const uint64_t id) -> bool {
+    return system.RemoveOnGamepadDisconnected(id);
+  });
+  LuaSchemaRegistry::SetFunction(input, "input", "unsubscribe",
+                                 [&system](const uint64_t id) -> bool { return system.Unsubscribe(id); });
+
+  LuaSchemaRegistry::SetFunction(input, "input", "begin_rebind_capture",
+                                 [&system](sol::protected_function fn) { system.BeginRebindCapture(std::move(fn)); });
+  LuaSchemaRegistry::SetFunction(input, "input", "cancel_rebind_capture",
+                                 [&system]() { system.CancelRebindCapture(); });
+  LuaSchemaRegistry::SetFunction(input, "input", "is_rebind_capture_active",
+                                 [&system]() -> bool { return system.IsRebindCaptureActive(); });
 }
 }  // namespace
 

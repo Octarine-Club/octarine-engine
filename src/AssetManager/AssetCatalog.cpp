@@ -213,10 +213,13 @@ std::optional<CatalogEntry> ParseManifestEntry(const std::string& id, const sol:
     case AssetType::Font:
       entry.fontSize = e["font_size"].get_or(0.0F);
       break;
-    case AssetType::Audio:
+    case AssetType::Audio: {
       entry.stream = e["stream"].get_or(false);
       entry.normalize = e["normalize"].get_or(false);
+      const float rg = e["replay_gain"].get_or(1.0F);
+      entry.replayGain = (std::isfinite(rg) && rg > 0.0F) ? rg : 1.0F;
       break;
+    }
     case AssetType::UIView:
     case AssetType::UIStyle:
     case AssetType::Tilemap:
@@ -586,6 +589,14 @@ void AssetCatalog::SetAtlasMembership(const std::string& memberId, std::string a
   it->second.atlasSlice = atlasSlice;
 }
 
+void AssetCatalog::SetAudioReplayGain(const std::string& assetId, const float replayGain) {
+  const auto it = entries_.find(assetId);
+  if (it == entries_.end() || it->second.type != AssetType::Audio) return;
+  if (std::isfinite(replayGain) && replayGain > 0.0F) {
+    it->second.replayGain = replayGain;
+  }
+}
+
 void AssetCatalog::UpdateDefaultScaleMode(const ScaleMode newDefault) {
   for (auto& [id, entry] : entries_) {
     if (entry.type == AssetType::Texture && !entry.hasExplicitScaleMode) {
@@ -685,6 +696,9 @@ bool AssetCatalog::WriteManifest(const std::string& outPath, const std::string& 
       case AssetType::Audio:
         out << ", stream = " << (entry.stream ? "true" : "false");
         out << ", normalize = " << (entry.normalize ? "true" : "false");
+        if (std::isfinite(entry.replayGain) && std::abs(entry.replayGain - 1.0F) > 1e-6F) {
+          out << ", replay_gain = " << entry.replayGain;
+        }
         break;
       case AssetType::UIView:
       case AssetType::UIStyle:

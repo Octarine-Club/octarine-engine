@@ -54,7 +54,7 @@ class SpatialAudioSystem {
     const float rolloff = std::max(0.0f, cache.rolloff);
 
     const float attenuation = ComputeAttenuation(distance, minDist, maxDist, rolloff);
-    const float gain = baseVolume * std::clamp(attenuation, 0.0f, 1.0f);
+    const float gain = baseVolume * std::clamp(attenuation, 0.0f, 1.0f) * sink.replayGain;
     if (gain != sink.lastGain) {
       MIX_SetTrackGain(track, gain);
       sink.lastGain = gain;
@@ -102,7 +102,7 @@ class SpatialAudioSystem {
       sink.stereoApplied = false;
       sink.lastPan = AudioSinkComponent::kPanSentinel;
     }
-    const float gain = std::max(0.0f, source.volume);
+    const float gain = std::max(0.0f, source.volume) * sink.replayGain;
     if (gain != sink.lastGain) {
       MIX_SetTrackGain(track, gain);
       sink.lastGain = gain;
