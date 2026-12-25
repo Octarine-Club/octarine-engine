@@ -9,6 +9,7 @@
 
 #include "General/FileSandbox.h"
 #include "General/Logger.h"
+#include "General/Utf8Path.h"
 
 namespace octarine {
 
@@ -20,11 +21,12 @@ bool HasOcsvMagic(std::string_view bytes) noexcept {
 }
 
 std::string MakeRelativeToRoot(const std::string& root, const std::string& fullPath) {
-  const auto rel = std::filesystem::path(fullPath).lexically_relative(std::filesystem::path(root).lexically_normal());
+  const std::filesystem::path full = Utf8Path(fullPath);
+  const auto rel = full.lexically_relative(Utf8Path(root).lexically_normal());
   if (!rel.empty() && *rel.begin() != "..") {
-    return rel.generic_string();
+    return PathToGenericUtf8(rel);
   }
-  return std::filesystem::path(fullPath).filename().string();
+  return PathToUtf8(full.filename());
 }
 
 std::string TrimTrailingSeparators(std::string_view dir) {
@@ -497,7 +499,7 @@ bool SaveStore::ReadRaw(const std::string& relativePath, std::string& outBytes, 
   }
   SaveErrorCode code = SaveErrorCode::Ok;
   std::string msg;
-  const bool ok = ReadFileCapped(fullPath, maxBytes, outBytes, code, msg);
+  const bool ok = ReadFileCapped(Utf8Path(fullPath), maxBytes, outBytes, code, msg);
   if (outError != nullptr) *outError = ok ? SaveErrorCode::Ok : code;
   if (outErrorMessage != nullptr) *outErrorMessage = ok ? std::string{} : std::move(msg);
   return ok;
@@ -507,14 +509,14 @@ bool SaveStore::Exists(const std::string& relativePath) const {
   const std::string fullPath = ResolvePath(relativePath, "Exists");
   if (fullPath.empty()) return false;
   std::error_code ec;
-  return std::filesystem::exists(fullPath, ec);
+  return std::filesystem::exists(Utf8Path(fullPath), ec);
 }
 
 bool SaveStore::RemoveRaw(const std::string& relativePath) const {
   const std::string fullPath = ResolvePath(relativePath, "RemoveRaw");
   if (fullPath.empty()) return false;
   std::error_code ec;
-  return std::filesystem::remove(fullPath, ec);
+  return std::filesystem::remove(Utf8Path(fullPath), ec);
 }
 
 std::vector<std::string> SaveStore::ListEntries(const std::string& relativeDir) const {
@@ -522,8 +524,8 @@ std::vector<std::string> SaveStore::ListEntries(const std::string& relativeDir) 
   const std::string fullPath = ResolvePath(relativeDir, "ListEntries");
   if (fullPath.empty()) return entries;
   std::error_code ec;
-  for (const auto& entry : std::filesystem::directory_iterator(fullPath, ec)) {
-    entries.push_back(entry.path().filename().string());
+  for (const auto& entry : std::filesystem::directory_iterator(Utf8Path(fullPath), ec)) {
+    entries.push_back(PathToUtf8(entry.path().filename()));
   }
   std::sort(entries.begin(), entries.end());
   return entries;
@@ -591,7 +593,7 @@ SaveReadResult SaveStore::ReadSaveWithDecoder(const std::string& relativePath, c
     std::string errMsg;
     bool existed = false;
 
-    if (TryDecodeCandidateBytes(candidateFullPaths[i], cfg, decodeFn, envRes, isRawFallback, errCode, errMsg,
+    if (TryDecodeCandidateBytes(Utf8Path(candidateFullPaths[i]), cfg, decodeFn, envRes, isRawFallback, errCode, errMsg,
                                 existed)) {
       acc.result.ok = true;
       acc.result.error = SaveErrorCode::Ok;
@@ -627,7 +629,7 @@ SavePeekResult SaveStore::PeekSaveMeta(const std::string& relativePath, const Sa
 
   const std::size_t maxMeta = ClampMaxMeta(opts.maxMetaBytes.value_or(defaults_.maxMetaBytes));
   std::string errMsg;
-  const SaveErrorCode err = ReadPrefixAndPeekMeta(fullPath, maxMeta, res.header, res.metaBytes, errMsg);
+  const SaveErrorCode err = ReadPrefixAndPeekMeta(Utf8Path(fullPath), maxMeta, res.header, res.metaBytes, errMsg);
   if (err != SaveErrorCode::Ok) {
     res.error = err;
     res.errorMessage = std::move(errMsg);
@@ -644,7 +646,8 @@ std::vector<SaveListEntry> SaveStore::ListSaves(const std::string& dirRel, const
   if (fullDir.empty()) return items;
 
   std::error_code ec;
-  if (!std::filesystem::exists(fullDir, ec) || !std::filesystem::is_directory(fullDir, ec)) {
+  const std::filesystem::path dirPath = Utf8Path(fullDir);
+  if (!std::filesystem::exists(dirPath, ec) || !std::filesystem::is_directory(dirPath, ec)) {
     return items;
   }
 
@@ -654,9 +657,9 @@ std::vector<SaveListEntry> SaveStore::ListSaves(const std::string& dirRel, const
   }
   const std::size_t maxMeta = ClampMaxMeta(opts.maxMetaBytes.value_or(defaults_.maxMetaBytes));
 
-  for (const auto& entry : std::filesystem::directory_iterator(fullDir, ec)) {
+  for (const auto& entry : std::filesystem::directory_iterator(dirPath, ec)) {
     if (!entry.is_regular_file(ec)) continue;
-    const std::string fname = entry.path().filename().string();
+    const std::string fname = PathToUtf8(entry.path().filename());
     if (!ShouldIncludeSaveEntry(fname, opts.extensions)) continue;
     items.push_back(BuildListEntry(entry, cleanDir, fname, maxMeta, opts));
   }
@@ -682,13 +685,14 @@ SaveWriteResult SaveStore::CopySave(const std::string& srcRelativePath, const st
   }
 
   std::error_code ec;
-  if (!std::filesystem::exists(srcFull, ec)) {
+  const std::filesystem::path srcPath = Utf8Path(srcFull);
+  if (!std::filesystem::exists(srcPath, ec)) {
     return SaveWriteResult{false, SaveErrorCode::NotFound, "file does not exist"};
   }
-  if (std::filesystem::is_directory(srcFull, ec)) {
+  if (std::filesystem::is_directory(srcPath, ec)) {
     return SaveWriteResult{false, SaveErrorCode::IoError, "path is a directory"};
   }
-  const auto srcSize = std::filesystem::file_size(srcFull, ec);
+  const auto srcSize = std::filesystem::file_size(srcPath, ec);
   if (ec) {
     return SaveWriteResult{false, SaveErrorCode::IoError, "cannot stat file: " + ec.message()};
   }

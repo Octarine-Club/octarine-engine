@@ -11,6 +11,7 @@
 #include "General/FileSandbox.h"
 #include "General/IniParser.h"
 #include "General/Logger.h"
+#include "General/Utf8Path.h"
 
 namespace octarine {
 
@@ -382,7 +383,7 @@ bool ResetBuiltInAudioOrEngineKey(UserSettings& s, const std::string& key) {
 bool UserSettings::Load(const std::string& saveDataPath) {
   if (saveDataPath.empty()) return false;
   const std::string fullPath = GetSettingsFilePath(saveDataPath);
-  std::ifstream file(fullPath);
+  std::ifstream file(Utf8Path(fullPath));
   if (!file.is_open()) return false;
 
   std::ostringstream ss;

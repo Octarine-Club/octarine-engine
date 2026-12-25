@@ -206,6 +206,7 @@ set(OCTARINE_ENGINE_TEST_FILES
         HotReloadTest.cpp
         FileSandboxTest.cpp
         UserSettingsTest.cpp
+        Utf8PathTest.cpp
         GameBakeTest.cpp
         RenderQueueTest.cpp
         GpuRenderStateTest.cpp
@@ -221,6 +222,9 @@ if (NOT OCTARINE_SHIPPED)
 endif ()
 
 add_executable(OctarineEngineTests TestRunnerMain.cpp ${OCTARINE_ENGINE_TEST_FILES})
+if (WIN32)
+    target_sources(OctarineEngineTests PRIVATE "${PROJECT_SOURCE_DIR}/cmake/windows/octarine.manifest")
+endif ()
 target_include_directories(OctarineEngineTests PRIVATE
         "${PROJECT_SOURCE_DIR}/tests"
         "${CMAKE_CURRENT_BINARY_DIR}"

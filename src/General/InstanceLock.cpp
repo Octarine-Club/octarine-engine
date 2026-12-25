@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "General/Logger.h"
+#include "General/Utf8Path.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -31,7 +32,7 @@ bool EnsureParentDirectory(const std::filesystem::path& dirPath) {
   std::error_code ec;
   std::filesystem::create_directories(dirPath, ec);
   if (ec) {
-    Logger::Warn("InstanceLock: failed to create directory '" + dirPath.string() + "': " + ec.message());
+    Logger::Warn("InstanceLock: failed to create directory '" + PathToUtf8(dirPath) + "': " + ec.message());
     return false;
   }
   return true;
@@ -83,18 +84,19 @@ bool InstanceLock::TryAcquire(const std::string& saveDataPath) {
     return false;
   }
 
-  const std::filesystem::path dirPath(saveDataPath);
+  const std::filesystem::path dirPath = Utf8Path(saveDataPath);
   if (!EnsureParentDirectory(dirPath)) {
     return false;
   }
 
   const std::filesystem::path lockFile = dirPath / ".instance.lock";
+  const std::string lockFileUtf8 = PathToUtf8(lockFile);
 
 #if defined(_WIN32)
   HANDLE h = CreateFileW(lockFile.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (h == INVALID_HANDLE_VALUE) {
-    Logger::Warn("InstanceLock: CreateFileW failed for '" + lockFile.string() + "' (error " +
+    Logger::Warn("InstanceLock: CreateFileW failed for '" + lockFileUtf8 + "' (error " +
                  std::to_string(GetLastError()) + ")");
     return false;
   }
@@ -107,15 +109,14 @@ bool InstanceLock::TryAcquire(const std::string& saveDataPath) {
     if (err == ERROR_LOCK_VIOLATION) {
       last_result_ = AcquireResult::AlreadyRunning;
     } else {
-      Logger::Warn("InstanceLock: LockFileEx failed for '" + lockFile.string() + "' (error " + std::to_string(err) +
-                   ")");
+      Logger::Warn("InstanceLock: LockFileEx failed for '" + lockFileUtf8 + "' (error " + std::to_string(err) + ")");
     }
     return false;
   }
 
   handle_ = h;
   last_result_ = AcquireResult::Acquired;
-  lock_path_ = lockFile.string();
+  lock_path_ = lockFileUtf8;
   return true;
 #else
   int openFlags = O_CREAT | O_RDWR;
@@ -124,7 +125,7 @@ bool InstanceLock::TryAcquire(const std::string& saveDataPath) {
 #endif
   const int fd = ::open(lockFile.c_str(), openFlags, 0600);
   if (fd < 0) {
-    Logger::Warn("InstanceLock: open failed for '" + lockFile.string() + "': " + std::strerror(errno));
+    Logger::Warn("InstanceLock: open failed for '" + lockFileUtf8 + "': " + std::strerror(errno));
     return false;
   }
 
@@ -139,14 +140,14 @@ bool InstanceLock::TryAcquire(const std::string& saveDataPath) {
     if (err == EWOULDBLOCK || err == EAGAIN) {
       last_result_ = AcquireResult::AlreadyRunning;
     } else {
-      Logger::Warn("InstanceLock: flock failed for '" + lockFile.string() + "': " + std::strerror(err));
+      Logger::Warn("InstanceLock: flock failed for '" + lockFileUtf8 + "': " + std::strerror(err));
     }
     return false;
   }
 
   fd_ = fd;
   last_result_ = AcquireResult::Acquired;
-  lock_path_ = lockFile.string();
+  lock_path_ = lockFileUtf8;
   return true;
 #endif
 }

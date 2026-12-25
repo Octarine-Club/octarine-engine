@@ -8,6 +8,7 @@
 #include "AssetManager/AssetPak.h"
 #include "Game/GameConfig.h"
 #include "General/Logger.h"
+#include "General/Utf8Path.h"
 
 namespace {
 SDL_ScaleMode ToSdlScaleMode(const ScaleMode mode) {
@@ -34,21 +35,21 @@ SDL_IOStream* AssetManager::OpenAssetIO(const std::string& fullPath) const {
         return io;
       }
     }
-    const std::filesystem::path normFullPath = std::filesystem::path(fullPath).lexically_normal();
-    const std::string normFullStr = normFullPath.generic_string();
+    const std::filesystem::path normFullPath = octarine::Utf8Path(fullPath).lexically_normal();
+    const std::string normFullStr = octarine::PathToGenericUtf8(normFullPath);
     if (normFullStr != fullPath && asset_pak_->Contains(normFullStr)) {
       if (SDL_IOStream* io = asset_pak_->OpenIO(normFullStr); io != nullptr) {
         return io;
       }
     }
     if (!base_path_.empty()) {
-      std::filesystem::path normBase = std::filesystem::path(base_path_).lexically_normal();
+      std::filesystem::path normBase = octarine::Utf8Path(base_path_).lexically_normal();
       while (normBase.filename().empty() && normBase.has_parent_path() && normBase != normBase.root_path()) {
         normBase = normBase.parent_path();
       }
       const std::filesystem::path rel = normFullPath.lexically_relative(normBase);
       if (!rel.empty() && rel != "." && *rel.begin() != "..") {
-        const std::string relStr = rel.generic_string();
+        const std::string relStr = octarine::PathToGenericUtf8(rel);
         if (asset_pak_->Contains(relStr)) {
           if (SDL_IOStream* io = asset_pak_->OpenIO(relStr); io != nullptr) {
             return io;
@@ -195,14 +196,13 @@ bool AssetManager::Reload(const std::string& assetId, SDL_Renderer* renderer, MI
 
 int AssetManager::ReloadByPath(const std::string& absPath, SDL_Renderer* renderer, MIX_Mixer* mixer) {
   std::error_code ec;
-  const std::filesystem::path target = std::filesystem::weakly_canonical(std::filesystem::path(absPath), ec);
+  const std::filesystem::path target = std::filesystem::weakly_canonical(octarine::Utf8Path(absPath), ec);
   int reloaded = 0;
   // Collect ids first: Reload mutates the stores, and the texture path can recurse into atlases,
   // so don't reload while iterating the catalog map.
   std::vector<std::string> ids;
   for (const auto& [id, entry] : catalog_.Entries()) {
-    const std::filesystem::path entryPath =
-        std::filesystem::weakly_canonical(std::filesystem::path(entry.fullPath), ec);
+    const std::filesystem::path entryPath = std::filesystem::weakly_canonical(octarine::Utf8Path(entry.fullPath), ec);
     if (entryPath == target) ids.push_back(id);
   }
   for (const auto& id : ids) {
@@ -281,7 +281,7 @@ int AssetManager::Validate(const std::vector<AssetReference>& refs) const {
     }
     if (!checkOnDisk) continue;
     std::error_code ec;
-    if (!std::filesystem::exists(entry->fullPath, ec)) {
+    if (!std::filesystem::exists(octarine::Utf8Path(entry->fullPath), ec)) {
       Logger::Error("Asset validation: id '" + ref.id + "' (referenced by " + ref.context +
                     ") maps to a missing file: " + entry->fullPath);
       ++failures;
@@ -378,13 +378,13 @@ MIX_Audio* AssetManager::GetAudioClip(const std::string& assetId) const { return
 TTF_Font* AssetManager::GetFont(const std::string& assetId) const { return font_store_.Get(assetId); }
 
 std::string AssetManager::GetFullPath(const std::string& relativePath) const {
-  const std::filesystem::path inputPath(relativePath);
+  const std::filesystem::path inputPath = octarine::Utf8Path(relativePath);
   // Absolute paths come from the catalog (already resolved). Only relative paths from
   // user/Lua input need a traversal check to prevent escaping the asset root.
   if (inputPath.is_absolute()) {
     return relativePath;
   }
-  std::filesystem::path basePath = std::filesystem::path(base_path_).lexically_normal();
+  std::filesystem::path basePath = octarine::Utf8Path(base_path_).lexically_normal();
   while (basePath.filename().empty() && basePath.has_parent_path() && basePath != basePath.root_path()) {
     basePath = basePath.parent_path();
   }
@@ -394,7 +394,7 @@ std::string AssetManager::GetFullPath(const std::string& relativePath) const {
     Logger::Error("AssetManager::GetFullPath: path traversal rejected: " + relativePath);
     return {};
   }
-  return assetPath.string();
+  return octarine::PathToUtf8(assetPath);
 }
 
 bool AssetManager::SetTextureScaleMode(const std::string& assetId, const ScaleMode scaleMode) {
