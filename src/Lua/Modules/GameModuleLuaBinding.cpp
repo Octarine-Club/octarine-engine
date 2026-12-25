@@ -4,9 +4,7 @@
 
 #include <algorithm>
 #include <array>
-#ifndef OCTARINE_SHIPPED
 #include <atomic>
-#endif
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -31,6 +29,7 @@
 #include "Game/EngineContext.h"
 #include "Game/GameConfig.h"
 #include "Game/UserSettings.h"
+#include "General/DiagnosticBundle.h"
 #include "General/FileSandbox.h"
 #include "General/Logger.h"
 #include "General/PerformanceTracker.h"
@@ -2136,10 +2135,316 @@ void BindHotReload(sol::state& lua, LuaBindingContext& ctx) {
 #endif
                                  });
 }
+
+std::string EscapeJsonText(std::string_view input) {
+  std::string out;
+  out.reserve(input.size() + 8U);
+  for (const char ch : input) {
+    switch (ch) {
+      case '"':
+        out.append("\\\"");
+        break;
+      case '\\':
+        out.append("\\\\");
+        break;
+      case '\b':
+        out.append("\\b");
+        break;
+      case '\f':
+        out.append("\\f");
+        break;
+      case '\n':
+        out.append("\\n");
+        break;
+      case '\r':
+        out.append("\\r");
+        break;
+      case '\t':
+        out.append("\\t");
+        break;
+      default: {
+        const auto byte = static_cast<unsigned char>(ch);
+        if (byte < 0x20U) {
+          std::ostringstream hex;
+          hex << "\\u" << std::hex << std::setw(4) << std::setfill('0') << static_cast<int>(byte);
+          out.append(hex.str());
+        } else {
+          out.push_back(ch);
+        }
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+std::string SerializeLuaValueToJson(const sol::object& val, std::size_t depth);
+
+bool TryCollectLuaArray(const sol::table& tbl, std::vector<sol::object>& outItems) {
+  std::size_t count = 0;
+  for (const auto& kv : tbl) {
+    if (kv.first.get_type() != sol::type::number) {
+      return false;
+    }
+    const double idx = kv.first.as<double>();
+    if (idx < 1.0 || std::floor(idx) != idx) {
+      return false;
+    }
+    ++count;
+  }
+  if (count == 0U) {
+    return false;
+  }
+  outItems.reserve(count);
+  for (std::size_t i = 1; i <= count; ++i) {
+    const sol::object elem = tbl.get<sol::object>(i);
+    if (!elem.valid() || elem.get_type() == sol::type::lua_nil) {
+      outItems.clear();
+      return false;
+    }
+    outItems.push_back(elem);
+  }
+  return true;
+}
+
+// NOLINTNEXTLINE(misc-no-recursion)
+std::string SerializeLuaTableToJson(const sol::table& tbl, const std::size_t depth) {
+  std::vector<sol::object> arrayItems;
+  if (TryCollectLuaArray(tbl, arrayItems)) {
+    std::string out = "[";
+    for (std::size_t i = 0; i < arrayItems.size(); ++i) {
+      if (i > 0U) out.append(", ");
+      out.append(SerializeLuaValueToJson(arrayItems[i], depth + 1U));
+    }
+    out.push_back(']');
+    return out;
+  }
+  std::vector<std::pair<std::string, sol::object>> entries;
+  for (const auto& kv : tbl) {
+    if (kv.first.get_type() == sol::type::string) {
+      entries.emplace_back(kv.first.as<std::string>(), kv.second);
+    }
+  }
+  std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::string out = "{";
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    if (i > 0U) out.append(", ");
+    out.push_back('"');
+    out.append(EscapeJsonText(entries[i].first));
+    out.append("\": ");
+    out.append(SerializeLuaValueToJson(entries[i].second, depth + 1U));
+  }
+  out.push_back('}');
+  return out;
+}
+
+// NOLINTNEXTLINE(misc-no-recursion)
+std::string SerializeLuaValueToJson(const sol::object& val, const std::size_t depth) {
+  if (!val.valid() || val.get_type() == sol::type::lua_nil) {
+    return "null";
+  }
+  switch (val.get_type()) {
+    case sol::type::boolean:
+      return val.as<bool>() ? "true" : "false";
+    case sol::type::number: {
+      const double d = val.as<double>();
+      if (!std::isfinite(d)) {
+        return "null";
+      }
+      std::ostringstream os;
+      os << d;
+      return os.str();
+    }
+    case sol::type::string:
+      return "\"" + EscapeJsonText(val.as<std::string>()) + "\"";
+    case sol::type::table:
+      return depth < 3U ? SerializeLuaTableToJson(val.as<sol::table>(), depth) : "null";
+    default:
+      return "null";
+  }
+}
+
+std::string ExtractMetadataJson(const sol::object& metadataObj) {
+  if (!metadataObj.valid() || metadataObj.get_type() == sol::type::lua_nil) {
+    return {};
+  }
+  if (metadataObj.get_type() == sol::type::string) {
+    return metadataObj.as<std::string>();
+  }
+  if (metadataObj.get_type() == sol::type::table) {
+    return SerializeLuaValueToJson(metadataObj, 0U);
+  }
+  return {};
+}
+
+sol::table MakeDiagnosticResultTable(sol::state_view sv, const bool ok, const std::string& path,
+                                     const std::string& error, const bool pending = false) {
+  sol::table tbl = sv.create_table();
+  tbl["ok"] = ok;
+  tbl["path"] = path;
+  tbl["error"] = error;
+  if (pending) {
+    tbl["pending"] = true;
+  }
+  return tbl;
+}
+
+void InvokeDiagnosticCallback(const sol::protected_function& cb, const sol::table& resultTbl) {
+  if (!cb.valid()) {
+    return;
+  }
+  const sol::protected_function_result callRes = cb(resultTbl);
+  if (!callRes.valid()) {
+    const sol::error err = callRes;
+    Logger::ErrorLua(std::string("diagnostic callback error: ") + err.what());
+  }
+}
+
+std::string MakeCompactTimestamp() {
+  const auto now = std::chrono::system_clock::now();
+  const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+  std::tm tmBuf{};
+#if defined(_WIN32)
+  localtime_s(&tmBuf, &tt);
+#else
+  localtime_r(&tt, &tmBuf);
+#endif
+  char buf[32];
+  std::strftime(buf, sizeof(buf), "%Y%m%d_%H%M%S", &tmBuf);
+  return {buf};
+}
+
+std::string MakeUniqueScreenshotSuffix() {
+  static std::atomic<std::uint64_t> g_shotSeq{0U};
+  const std::uint64_t seq = g_shotSeq.fetch_add(1U, std::memory_order_relaxed) + 1U;
+  return MakeCompactTimestamp() + "_" + std::to_string(seq);
+}
+
+octarine::DiagnosticRuntimeInfo BuildDiagnosticRuntimeInfo(LuaBindingContext& ctx) {
+  std::string gameTitle;
+  int windowW = 0;
+  int windowH = 0;
+  if (auto* registry = ctx.GetRegistry()) {
+    if (const auto* config = registry->TryGet<GameConfig>()) {
+      if (config->HasLoadedConfig()) {
+        gameTitle = config->GetGameTitle();
+      }
+      windowW = config->windowWidth;
+      windowH = config->windowHeight;
+    }
+  }
+  return octarine::CollectDiagnosticRuntimeInfo(TryGetRenderer(ctx), gameTitle, IsHeadlessMode(ctx), windowW, windowH);
+}
+
+sol::protected_function ExtractOptionalCallback(const sol::object& cbObj) {
+  if (cbObj.valid() && cbObj.is<sol::protected_function>()) {
+    return cbObj.as<sol::protected_function>();
+  }
+  return {};
+}
+
+sol::table ExportDiagnosticBundleLua(sol::this_state ts, LuaBindingContext& ctx, const sol::object& metadataObj,
+                                     const sol::object& callbackObj) {
+  sol::state_view sv(ts);
+  const sol::protected_function cb = ExtractOptionalCallback(callbackObj);
+  const std::string saveDataPath = ctx.GetSaveDataPath();
+  if (saveDataPath.empty()) {
+    sol::table errTbl = MakeDiagnosticResultTable(sv, false, "", "Save data path is unavailable");
+    InvokeDiagnosticCallback(cb, errTbl);
+    return errTbl;
+  }
+
+  const std::string metadataJson = ExtractMetadataJson(metadataObj);
+  const octarine::DiagnosticRuntimeInfo runtimeInfo = BuildDiagnosticRuntimeInfo(ctx);
+  auto* registry = ctx.GetRegistry();
+  auto* requester = (registry != nullptr) ? registry->TryGet<octarine::SafeScreenshotRequester>() : nullptr;
+  const bool canDeferScreenshot = cb.valid() && !IsHeadlessMode(ctx) && TryGetRenderer(ctx) != nullptr &&
+                                  requester != nullptr && requester->request;
+
+  if (canDeferScreenshot) {
+    const std::string relShotPath = "diagnostics/_bundle_shot_" + MakeUniqueScreenshotSuffix() + ".png";
+    auto syncRes = std::make_shared<std::optional<octarine::DiagnosticBundleResult>>();
+    const bool queued = requester->request(
+        saveDataPath, relShotPath,
+        [cb, saveDataPath, metadataJson, runtimeInfo, syncRes](const bool shotOk, const std::string& shotPath) {
+          octarine::DiagnosticBundleOptions opts{};
+          opts.saveDataPath = saveDataPath;
+          opts.screenshotPath = shotOk ? shotPath : std::string{};
+          opts.deleteScreenshotAfterBundle = shotOk;
+          opts.gameMetadataJson = metadataJson;
+          opts.runtimeInfo = runtimeInfo;
+          const octarine::DiagnosticBundleResult res = octarine::BuildDiagnosticBundle(opts);
+          *syncRes = res;
+          sol::state_view cbSv(cb.lua_state());
+          InvokeDiagnosticCallback(cb, MakeDiagnosticResultTable(cbSv, res.ok, res.bundlePath, res.error));
+        });
+    if (queued) {
+      return MakeDiagnosticResultTable(sv, true, "", "", true);
+    }
+    if (syncRes->has_value()) {
+      return MakeDiagnosticResultTable(sv, (*syncRes)->ok, (*syncRes)->bundlePath, (*syncRes)->error);
+    }
+  }
+
+  octarine::DiagnosticBundleOptions opts{};
+  opts.saveDataPath = saveDataPath;
+  opts.gameMetadataJson = metadataJson;
+  opts.runtimeInfo = runtimeInfo;
+  const octarine::DiagnosticBundleResult res = octarine::BuildDiagnosticBundle(opts);
+  sol::table tbl = MakeDiagnosticResultTable(sv, res.ok, res.bundlePath, res.error);
+  InvokeDiagnosticCallback(cb, tbl);
+  return tbl;
+}
+
+sol::table CaptureScreenshotLua(sol::this_state ts, LuaBindingContext& ctx, const sol::object& callbackObj) {
+  sol::state_view sv(ts);
+  const sol::protected_function cb = ExtractOptionalCallback(callbackObj);
+  const std::string saveDataPath = ctx.GetSaveDataPath();
+  auto* registry = ctx.GetRegistry();
+  auto* requester = (registry != nullptr) ? registry->TryGet<octarine::SafeScreenshotRequester>() : nullptr;
+  if (saveDataPath.empty() || IsHeadlessMode(ctx) || TryGetRenderer(ctx) == nullptr || requester == nullptr ||
+      !requester->request) {
+    sol::table errTbl = MakeDiagnosticResultTable(sv, false, "", "Screenshot capture is unavailable");
+    InvokeDiagnosticCallback(cb, errTbl);
+    return errTbl;
+  }
+
+  const std::string relPath = "screenshots/screenshot_" + MakeUniqueScreenshotSuffix() + ".png";
+  auto syncState = std::make_shared<std::optional<std::pair<bool, std::string>>>();
+  const bool queued = requester->request(saveDataPath, relPath, [cb, syncState](const bool ok, const std::string& p) {
+    *syncState = std::make_pair(ok, p);
+    if (cb.valid()) {
+      sol::state_view cbSv(cb.lua_state());
+      InvokeDiagnosticCallback(
+          cb, MakeDiagnosticResultTable(cbSv, ok, p, ok ? std::string{} : std::string("Screenshot capture failed")));
+    }
+  });
+  if (queued) {
+    return MakeDiagnosticResultTable(sv, true, "", "", true);
+  }
+  if (syncState->has_value()) {
+    const bool ok = (*syncState)->first;
+    return MakeDiagnosticResultTable(sv, ok, (*syncState)->second, ok ? "" : "Screenshot capture failed");
+  }
+  return MakeDiagnosticResultTable(sv, false, "", "Screenshot capture failed");
+}
+
+void BindDiagnosticBundle(sol::state& lua, LuaBindingContext& ctx) {
+  LuaSchemaRegistry::SetFunction(
+      lua, "export_diagnostic_bundle",
+      [&ctx](sol::this_state ts, const sol::object& metadataObj, const sol::object& callbackObj) -> sol::table {
+        return ExportDiagnosticBundleLua(ts, ctx, metadataObj, callbackObj);
+      });
+  LuaSchemaRegistry::SetFunction(lua, "capture_screenshot",
+                                 [&ctx](sol::this_state ts, const sol::object& callbackObj) -> sol::table {
+                                   return CaptureScreenshotLua(ts, ctx, callbackObj);
+                                 });
+}
 }  // namespace
 
 void LuaModuleBinding<GameModule>::install(sol::state& lua, LuaBindingContext& ctx) {
   BindDiagnostics(lua, ctx);
+  BindDiagnosticBundle(lua, ctx);
   BindSubsteppingAndDt(lua, ctx);
   BindExecutionEnvironment(lua, ctx);
   BindStateInspection(lua, ctx);

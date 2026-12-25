@@ -1365,6 +1365,14 @@ void Game::Setup() {
 #endif
 }
 
+bool Game::RequestSafeScreenshot(const std::string& relativeSubpath, FrameLoop::SafeScreenshotCallback onComplete) {
+  if (!frame_loop_) {
+    if (onComplete) onComplete(false, "");
+    return false;
+  }
+  return frame_loop_->RequestSafeScreenshot(GetSaveDataPath(), relativeSubpath, std::move(onComplete));
+}
+
 void Game::ReturnFocusToGame() {
 #ifdef OCTARINE_WITH_IMGUI
   RenderDebugGUISystem::ReturnFocusToGame(GetRegistry());

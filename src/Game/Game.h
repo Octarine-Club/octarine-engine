@@ -102,6 +102,7 @@ class Game : public LuaBindingContext {
   void SetFatalErrorMessage(std::string title, std::string detail);
   [[nodiscard]] const std::string& FatalErrorTitle() const { return fatal_error_title_; }
   [[nodiscard]] const std::string& FatalErrorDetail() const { return fatal_error_detail_; }
+  bool RequestSafeScreenshot(const std::string& relativeSubpath, FrameLoop::SafeScreenshotCallback onComplete);
 
   struct UiPreviewCliOptions {
     std::string file{};

@@ -2,9 +2,11 @@
 
 #include <SDL3/SDL.h>
 
+#include <functional>
 #include <memory>
 #include <sol/sol.hpp>
 #include <string>
+#include <vector>
 
 #include "Components/BoxColliderComponent.h"
 #include "Components/GlobalTransformComponent.h"
@@ -42,7 +44,7 @@ class FrameLoop {
   FrameLoop(FrameLoop&&) = delete;
   FrameLoop& operator=(FrameLoop&&) = delete;
 
-  ~FrameLoop() = default;
+  ~FrameLoop();
 
   // Seed the previous-frame tick so the first WaitTime() yields a sane delta. Call once right
   // before entering the loop.
@@ -73,6 +75,20 @@ class FrameLoop {
   [[nodiscard]] float LastSimAlpha() const noexcept { return last_sim_alpha_; }
   [[nodiscard]] float Accumulator() const noexcept { return accumulator_; }
 
+  using SafeScreenshotCallback = std::function<void(bool, const std::string&)>;
+
+  // Queues a shipped-safe deferred next-frame screenshot capture sandboxed inside
+  // <saveDataPath>/diagnostics/ or <saveDataPath>/screenshots/.
+  // If the path is rejected, headless mode is active, or no SDL renderer is available,
+  // invokes onComplete(false, "") synchronously and returns false.
+  bool RequestSafeScreenshot(const std::string& saveDataPath, const std::string& relativeSubpath,
+                             SafeScreenshotCallback onComplete);
+
+  // Validates and resolves a sandboxed screenshot path under <saveDataPath>/diagnostics/ or
+  // <saveDataPath>/screenshots/, rejecting '..', absolute paths, drive letters, and escaping symlinks.
+  [[nodiscard]] static std::string ResolveSafeScreenshotPath(const std::string& saveDataPath,
+                                                             const std::string& relativeSubpath);
+
 #ifndef OCTARINE_SHIPPED
   void ConfigureOneShotCapture(const std::string& capturePath, const std::string& auditJsonPath, long captureFrame = 2);
   void ConfigureOneShotMatrix(const std::string& outDir, const std::string& resolutionsCsv,
@@ -81,7 +97,19 @@ class FrameLoop {
 #endif
 
  private:
+  struct PendingSafeScreenshot {
+    std::string fullPath{};
+    SafeScreenshotCallback onComplete{};
+  };
+  struct CompletedSafeScreenshot {
+    bool ok = false;
+    std::string fullPath{};
+    SafeScreenshotCallback onComplete{};
+  };
+
   static KeyInputEvent GetKeyInputEvent(SDL_KeyboardEvent* event);
+  void CapturePendingSafeScreenshots(bool captureAvailable);
+  void DispatchCompletedSafeScreenshots();
   void SyncSceneTargetAndScale(GameConfig& config);
   void HandleWindowEvent(const SDL_Event& event);
   bool HandleWindowLifecycleEvent(Uint32 eventType);
@@ -158,4 +186,6 @@ class FrameLoop {
   float last_sim_dt_ = 0.0F;
   float last_sim_alpha_ = 0.0F;
   uint64_t last_clear_generation_ = 0;
+  std::vector<PendingSafeScreenshot> pending_safe_screenshots_{};
+  std::vector<CompletedSafeScreenshot> completed_safe_screenshots_{};
 };

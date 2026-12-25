@@ -22,6 +22,7 @@
 set(_octarine_shared_defines
         GLM_FORCE_INTRINSICS
         SOL_NO_CHECK_NUMBER_PRECISION=1
+        OCTARINE_ENGINE_VERSION="${PROJECT_VERSION}"
 )
 if (OCTARINE_ENABLE_PROFILING)
     list(APPEND _octarine_shared_defines OCTARINE_PROFILING)
@@ -94,8 +95,10 @@ target_compile_definitions(octarine_log PRIVATE
 # -----------------------------------------------------------------------------
 set(OCTARINE_CORE_SOURCES
         General/CrashHandler.cpp
+        General/DiagnosticBundle.cpp
         General/IniParser.cpp
         General/InstanceLock.cpp
+        General/ZipWriter.cpp
         General/FileSandbox.cpp
         General/FileWatcher.cpp
         General/LuaEscape.cpp
