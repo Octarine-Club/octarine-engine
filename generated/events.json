@@ -35,7 +35,7 @@
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 410
+          "line": 413
         }
       ],
       "subscribe_sites": [
@@ -118,13 +118,13 @@
         },
         {
           "file": "src/Systems/InputSystem.cpp",
-          "line": 427
+          "line": 477
         }
       ],
       "subscribe_sites": [
         {
           "file": "src/Systems/InputSystem.h",
-          "line": 62,
+          "line": 64,
           "owner": "InputSystem"
         },
         {
@@ -150,6 +150,10 @@
         {
           "type": "bool",
           "name": "isPressed"
+        },
+        {
+          "type": "SDL_Scancode",
+          "name": "scancode"
         }
       ],
       "emit_sites": [
@@ -161,7 +165,7 @@
       "subscribe_sites": [
         {
           "file": "src/Systems/InputSystem.h",
-          "line": 58,
+          "line": 60,
           "owner": "InputSystem"
         },
         {
@@ -194,7 +198,7 @@
       "subscribe_sites": [
         {
           "file": "src/Systems/InputSystem.h",
-          "line": 59,
+          "line": 61,
           "owner": "InputSystem"
         },
         {
@@ -227,7 +231,7 @@
       "subscribe_sites": [
         {
           "file": "src/Systems/InputSystem.h",
-          "line": 60,
+          "line": 62,
           "owner": "InputSystem"
         },
         {
@@ -266,17 +270,17 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 811
+          "line": 812
         },
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 866
+          "line": 867
         }
       ],
       "subscribe_sites": [
         {
           "file": "src/Systems/InputSystem.h",
-          "line": 64,
+          "line": 66,
           "owner": "InputSystem"
         },
         {

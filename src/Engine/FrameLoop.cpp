@@ -791,6 +791,7 @@ void FrameLoop::ClearStickyInputsOnFocusLoss() {
   }
   if (auto* inputSys = registry_->TryGet<InputSystem>()) {
     inputSys->ClearHeldInputs();
+    inputSys->OnWindowFocusLost();
   }
   if (auto* uiButtons = registry_->TryGet<UIButtonSystem>()) {
     uiButtons->OnWindowFocusLost();
@@ -1494,5 +1495,5 @@ float FrameLoop::WaitTime() {
 
 KeyInputEvent FrameLoop::GetKeyInputEvent(SDL_KeyboardEvent* event) {
   bool isPressed = event->down;
-  return {event->key, event->mod, isPressed};
+  return {event->key, event->mod, isPressed, event->scancode};
 }

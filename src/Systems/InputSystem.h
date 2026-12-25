@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cctype>
+#include <cstdint>
 #include <glm/glm.hpp>
 #include <memory>
 #include <sol/sol.hpp>
@@ -23,12 +25,12 @@
 #include "Events/WindowLifecycleEvent.h"
 #include "General/Logger.h"
 
-// Per-frame input state machine: held/pressed/released sets for keys + mouse buttons, accumulated
-// mouse wheel delta, action map (named action → list of keys), and the script-installed
-// callback vectors that fire on each edge. EventBus subscriptions feed OnKeyInput / OnMouseInput
-// / OnMouseWheel; the Lua `input.*` surface (is_key_*, on_key_*, bind, etc.) lives in
-// `Lua/Bindings/InputSystemLuaBinding.cpp` — InputSystem just exposes the public accessors +
-// mutators that binding's lambdas call into.
+class AssetManager;
+
+// Per-frame input state machine: physical scancode held/pressed/released sets for keys, mouse
+// buttons, accumulated mouse wheel delta, action map (named action -> list of inputs), gamepad
+// state/rumble/active-pad tracking, modal rebind capture, cursor visibility/style management,
+// and script-installed callbacks with unsubscribe handles.
 class InputSystem {
  public:
   InputSystem() : registry_(nullptr) {
@@ -78,8 +80,8 @@ class InputSystem {
   // Clears only the simulation edge latch. Called immediately after Simulation step 0 so
   // multi-step catch-up frames (steps > 1) never double-fire a single press/release/wheel edge.
   void ClearSimEdgeInput() {
-    simPressedKeys_.clear();
-    simReleasedKeys_.clear();
+    simPressedScancodes_.reset();
+    simReleasedScancodes_.reset();
     simPressedMouseButtons_.clear();
     simReleasedMouseButtons_.clear();
     simPressedGamepadButtons_.clear();
@@ -91,14 +93,15 @@ class InputSystem {
   // Clears only the per-frame edge signals (leaving the simulation latch intact across 0-step
   // frames so fixed-step simulation never drops a single-frame tap).
   void ClearFrameEdgeInput() {
-    pressedKeys_.clear();
-    releasedKeys_.clear();
+    pressedScancodes_.reset();
+    releasedScancodes_.reset();
     pressedMouseButtons_.clear();
     releasedMouseButtons_.clear();
     pressedGamepadButtons_.clear();
     releasedGamepadButtons_.clear();
     wheelDx_ = 0.0f;
     wheelDy_ = 0.0f;
+    rebindConsumedThisFrame_ = false;
   }
 
   // Called at the end of Game::Update - pressed/released are per-frame edges, wheel
@@ -113,7 +116,7 @@ class InputSystem {
   // activation to prevent sticky inputs.
   void ClearHeldInputs() {
     ClearPerFrameInput();
-    heldKeys_.clear();
+    heldScancodes_.reset();
     heldMouseButtons_.clear();
     heldGamepadButtons_.clear();
     gamepadAxes_.fill(0.0f);
@@ -130,16 +133,30 @@ class InputSystem {
     onMouseWheel_.clear();
     onGamepadDown_.clear();
     onGamepadUp_.clear();
+    onGamepadDisconnected_.clear();
     onWindowFocusChanged_.clear();
+    CancelRebindCapture();
     ClearHeldInputs();
   }
 
-  void ClearAllBindings() { actions_.clear(); }
+  void ClearAllBindings() {
+    actions_.clear();
+    actionCache_.clear();
+  }
 
   void SyncConnectedGamepads();
   void OnGamepadAdded(SDL_JoystickID id, SDL_Gamepad* pad = nullptr);
   void OnGamepadRemoved(SDL_JoystickID id);
   void NoteGamepadActivity(SDL_JoystickID id);
+  void RegisterVirtualGamepad(SDL_JoystickID id);
+  [[nodiscard]] SDL_JoystickID ActiveGamepadId() const noexcept { return activeGamepadId_; }
+
+  [[nodiscard]] static SDL_Scancode ResolveScancode(std::string_view raw);
+  [[nodiscard]] static SDL_Scancode ResolveEventScancode(const KeyInputEvent& event) noexcept;
+  [[nodiscard]] static std::string ScancodeToCanonicalName(SDL_Scancode scancode);
+  [[nodiscard]] static std::string GetKeyDisplayName(std::string_view scancodeName);
+  [[nodiscard]] std::string GetActionDisplayName(const std::string& action,
+                                                 std::string_view preferredDevice = {}) const;
 
   [[nodiscard]] static std::string_view LookupCanonicalGamepadButton(std::string_view lower) noexcept;
   [[nodiscard]] static std::string CanonicalizeGamepadButton(std::string_view raw);
@@ -175,6 +192,10 @@ class InputSystem {
   void SetGamepadAxis(SDL_GamepadAxis axis, float normalizedValue);
   [[nodiscard]] float GamepadAxis(const std::string& axisName, float deadzone = 0.15f) const;
   [[nodiscard]] glm::vec2 GamepadStick(const std::string& stickName, float deadzone = 0.18f) const;
+  bool Rumble(float lowFreq, float highFreq, Uint32 durationMs);
+  bool RumbleTriggers(float left, float right, Uint32 durationMs);
+  [[nodiscard]] std::string GetGamepadType() const;
+  [[nodiscard]] std::string GetButtonLabel(const std::string& button) const;
 
   [[nodiscard]] bool MatchesGamepadAlias(const std::string& requested, const std::string& actual) const;
   [[nodiscard]] bool MatchesKeyAlias(const std::string& requested, const std::string& actual) const;
@@ -185,7 +206,11 @@ class InputSystem {
   void Bind(const std::string& action, const std::string& key);
   void Unbind(const std::string& action, const std::string& key);
   // Clear all bindings for an action; the Lua `input.unbind(action)` form (no key arg) maps to this.
-  void UnbindAction(const std::string& action) { actions_.erase(MakeKey(action)); }
+  void UnbindAction(const std::string& action) {
+    const std::string key = MakeKey(action);
+    actions_.erase(key);
+    actionCache_.erase(key);
+  }
 
   void BindKey(const std::string& action, const std::string& key);
   void UnbindKey(const std::string& action, const std::string& key);
@@ -197,14 +222,49 @@ class InputSystem {
   [[nodiscard]] std::vector<std::string> GetActionGamepadBindings(const std::string& action) const;
   [[nodiscard]] std::vector<std::string> GetBoundActions() const;
 
-  void AddOnKeyDown(sol::protected_function fn) { onKeyDown_.push_back(std::move(fn)); }
-  void AddOnKeyUp(sol::protected_function fn) { onKeyUp_.push_back(std::move(fn)); }
-  void AddOnMouseDown(sol::protected_function fn) { onMouseDown_.push_back(std::move(fn)); }
-  void AddOnMouseUp(sol::protected_function fn) { onMouseUp_.push_back(std::move(fn)); }
-  void AddOnMouseWheel(sol::protected_function fn) { onMouseWheel_.push_back(std::move(fn)); }
-  void AddOnGamepadDown(sol::protected_function fn) { onGamepadDown_.push_back(std::move(fn)); }
-  void AddOnGamepadUp(sol::protected_function fn) { onGamepadUp_.push_back(std::move(fn)); }
-  void AddOnWindowFocusChanged(sol::protected_function fn) { onWindowFocusChanged_.push_back(std::move(fn)); }
+  uint64_t AddOnKeyDown(sol::protected_function fn) { return AddCallback(onKeyDown_, std::move(fn)); }
+  uint64_t AddOnKeyUp(sol::protected_function fn) { return AddCallback(onKeyUp_, std::move(fn)); }
+  uint64_t AddOnMouseDown(sol::protected_function fn) { return AddCallback(onMouseDown_, std::move(fn)); }
+  uint64_t AddOnMouseUp(sol::protected_function fn) { return AddCallback(onMouseUp_, std::move(fn)); }
+  uint64_t AddOnMouseWheel(sol::protected_function fn) { return AddCallback(onMouseWheel_, std::move(fn)); }
+  uint64_t AddOnGamepadDown(sol::protected_function fn) { return AddCallback(onGamepadDown_, std::move(fn)); }
+  uint64_t AddOnGamepadUp(sol::protected_function fn) { return AddCallback(onGamepadUp_, std::move(fn)); }
+  uint64_t AddOnGamepadDisconnected(sol::protected_function fn) {
+    return AddCallback(onGamepadDisconnected_, std::move(fn));
+  }
+  uint64_t AddOnWindowFocusChanged(sol::protected_function fn) {
+    return AddCallback(onWindowFocusChanged_, std::move(fn));
+  }
+
+  bool RemoveOnKeyDown(const uint64_t id) { return RemoveCallback(onKeyDown_, id); }
+  bool RemoveOnKeyUp(const uint64_t id) { return RemoveCallback(onKeyUp_, id); }
+  bool RemoveOnMouseDown(const uint64_t id) { return RemoveCallback(onMouseDown_, id); }
+  bool RemoveOnMouseUp(const uint64_t id) { return RemoveCallback(onMouseUp_, id); }
+  bool RemoveOnMouseWheel(const uint64_t id) { return RemoveCallback(onMouseWheel_, id); }
+  bool RemoveOnGamepadDown(const uint64_t id) { return RemoveCallback(onGamepadDown_, id); }
+  bool RemoveOnGamepadUp(const uint64_t id) { return RemoveCallback(onGamepadUp_, id); }
+  bool RemoveOnGamepadDisconnected(const uint64_t id) { return RemoveCallback(onGamepadDisconnected_, id); }
+  bool RemoveOnWindowFocusChanged(const uint64_t id) { return RemoveCallback(onWindowFocusChanged_, id); }
+  bool Unsubscribe(uint64_t id);
+
+  void BeginRebindCapture(sol::protected_function callback);
+  void CancelRebindCapture();
+  [[nodiscard]] bool IsRebindCaptureActive() const noexcept { return rebindCaptureActive_; }
+  [[nodiscard]] bool IsRebindBlockingInput() const noexcept { return rebindCaptureActive_ || rebindConsumedThisFrame_; }
+
+  // Mouse cursor visibility and style management.
+  void SetCursorVisible(bool visible);
+  [[nodiscard]] bool IsCursorVisible() const noexcept { return desiredCursorVisible_; }
+  [[nodiscard]] bool IsEffectiveCursorVisible() const noexcept {
+    return desiredCursorVisible_ || cursorTempRestoredForFocusLoss_;
+  }
+  bool SetSystemCursor(std::string_view name);
+  bool SetCustomCursor(const std::string& assetOrPath, int hotX, int hotY, const AssetManager* assetManager = nullptr,
+                       const std::string& projectPath = {});
+  void ResetCursor();
+  [[nodiscard]] const std::string& CurrentCursorStyle() const noexcept { return cursorStyle_; }
+  void OnWindowFocusLost();
+  void OnWindowFocusGained();
 
   [[nodiscard]] bool IsWindowFocused() const noexcept {
     return windowFocused_ && !windowMinimized_ && !externalOverlayActive_;
@@ -212,6 +272,19 @@ class InputSystem {
   [[nodiscard]] bool IsWindowMinimized() const noexcept { return windowMinimized_; }
 
  private:
+  struct CallbackEntry {
+    uint64_t id = 0;
+    sol::protected_function fn;
+  };
+
+  struct SdlCursorDeleter {
+    void operator()(SDL_Cursor* cursor) const noexcept {
+      if (cursor != nullptr) {
+        SDL_DestroyCursor(cursor);
+      }
+    }
+  };
+
   void OnKeyInput(const KeyInputEvent& event);
   void OnMouseInput(const MouseInputEvent& event);
   void OnMouseWheel(const MouseWheelEvent& event);
@@ -220,14 +293,34 @@ class InputSystem {
   void InitGamepadAliases();
   void PollGamepadAxes();
   void UpdateTriggerDigitalState(SDL_GamepadAxis axis, float normalizedValue);
+  void HandleGamepadAxisRebindCapture(SDL_GamepadAxis axis, bool isTrigger, float clamped);
+  void ApplyKeyScancodeTransition(size_t idx, const std::string& key, bool isPressed);
   void ApplyGamepadButtonState(const std::string& btn, bool isPressed);
+  void DeliverRebindCapture(const std::string& device, const std::string& code, const std::string& display);
+  void ApplyEffectiveCursorVisibility() const;
   [[nodiscard]] bool IsViewportFocused() const;
+  [[nodiscard]] bool HasExplicitKeyAlias(const std::string& lhs, const std::string& rhs) const;
+
+  uint64_t AddCallback(std::vector<CallbackEntry>& list, sol::protected_function fn) {
+    const uint64_t id = nextCallbackId_++;
+    list.push_back(CallbackEntry{id, std::move(fn)});
+    return id;
+  }
+
+  static bool RemoveCallback(std::vector<CallbackEntry>& list, const uint64_t id) {
+    if (id == 0) return false;
+    const auto erased = std::erase_if(list, [id](const CallbackEntry& entry) { return entry.id == id; });
+    return erased > 0;
+  }
 
   template <typename... Args>
-  static void Dispatch(const std::vector<sol::protected_function>& fns, const Args&... args) {
-    for (const auto& fn : fns) {
-      if (fn == sol::lua_nil) continue;
-      auto result = fn(args...);
+  static void Dispatch(const std::vector<CallbackEntry>& entries, const Args&... args) {
+    if (entries.empty()) return;
+    // Copy so a callback can safely unsubscribe during dispatch.
+    const auto snapshot = entries;
+    for (const auto& entry : snapshot) {
+      if (entry.fn == sol::lua_nil) continue;
+      auto result = entry.fn(args...);
       if (!result.valid()) {
         const sol::error err = result;
         Logger::ErrorLua(std::string(err.what()));
@@ -235,7 +328,16 @@ class InputSystem {
     }
   }
 
-  [[nodiscard]] bool MatchesSet(const std::string& key, const std::unordered_set<std::string>& set) const;
+  struct CachedActionBindings {
+    std::vector<SDL_Scancode> scancodes;
+    std::vector<std::string> gamepadButtons;
+  };
+
+  void RebuildActionCache(const std::string& actionKey);
+  [[nodiscard]] bool MatchesCachedAction(const std::string& action, const std::bitset<SDL_SCANCODE_COUNT>& keySet,
+                                         const std::unordered_set<std::string>& padSet) const;
+
+  [[nodiscard]] bool MatchesScancodeSet(std::string_view key, const std::bitset<SDL_SCANCODE_COUNT>& set) const;
   [[nodiscard]] bool MatchesGamepadSet(const std::string& button, const std::unordered_set<std::string>& set) const;
   [[nodiscard]] std::string_view ResolveKeyToken(std::string_view token) const;
   [[nodiscard]] std::string_view ResolveGamepadToken(std::string_view token) const;
@@ -256,11 +358,11 @@ class InputSystem {
   // One handle per SubscribeToEvents subscription; their destructors drop the bus callbacks when
   // this system is torn down, regardless of whether the bus outlives it.
   std::vector<EventBus::SubscriptionHandle> subscriptions_;
-  std::unordered_set<std::string> pressedKeys_;
-  std::unordered_set<std::string> releasedKeys_;
-  std::unordered_set<std::string> heldKeys_;
-  std::unordered_set<std::string> simPressedKeys_;
-  std::unordered_set<std::string> simReleasedKeys_;
+  std::bitset<SDL_SCANCODE_COUNT> pressedScancodes_;
+  std::bitset<SDL_SCANCODE_COUNT> releasedScancodes_;
+  std::bitset<SDL_SCANCODE_COUNT> heldScancodes_;
+  std::bitset<SDL_SCANCODE_COUNT> simPressedScancodes_;
+  std::bitset<SDL_SCANCODE_COUNT> simReleasedScancodes_;
   std::unordered_map<std::string, std::unordered_set<std::string>> keyAliases_;
 
   std::unordered_set<int> pressedMouseButtons_;
@@ -296,15 +398,28 @@ class InputSystem {
   bool simEdgePhase_ = false;
 
   std::unordered_map<std::string, std::vector<std::string>> actions_;
+  std::unordered_map<std::string, CachedActionBindings> actionCache_;
 
-  std::vector<sol::protected_function> onKeyDown_;
-  std::vector<sol::protected_function> onKeyUp_;
-  std::vector<sol::protected_function> onMouseDown_;
-  std::vector<sol::protected_function> onMouseUp_;
-  std::vector<sol::protected_function> onMouseWheel_;
-  std::vector<sol::protected_function> onGamepadDown_;
-  std::vector<sol::protected_function> onGamepadUp_;
-  std::vector<sol::protected_function> onWindowFocusChanged_;
+  uint64_t nextCallbackId_ = 1;
+  std::vector<CallbackEntry> onKeyDown_;
+  std::vector<CallbackEntry> onKeyUp_;
+  std::vector<CallbackEntry> onMouseDown_;
+  std::vector<CallbackEntry> onMouseUp_;
+  std::vector<CallbackEntry> onMouseWheel_;
+  std::vector<CallbackEntry> onGamepadDown_;
+  std::vector<CallbackEntry> onGamepadUp_;
+  std::vector<CallbackEntry> onGamepadDisconnected_;
+  std::vector<CallbackEntry> onWindowFocusChanged_;
+
+  bool rebindCaptureActive_ = false;
+  bool rebindConsumedThisFrame_ = false;
+  sol::protected_function rebindCallback_;
+  std::array<bool, SDL_GAMEPAD_AXIS_COUNT> rebindInitialAxisHigh_{};
+
+  bool desiredCursorVisible_ = true;
+  bool cursorTempRestoredForFocusLoss_ = false;
+  std::string cursorStyle_ = "default";
+  std::unique_ptr<SDL_Cursor, SdlCursorDeleter> activeCursor_;
 
   bool windowFocused_ = true;
   bool windowMinimized_ = false;

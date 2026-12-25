@@ -1780,12 +1780,81 @@ bool IsWindowMinimizedState(LuaBindingContext& ctx) {
   return false;
 }
 
-void RegisterWindowFocusChangedState(LuaBindingContext& ctx, sol::protected_function cb) {
+uint64_t RegisterWindowFocusChangedState(LuaBindingContext& ctx, sol::protected_function cb) {
   if (auto* registry = ctx.GetRegistry()) {
     if (auto* input = registry->TryGet<InputSystem>()) {
-      input->AddOnWindowFocusChanged(std::move(cb));
+      return input->AddOnWindowFocusChanged(std::move(cb));
     }
   }
+  return 0;
+}
+
+void SetCursorVisibleState(LuaBindingContext& ctx, const bool visible) {
+  if (auto* registry = ctx.GetRegistry()) {
+    if (auto* input = registry->TryGet<InputSystem>()) {
+      input->SetCursorVisible(visible);
+      return;
+    }
+  }
+  if ((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) != 0) {
+    if (visible) {
+      SDL_ShowCursor();
+    } else {
+      SDL_HideCursor();
+    }
+  }
+}
+
+bool GetCursorVisibleState(LuaBindingContext& ctx) {
+  if (auto* registry = ctx.GetRegistry()) {
+    if (const auto* input = registry->TryGet<InputSystem>()) {
+      return input->IsCursorVisible();
+    }
+  }
+  return true;
+}
+
+bool SetSystemCursorState(LuaBindingContext& ctx, const std::string& name) {
+  if (auto* registry = ctx.GetRegistry()) {
+    if (auto* input = registry->TryGet<InputSystem>()) {
+      return input->SetSystemCursor(name);
+    }
+  }
+  return false;
+}
+
+bool SetCustomCursorState(LuaBindingContext& ctx, const std::string& assetOrPath, const sol::optional<int> hotX,
+                          const sol::optional<int> hotY) {
+  if (auto* registry = ctx.GetRegistry()) {
+    if (auto* input = registry->TryGet<InputSystem>()) {
+      const auto* assetManager = registry->TryGet<AssetManager>();
+      return input->SetCustomCursor(assetOrPath, hotX.value_or(0), hotY.value_or(0), assetManager,
+                                    ctx.GetProjectPath());
+    }
+  }
+  return false;
+}
+
+void ResetCursorState(LuaBindingContext& ctx) {
+  if (auto* registry = ctx.GetRegistry()) {
+    if (auto* input = registry->TryGet<InputSystem>()) {
+      input->ResetCursor();
+    }
+  }
+}
+
+void BindCursorApi(sol::state& lua, LuaBindingContext& ctx) {
+  LuaSchemaRegistry::SetFunction(lua, "set_cursor_visible",
+                                 [&ctx](const bool visible) { SetCursorVisibleState(ctx, visible); });
+  LuaSchemaRegistry::SetFunction(lua, "is_cursor_visible", [&ctx]() -> bool { return GetCursorVisibleState(ctx); });
+  LuaSchemaRegistry::SetFunction(lua, "set_system_cursor",
+                                 [&ctx](const std::string& name) -> bool { return SetSystemCursorState(ctx, name); });
+  LuaSchemaRegistry::SetFunction(
+      lua, "set_custom_cursor",
+      [&ctx](const std::string& assetOrPath, const sol::optional<int> hotX, const sol::optional<int> hotY) -> bool {
+        return SetCustomCursorState(ctx, assetOrPath, hotX, hotY);
+      });
+  LuaSchemaRegistry::SetFunction(lua, "reset_cursor", [&ctx]() { ResetCursorState(ctx); });
 }
 
 void BindWindowAndDisplay(sol::state& lua, LuaBindingContext& ctx) {
@@ -1826,8 +1895,8 @@ void BindWindowAndDisplay(sol::state& lua, LuaBindingContext& ctx) {
   LuaSchemaRegistry::SetFunction(lua, "set_maximized", [&ctx](const bool enabled) { SetMaximizedState(ctx, enabled); });
   LuaSchemaRegistry::SetFunction(lua, "is_window_focused", [&ctx]() -> bool { return IsWindowFocusedState(ctx); });
   LuaSchemaRegistry::SetFunction(lua, "is_window_minimized", [&ctx]() -> bool { return IsWindowMinimizedState(ctx); });
-  LuaSchemaRegistry::SetFunction(lua, "on_window_focus_changed", [&ctx](sol::protected_function cb) {
-    RegisterWindowFocusChangedState(ctx, std::move(cb));
+  LuaSchemaRegistry::SetFunction(lua, "on_window_focus_changed", [&ctx](sol::protected_function cb) -> uint64_t {
+    return RegisterWindowFocusChangedState(ctx, std::move(cb));
   });
   LuaSchemaRegistry::SetFunction(lua, "get_window_size",
                                  [&ctx]() -> std::tuple<int, int> { return GetWindowSizeState(ctx); });
@@ -2451,6 +2520,7 @@ void LuaModuleBinding<GameModule>::install(sol::state& lua, LuaBindingContext& c
   BindWorldAndCamera(lua, ctx);
   BindUserSettings(lua, ctx);
   BindWindowAndDisplay(lua, ctx);
+  BindCursorApi(lua, ctx);
   BindAudioSettings(lua, ctx);
   BindPlatformAndBuild(lua, ctx);
   BindHotReload(lua, ctx);
