@@ -6,6 +6,10 @@ inputs:
     description: Release tag/version (e.g. 'latest' or '0.4.0')
     required: false
     default: latest
+  run-id:
+    description: Optional GitHub Actions run ID (from package.yml) to download shader-tools artifacts directly instead of a tagged release
+    required: false
+    default: ''
   repo:
     description: GitHub repository hosting the release assets
     required: false
@@ -50,7 +54,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: ${{ steps.resolve.outputs.tools_dir }}
-        key: octarine-shader-tools-${{ steps.resolve.outputs.platform }}-${{ inputs.repo }}-${{ inputs.version }}
+        key: octarine-shader-tools-${{ steps.resolve.outputs.platform }}-${{ inputs.repo }}-${{ inputs.run-id != '' && format('run-{0}', inputs.run-id) || inputs.version }}
 
     - id: install
       shell: bash
@@ -69,7 +73,9 @@ runs:
           tmp_dir="$(mktemp -d)"
           pattern="OctarineEngine-*-shader-tools-${plat}.${ext}"
           dl_ok=0
-          if [ "${{ inputs.version }}" = "latest" ]; then
+          if [ -n "${{ inputs.run-id }}" ]; then
+            gh run download "${{ inputs.run-id }}" --repo "${{ inputs.repo }}" --name "OctarineEngine-shader-tools-${plat}" --dir "$tmp_dir" && dl_ok=1 || true
+          elif [ "${{ inputs.version }}" = "latest" ]; then
             gh release download --repo "${{ inputs.repo }}" --pattern "$pattern" --dir "$tmp_dir" && dl_ok=1 || true
           else
             tag="${{ inputs.version }}"
@@ -77,7 +83,7 @@ runs:
             gh release download "$tag" --repo "${{ inputs.repo }}" --pattern "$pattern" --dir "$tmp_dir" && dl_ok=1 || true
           fi
 
-          archive="$(find "$tmp_dir" -maxdepth 1 -type f -name "OctarineEngine-*shader-tools-${plat}.${ext}" | head -n 1)"
+          archive="$(find "$tmp_dir" -maxdepth 2 -type f -name "OctarineEngine-*shader-tools*.${ext}" | head -n 1)"
           if [ "$dl_ok" -eq 1 ] && [ -n "$archive" ]; then
             if [ "$ext" = "zip" ]; then
               python -m zipfile -e "$archive" "$dest"

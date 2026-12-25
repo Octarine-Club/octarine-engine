@@ -15,6 +15,8 @@
 #include <mutex>
 #include <vector>
 
+#include "General/Utf8Path.h"
+
 #if defined(__ANDROID__)
 #include <spdlog/sinks/android_sink.h>
 #else
@@ -189,20 +191,25 @@ bool Logger::AttachFileSink(const std::string& saveDataPath, const std::size_t m
     return false;
   }
 
-  const std::filesystem::path logsDir = std::filesystem::path(saveDataPath) / "logs";
+  const std::filesystem::path logsDir = octarine::Utf8Path(saveDataPath) / "logs";
   std::error_code ec;
   std::filesystem::create_directories(logsDir, ec);
   if (ec) {
-    Logger::Warn("Failed to create log directory '" + logsDir.string() + "': " + ec.message());
+    Logger::Warn("Failed to create log directory '" + octarine::PathToUtf8(logsDir) + "': " + ec.message());
     return false;
   }
 
   const std::filesystem::path logFilePath = logsDir / "engine.log";
+  const std::string logFileUtf8 = octarine::PathToUtf8(logFilePath);
   std::shared_ptr<spdlog::sinks::rotating_file_sink_mt> fileSink;
   try {
-    fileSink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(logFilePath.string(), maxFileSize, maxFiles);
+#if defined(_WIN32) && defined(SPDLOG_WCHAR_FILENAMES)
+    fileSink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(logFilePath.wstring(), maxFileSize, maxFiles);
+#else
+    fileSink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(logFileUtf8, maxFileSize, maxFiles);
+#endif
   } catch (const std::exception& ex) {
-    Logger::Warn("Failed to open log file '" + logFilePath.string() + "': " + ex.what());
+    Logger::Warn("Failed to open log file '" + logFileUtf8 + "': " + ex.what());
     return false;
   }
 
@@ -238,7 +245,7 @@ bool Logger::AttachFileSink(const std::string& saveDataPath, const std::size_t m
 
   g_ringbuffer_sink.reset();
   g_file_sink = std::move(fileSink);
-  g_log_file_path = logFilePath.string();
+  g_log_file_path = logFileUtf8;
   return true;
 }
 

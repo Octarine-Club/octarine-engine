@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.15...4.4)
 
+if (APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS deployment version")
+endif ()
+
 # =============================================================================
 # Project Definition
 # =============================================================================
@@ -293,8 +297,11 @@ if (ANDROID)
     set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME main)
 else ()
     add_executable(${PROJECT_NAME} src/Main.cpp)
-    if (WIN32 AND NOT OCTARINE_PACKAGE_PROJECT)
-        target_sources(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/General/Icons/octarine_icon.rc")
+    if (WIN32)
+        target_sources(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/cmake/windows/octarine.manifest")
+        if (NOT OCTARINE_PACKAGE_PROJECT)
+            target_sources(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/General/Icons/octarine_icon.rc")
+        endif ()
     endif ()
 endif ()
 

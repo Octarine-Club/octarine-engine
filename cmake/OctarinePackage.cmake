@@ -48,6 +48,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/octarine-licenses.cmake")
 # shim) would otherwise make plain `cpack` fail before producing the reliable ZIP. Turn this ON only
 # on a machine with a working NSIS install.
 option(OCTARINE_PACKAGE_NSIS "Also emit an NSIS installer on Windows (requires a working makensis)" OFF)
+option(OCTARINE_WIN32_GUI_SUBSYSTEM "Use Windows GUI subsystem (WIN32_EXECUTABLE) for packaged builds" ON)
 
 # Script protection: compile all .lua files in the installed package to stripped bytecode so that
 # plaintext source is not shipped. luac -s strips debug info, which specifically breaks unluac (the
@@ -244,7 +245,7 @@ function(_octarine_setup_desktop_install TARGET PROJECT_DIR RUNTIME_DEST DATA_DE
     install(FILES "${_licenses_out}" DESTINATION "${DATA_DEST}")
     set(_engine_license "${_OCTARINE_PACKAGE_DIR}/../LICENSE")
     if (EXISTS "${_engine_license}")
-        install(FILES "${_engine_license}" DESTINATION "${RUNTIME_DEST}")
+        install(FILES "${_engine_license}" DESTINATION "${DATA_DEST}")
     endif ()
 
     set(_staged_scripts_dir "${CMAKE_BINARY_DIR}/_octarine_staged_scripts")
@@ -288,12 +289,24 @@ function(_octarine_setup_desktop_install TARGET PROJECT_DIR RUNTIME_DEST DATA_DE
         set(_script_prep_code "")
     endif ()
 
+    set(_bake_exclude_list "")
+    set(_loose_exclude_args "")
+    foreach (_exc IN LISTS _INST_EXTRA_EXCLUDES)
+        string(STRIP "${_exc}" _exc_clean)
+        if (_exc_clean)
+            list(APPEND _bake_exclude_list "${_exc_clean}")
+            list(APPEND _loose_exclude_args PATTERN "${_exc_clean}" EXCLUDE)
+        endif ()
+    endforeach ()
+    string(JOIN "," _bake_exclude_env ${_bake_exclude_list})
+
     # install() steps run in order, so the bake CODE precedes file staging below.
     install(CODE "
         ${_script_prep_code}
         message(STATUS \"Octarine: baking asset manifest and asset_bundle.pak for package...\")
         execute_process(
-            COMMAND \"$<TARGET_FILE:${TARGET}>\" \"${PROJECT_DIR}\" -m bake ${_bake_args_str}
+            COMMAND \"${CMAKE_COMMAND}\" -E env \"OCTARINE_PACKAGE_EXCLUDE=${_bake_exclude_env}\"
+                    \"$<TARGET_FILE:${TARGET}>\" \"${PROJECT_DIR}\" -m bake ${_bake_args_str}
             RESULT_VARIABLE _bake_rc)
         if (NOT _bake_rc EQUAL 0)
             message(FATAL_ERROR \"Octarine: asset bake failed (rc=\${_bake_rc}); aborting package\")
@@ -327,14 +340,15 @@ function(_octarine_setup_desktop_install TARGET PROJECT_DIR RUNTIME_DEST DATA_DE
         install(FILES "${PROJECT_DIR}/asset_manifest.lua"
                 DESTINATION "${DATA_DEST}"
                 OPTIONAL)
-    endif ()
-    install(FILES "${PROJECT_DIR}/asset_bundle.pak"
-            DESTINATION "${DATA_DEST}"
-            OPTIONAL)
-    if (NOT OCTARINE_ALLOW_LOOSE_ASSETS)
+        install(FILES "${PROJECT_DIR}/asset_bundle.pak"
+                DESTINATION "${DATA_DEST}"
+                OPTIONAL)
+    else ()
+        install(FILES "${PROJECT_DIR}/asset_bundle.pak"
+                DESTINATION "${DATA_DEST}")
         install(CODE "
             file(REMOVE \"${PROJECT_DIR}/asset_manifest.lua\" \"${PROJECT_DIR}/asset_bundle.pak\")
-            file(REMOVE_RECURSE \"${_staged_scripts_dir}\")
+            file(REMOVE_RECURSE \"${PROJECT_DIR}/_atlases\" \"${PROJECT_DIR}/normalized\" \"${_staged_scripts_dir}\")
         ")
     endif ()
 
@@ -345,6 +359,7 @@ function(_octarine_setup_desktop_install TARGET PROJECT_DIR RUNTIME_DEST DATA_DE
             if (IS_DIRECTORY "${PROJECT_DIR}/${_inc_clean}")
                 install(DIRECTORY "${PROJECT_DIR}/${_inc_clean}/"
                         DESTINATION "${DATA_DEST}/${_inc_clean}"
+                        ${_loose_exclude_args}
                 )
             else ()
                 install(FILES "${PROJECT_DIR}/${_inc_clean}"
@@ -410,8 +425,24 @@ function(_octarine_bundle_runtime_libs TARGET RUNTIME_DEST FRAMEWORK_DEST)
     endif ()
 
     if (MSVC)
+        set(_msvc_crt_arch "x64")
+        if (CMAKE_VS_PLATFORM_NAME)
+            string(TOLOWER "${CMAKE_VS_PLATFORM_NAME}" _vs_plat_lower)
+            if (_vs_plat_lower STREQUAL "arm64")
+                set(_msvc_crt_arch "arm64")
+            elseif (_vs_plat_lower STREQUAL "win32" OR _vs_plat_lower STREQUAL "x86")
+                set(_msvc_crt_arch "x86")
+            endif ()
+        elseif (CMAKE_SYSTEM_PROCESSOR)
+            string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _proc_lower)
+            if (_proc_lower MATCHES "arm64|aarch64")
+                set(_msvc_crt_arch "arm64")
+            elseif (_proc_lower MATCHES "^(x86|i[3-6]86)$")
+                set(_msvc_crt_arch "x86")
+            endif ()
+        endif ()
         get_filename_component(_vc_root "${CMAKE_CXX_COMPILER}/../../../../../../.." ABSOLUTE)
-        file(GLOB _crt_dirs "${_vc_root}/Redist/MSVC/*/x64/Microsoft.VC${MSVC_TOOLSET_VERSION}.CRT")
+        file(GLOB _crt_dirs "${_vc_root}/Redist/MSVC/*/${_msvc_crt_arch}/Microsoft.VC${MSVC_TOOLSET_VERSION}.CRT")
         list(SORT _crt_dirs)
         list(REVERSE _crt_dirs)   # newest redist version first
         set(_crt_found OFF)
@@ -531,7 +562,7 @@ function(octarine_package TARGET)
     _octarine_resolve_identity(_pkg_orientation "${OCTARINE_PACKAGE_ORIENTATION}"  "${_pi_orientation}"  "")
     _octarine_resolve_identity(_pkg_fullscreen  "${OCTARINE_PACKAGE_FULLSCREEN}"   "${_pi_fullscreen}"   "")
     _octarine_resolve_identity(_pkg_permissions "${OCTARINE_PACKAGE_PERMISSIONS}"  "${_pi_permissions}"  "")
-    _octarine_resolve_identity(_pkg_category    "${OCTARINE_PACKAGE_CATEGORY}"     "${_pi_category}"     "")
+    _octarine_resolve_identity(_pkg_category    "${OCTARINE_PACKAGE_CATEGORY}"     "${_pi_category}"     "public.app-category.games")
     _octarine_resolve_identity(_pkg_exclude     "${OCTARINE_PACKAGE_EXCLUDE}"      "${_pi_package_exclude}" "")
     set(_extra_excludes "")
     if (_pkg_exclude)
@@ -560,8 +591,10 @@ function(octarine_package TARGET)
 
     if (APPLE)
         target_link_options(${TARGET} PRIVATE "LINKER:-exported_symbol,_main" "LINKER:-dead_strip")
+        set(OCTARINE_MACOSX_BUNDLE_CATEGORY "${_pkg_category}" CACHE INTERNAL "macOS LSApplicationCategoryType")
         set_target_properties(${TARGET} PROPERTIES
                 MACOSX_BUNDLE ON
+                MACOSX_BUNDLE_INFO_PLIST "${_OCTARINE_PACKAGE_DIR}/MacOSXBundleInfo.plist.in"
                 MACOSX_BUNDLE_GUI_IDENTIFIER "${_pkg_id}"
                 MACOSX_BUNDLE_BUNDLE_NAME "${_pkg_name}"
                 MACOSX_BUNDLE_SHORT_VERSION_STRING "${_pkg_version}"
@@ -584,12 +617,40 @@ function(octarine_package TARGET)
         set(_runtime_dest ".")
         set(_data_dest ".")
         set(_framework_dest ".")   # unused on non-APPLE; bundle helper branches on platform
-        if (WIN32 AND EXISTS "${_desktop_ico}")
-            file(TO_CMAKE_PATH "${_desktop_ico}" _rc_ico_path)
-            set(_pkg_rc "${CMAKE_BINARY_DIR}/_octarine_desktop_icons/octarine_package_icon.rc")
-            file(WRITE "${_pkg_rc}" "IDI_ICON1 ICON \"${_rc_ico_path}\"\n")
+        if (WIN32)
+            if (OCTARINE_WIN32_GUI_SUBSYSTEM)
+                set_target_properties(${TARGET} PROPERTIES WIN32_EXECUTABLE ON)
+            endif ()
+            string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)" _ver_match "${_pkg_version}")
+            if (_ver_match)
+                set(OCTARINE_RC_FILE_VERSION_COMMA "${CMAKE_MATCH_1},${CMAKE_MATCH_2},${CMAKE_MATCH_3},${_pkg_version_code}")
+            else ()
+                set(OCTARINE_RC_FILE_VERSION_COMMA "0,0,0,${_pkg_version_code}")
+            endif ()
+            set(OCTARINE_RC_PRODUCT_VERSION_COMMA "${OCTARINE_RC_FILE_VERSION_COMMA}")
+            string(REPLACE "\\" "\\\\" _rc_vendor "${_pkg_vendor}")
+            string(REPLACE "\"" "\"\"" _rc_vendor "${_rc_vendor}")
+            string(REPLACE "\\" "\\\\" _rc_description "${_pkg_description}")
+            string(REPLACE "\"" "\"\"" _rc_description "${_rc_description}")
+            string(REPLACE "\\" "\\\\" _rc_name "${_pkg_name}")
+            string(REPLACE "\"" "\"\"" _rc_name "${_rc_name}")
+            set(OCTARINE_RC_COMPANY_NAME "${_rc_vendor}")
+            set(OCTARINE_RC_FILE_DESCRIPTION "${_rc_description}")
+            set(OCTARINE_RC_FILE_VERSION_STR "${_pkg_version}")
+            set(OCTARINE_RC_INTERNAL_NAME "${_rc_name}")
+            set(OCTARINE_RC_ORIGINAL_FILENAME "${_rc_name}.exe")
+            set(OCTARINE_RC_PRODUCT_NAME "${_rc_name}")
+            set(OCTARINE_RC_PRODUCT_VERSION_STR "${_pkg_version}")
+            if (EXISTS "${_desktop_ico}")
+                file(TO_CMAKE_PATH "${_desktop_ico}" _rc_ico_path)
+                set(OCTARINE_RC_ICON_LINE "IDI_ICON1 ICON \"${_rc_ico_path}\"")
+            else ()
+                set(OCTARINE_RC_ICON_LINE "")
+            endif ()
+            set(_pkg_rc "${CMAKE_BINARY_DIR}/_octarine_version_info.rc")
+            configure_file("${_OCTARINE_PACKAGE_DIR}/windows/version_info.rc.in" "${_pkg_rc}" @ONLY)
             target_sources(${TARGET} PRIVATE "${_pkg_rc}")
-        elseif (NOT WIN32 AND EXISTS "${_desktop_png}")
+        elseif (EXISTS "${_desktop_png}")
             install(FILES "${_desktop_png}" DESTINATION "${_runtime_dest}")
         endif ()
     endif ()

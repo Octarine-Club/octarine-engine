@@ -51,6 +51,7 @@
 #include "General/PerfUtils.h"
 #include "General/Rect.h"
 #include "General/SaveStore.h"
+#include "General/Utf8Path.h"
 #include "Project/ProjectIni.h"
 #include "Renderer/MaterialRegistry.h"
 #include "Renderer/RenderQueue.h"
@@ -375,7 +376,7 @@ bool LoadProjectConfig(Registry& registry, GameConfig& gameConfig, const std::st
 #endif
 
   if (allowPak) {
-    const std::string pakPath = (std::filesystem::path(effectivePath) / AssetPak::kDefaultFilename).string();
+    const std::string pakPath = octarine::PathToUtf8(octarine::Utf8Path(effectivePath) / AssetPak::kDefaultFilename);
     auto& pak = registry.Set<AssetPak>(AssetPak());
     if (pak.Open(pakPath) && pak.Contains(GameConfig::kConfigFileName)) {
       if (SDL_IOStream* io = pak.OpenIO(GameConfig::kConfigFileName)) {
@@ -445,7 +446,7 @@ bool SetupAssetCatalogAndPak(Registry& registry, AssetManager& assetManager, sol
       activePak = existingPak;
     } else {
       const std::string pakPath =
-          (std::filesystem::path(assetManager.GetBasePath()) / AssetPak::kDefaultFilename).string();
+          octarine::PathToUtf8(octarine::Utf8Path(assetManager.GetBasePath()) / AssetPak::kDefaultFilename);
       auto& pak = registry.Set<AssetPak>(AssetPak());
       if (pak.Open(pakPath)) {
         activePak = &pak;
@@ -596,7 +597,7 @@ void Game::InitImGuiBackend() {
   const std::string saveDataPath = GetSaveDataPath();
   if (!saveDataPath.empty()) {
     std::error_code ec;
-    std::filesystem::create_directories(saveDataPath, ec);
+    std::filesystem::create_directories(octarine::Utf8Path(saveDataPath), ec);
     const char sep = (saveDataPath.back() == '/' || saveDataPath.back() == '\\') ? '\0' : '/';
     imguiIniPath = (sep == '\0') ? (saveDataPath + kImGuiIniFilename) : (saveDataPath + sep + kImGuiIniFilename);
   } else {
@@ -688,9 +689,9 @@ bool ApplyProjectWindowIcon(Registry& registry, const GameConfig& gameConfig, En
     }
   }
 #if !defined(OCTARINE_SHIPPED) || defined(OCTARINE_ALLOW_LOOSE_ASSETS)
-  const std::filesystem::path iconPath = std::filesystem::path(gameConfig.GetAssetPath()) / ini.icon;
+  const std::filesystem::path iconPath = octarine::Utf8Path(gameConfig.GetAssetPath()) / octarine::Utf8Path(ini.icon);
   size_t dataSize = 0;
-  if (void* data = SDL_LoadFile(iconPath.string().c_str(), &dataSize)) {
+  if (void* data = SDL_LoadFile(octarine::PathToUtf8(iconPath).c_str(), &dataSize)) {
     runtime.SetWindowIcon(data, dataSize);
     SDL_free(data);
     return true;

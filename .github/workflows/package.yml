@@ -10,6 +10,11 @@ on:
         required: false
         type: boolean
         default: false
+      macos_runner:
+        description: Optional macOS runner label override (e.g. macos-latest); blank uses OCTARINE_MACOS_RUNNER or macos-latest
+        required: false
+        type: string
+        default: ''
 
 jobs:
   check-branch:
@@ -40,7 +45,7 @@ jobs:
   sdk:
     name: SDK ${{ matrix.flavor }} - ${{ matrix.platform }}
     needs: check-branch
-    runs-on: ${{ matrix.platform == 'macos' && (vars.OCTARINE_MACOS_RUNNER || matrix.os) || matrix.os }}
+    runs-on: ${{ matrix.platform == 'macos' && (inputs.macos_runner || vars.OCTARINE_MACOS_RUNNER || matrix.os) || matrix.os }}
     if: (needs.check-branch.outputs.is_main == 'true' || github.event_name == 'workflow_dispatch') && inputs.shader_tools_only != true
     strategy:
       fail-fast: false
@@ -247,19 +252,25 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  # Build and smoke-test the standalone offline shader toolchain bundle (zero runtime compiler deps
-  # in shipping engine binaries). Runs in parallel with `sdk` on v* tag pushes.
+  # Build and smoke-test the standalone offline shader toolchain bundle for Linux, Windows, and macOS
+  # (zero runtime compiler deps in shipping engine binaries). Runs in parallel with `sdk` on v* tag pushes.
+  # Linux runs on ubuntu-24.04 (host build tool only, never shipped in player binaries) because the
+  # upstream prebuilt Slang Linux compiler (slangc / libslang-compiler.so) requires GLIBC 2.34
+  # and GLIBCXX_3.4.29; downstream Steam Runtime Sniper builds consume prebuilt .spv artifacts.
   shader-tools:
     name: Shader Tools - ${{ matrix.platform }}
     needs: check-branch
-    runs-on: ${{ matrix.platform == 'macos' && (vars.OCTARINE_MACOS_RUNNER || matrix.os) || matrix.os }}
+    runs-on: ${{ matrix.platform == 'macos' && (inputs.macos_runner || vars.OCTARINE_MACOS_RUNNER || matrix.os) || matrix.os }}
     if: needs.check-branch.outputs.is_main == 'true' || github.event_name == 'workflow_dispatch'
     env:
       SLANG_VERSION: '2025.24.2'
       SDL_SHADERCROSS_COMMIT: '45ffcfb83004651755c816c196666d0d7456ee63'
-      SDL_SHADERCROSS_CACHE_VER: 'v3'
+      SDL_SHADERCROSS_CACHE_VER: 'v4'
       SDL3_VERSION: 'release-3.4.20'
       NLOHMANN_JSON_VERSION: '3.11.3'
+      CMAKE_OSX_DEPLOYMENT_TARGET: '13.0'
+      VCPKG_OSX_DEPLOYMENT_TARGET: '13.0'
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
     strategy:
       fail-fast: false
       matrix:
@@ -281,19 +292,15 @@ jobs:
       - name: Checkout engine
         uses: actions/checkout@v4
 
-      - name: Setup Vulkan SDK (Windows - glslc, spirv-val)
-        if: matrix.platform == 'windows'
-        uses: humbletim/setup-vulkan-sdk@v1
-        with:
-          vulkan-version: '1.4.304.0'
-
-      - name: Verify build tools (Linux)
+      - name: Verify Linux host toolchain
         if: matrix.platform == 'linux'
+        shell: bash
         run: |
-          if ! command -v ninja >/dev/null 2>&1 || ! command -v cmake >/dev/null 2>&1 || ! command -v xz >/dev/null 2>&1; then
-            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft*.list || true
-            sudo apt-get update && sudo apt-get install -y ninja-build cmake xz-utils
-          fi
+          set -euo pipefail
+          g++ --version | head -n 1
+          cmake --version | head -n 1
+          ninja --version
+          readelf --version | head -n 1
 
       - name: Cache Linux glslc + spirv-val
         if: matrix.platform == 'linux'
@@ -307,12 +314,18 @@ jobs:
         if: matrix.platform == 'linux' && steps.cache-linux-vk.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
           mkdir -p _vk_bin _vk_tmp
           curl -fL "https://sdk.lunarg.com/sdk/download/1.4.304.0/linux/vulkansdk-linux-x86_64-1.4.304.0.tar.xz" \
             | tar -xJ -C _vk_tmp --wildcards '*/x86_64/bin/glslc' '*/x86_64/bin/spirv-val'
           cp _vk_tmp/*/x86_64/bin/glslc _vk_tmp/*/x86_64/bin/spirv-val _vk_bin/
           rm -rf _vk_tmp
+
+      - name: Setup Vulkan SDK (Windows - glslc, spirv-val)
+        if: matrix.platform == 'windows'
+        uses: humbletim/setup-vulkan-sdk@v1
+        with:
+          vulkan-version: '1.4.304.0'
 
       - name: Install build tools and glslc/spirv-val (macOS)
         if: matrix.platform == 'macos'
@@ -341,11 +354,15 @@ jobs:
           set -e
           mkdir -p _deps _shadercross_install
           # Build minimal SDL3 needed by SDL_shadercross CLI (build dir inside source avoids MSVC source_group error)
-          rpath_flag=""
-          if [ "${{ matrix.platform }}" = "macos" ]; then
-            rpath_flag="-DCMAKE_INSTALL_RPATH=@executable_path/../lib"
-          elif [ "${{ matrix.platform }}" = "linux" ]; then
-            rpath_flag='-DCMAKE_INSTALL_RPATH=$ORIGIN/../lib'
+          cmake_extra=()
+          if [ "${{ matrix.platform }}" = "linux" ]; then
+            # shellcheck disable=SC2016
+            cmake_extra+=('-DCMAKE_INSTALL_RPATH=$ORIGIN/../lib')
+          elif [ "${{ matrix.platform }}" = "macos" ]; then
+            cmake_extra+=(
+              "-DCMAKE_INSTALL_RPATH=@executable_path/../lib"
+              "-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0"
+            )
           fi
           git clone --depth 1 --branch "${SDL3_VERSION}" https://github.com/libsdl-org/SDL.git _deps/SDL
           cmake -S _deps/SDL -B _deps/SDL/build -G Ninja \
@@ -353,7 +370,7 @@ jobs:
             -DSDL_SHARED=ON -DSDL_STATIC=OFF \
             -DSDL_UNIX_CONSOLE_BUILD=ON \
             -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_AUDIO=OFF -DSDL_VIDEO=OFF -DSDL_RENDER=OFF -DSDL_GPU=OFF -DSDL_HAPTIC=OFF -DSDL_JOYSTICK=OFF -DSDL_CAMERA=OFF \
-            ${rpath_flag} \
+            "${cmake_extra[@]}" \
             -DCMAKE_INSTALL_PREFIX="$PWD/_shadercross_install"
           cmake --build _deps/SDL/build --parallel
           cmake --install _deps/SDL/build
@@ -378,7 +395,7 @@ jobs:
             -DSDLSHADERCROSS_VENDORED=ON \
             -DSDLSHADERCROSS_SHARED=ON \
             -DSDLSHADERCROSS_STATIC=OFF \
-            ${rpath_flag} \
+            "${cmake_extra[@]}" \
             -DCMAKE_INSTALL_PREFIX="$PWD/_shadercross_install"
           cmake --build _deps/SDL_shadercross/build --parallel
           cmake --install _deps/SDL_shadercross/build
@@ -418,8 +435,13 @@ jobs:
           mkdir -p _json_inc/nlohmann
           curl -fL "https://github.com/nlohmann/json/releases/download/v${NLOHMANN_JSON_VERSION}/json.hpp" -o _json_inc/nlohmann/json.hpp
           curl -fL "https://raw.githubusercontent.com/nlohmann/json/v${NLOHMANN_JSON_VERSION}/LICENSE.MIT" -o _json_inc/nlohmann-json-LICENSE.MIT
+          cmake_extra=()
+          if [ "${{ matrix.platform }}" = "macos" ]; then
+            cmake_extra+=("-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0")
+          fi
           cmake -S tools/octarine-shaderc -B _shaderc_build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            "${cmake_extra[@]}" \
             -DOCTARINE_NLOHMANN_JSON_INCLUDE_DIR="$PWD/_json_inc"
           cmake --build _shaderc_build --parallel
 
@@ -431,15 +453,17 @@ jobs:
           [ "${{ matrix.platform }}" = "windows" ] && exe="_shaderc_build/bin/octarine-shaderc.exe"
           version="${GITHUB_REF#refs/tags/v}"
           [ "$version" = "$GITHUB_REF" ] && version="dev"
-          extra_vk=()
-          [ -d "$PWD/_vk_bin" ] && extra_vk=(--tool-dir "$PWD/_vk_bin")
           py="python3"
           [ "${{ matrix.platform }}" = "windows" ] && py="python"
+          extra_tool_dirs=()
+          if [ "${{ matrix.platform }}" = "linux" ]; then
+            extra_tool_dirs+=(--tool-dir "$PWD/_vk_bin")
+          fi
           "$py" scripts/package-shader-tools.py \
             --shaderc "$exe" \
             --tool-dir "$PWD/_slang/bin" \
             --tool-dir "$PWD/_shadercross_install/bin" \
-            "${extra_vk[@]}" \
+            "${extra_tool_dirs[@]}" \
             --notice-dir "$PWD/_shadercross_install/share/licenses" \
             --notice-dir "$PWD/_slang" \
             --notice-dir "$PWD/_json_inc" \

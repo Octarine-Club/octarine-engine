@@ -15,6 +15,7 @@
 #include "Crypto/KeyDerivation.h"
 #include "Crypto/LuaBytecodeScrambler.h"
 #include "General/Logger.h"
+#include "General/Utf8Path.h"
 
 namespace {
 constexpr char kMagic[4] = {'O', 'C', 'P', 'K'};
@@ -138,11 +139,11 @@ SDL_IOStream* CreatePakStream(const uint8_t* baseData, uint64_t offset, uint64_t
 std::string MakeRelPath(const std::string& fullPath, const std::string& basePath) {
   namespace fs = std::filesystem;
   std::error_code ec;
-  fs::path rel = fs::relative(fs::path(fullPath), fs::path(basePath), ec);
+  fs::path rel = fs::relative(octarine::Utf8Path(fullPath), octarine::Utf8Path(basePath), ec);
   if (ec || rel.empty()) {
-    rel = fs::path(fullPath);
+    rel = octarine::Utf8Path(fullPath);
   }
-  return rel.generic_string();
+  return octarine::PathToGenericUtf8(rel);
 }
 
 std::array<std::uint8_t, 16> GenerateSalt() {
@@ -301,7 +302,7 @@ SDL_IOStream* AssetPak::OpenIO(const std::string& relPath) const {
 namespace {
 bool WriteFileEntry(std::ofstream& out, const std::string& sourcePath, uint64_t pathHash,
                     std::span<const uint8_t, 32> key, std::span<const uint8_t, 16> salt, PakTocEntry& outEntry) {
-  std::ifstream in(sourcePath, std::ios::binary);
+  std::ifstream in(octarine::Utf8Path(sourcePath), std::ios::binary);
   if (!in) {
     Logger::Error("AssetPak::Pack: failed to read " + sourcePath);
     return false;
@@ -339,7 +340,8 @@ bool WriteFileEntry(std::ofstream& out, const std::string& sourcePath, uint64_t 
 bool AssetPak::Pack(const AssetCatalog& catalog, const std::string& outPath, const std::string& basePath,
                     const std::vector<std::string>& extraFiles,
                     const std::map<std::string, std::string>& pathOverrides) {
-  std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+  const std::filesystem::path outFsPath = octarine::Utf8Path(outPath);
+  std::ofstream out(outFsPath, std::ios::binary | std::ios::trunc);
   if (!out) {
     Logger::Error("AssetPak::Pack: failed to open " + outPath + " for writing");
     return false;
@@ -368,7 +370,7 @@ bool AssetPak::Pack(const AssetCatalog& catalog, const std::string& outPath, con
     if (!WriteFileEntry(out, sourcePath, octarine::crypto::HashPath(relPath), key, salt, tocEntry)) {
       out.close();
       std::error_code ec;
-      std::filesystem::remove(outPath, ec);
+      std::filesystem::remove(outFsPath, ec);
       return false;
     }
     staged.push_back(tocEntry);
@@ -388,7 +390,7 @@ bool AssetPak::Pack(const AssetCatalog& catalog, const std::string& outPath, con
     if (!WriteFileEntry(out, sourcePath, hash, key, salt, tocEntry)) {
       out.close();
       std::error_code ec;
-      std::filesystem::remove(outPath, ec);
+      std::filesystem::remove(outFsPath, ec);
       return false;
     }
     staged.push_back(tocEntry);
@@ -418,7 +420,7 @@ bool AssetPak::Pack(const AssetCatalog& catalog, const std::string& outPath, con
   if (!out) {
     Logger::Error("AssetPak::Pack: write error finalizing " + outPath);
     std::error_code ec;
-    std::filesystem::remove(outPath, ec);
+    std::filesystem::remove(outFsPath, ec);
     return false;
   }
   Logger::Info("AssetPak::Pack: wrote " + std::to_string(staged.size()) + " encrypted entries to " + outPath);

@@ -27,6 +27,7 @@
 #endif
 
 #include "General/Logger.h"
+#include "General/Utf8Path.h"
 
 namespace file_sandbox {
 
@@ -41,7 +42,7 @@ bool WriteBufferToFd(int fd, const char* data, std::size_t size, const std::file
         std::min<std::size_t>(size - written, static_cast<std::size_t>(std::numeric_limits<int>::max())));
     const int n = ::_write(fd, data + written, chunk);
     if (n <= 0) {
-      Logger::Error(std::string(opLabel) + ": write failed for " + tempPath.string());
+      Logger::Error(std::string(opLabel) + ": write failed for " + octarine::PathToUtf8(tempPath));
       return false;
     }
     written += static_cast<std::size_t>(n);
@@ -54,7 +55,7 @@ bool WriteBufferToFd(int fd, const char* data, std::size_t size, const std::file
     if (n <= 0) {
       if (n < 0 && errno == EINTR) continue;
       const char* reason = (n == 0) ? "zero-byte write" : std::strerror(errno);
-      Logger::Error(std::string(opLabel) + ": write failed for " + tempPath.string() + ": " + reason);
+      Logger::Error(std::string(opLabel) + ": write failed for " + octarine::PathToUtf8(tempPath) + ": " + reason);
       return false;
     }
     written += static_cast<std::size_t>(n);
@@ -68,7 +69,8 @@ bool FsyncPosixFd(int fd, const std::filesystem::path& tempPath, const char* opL
   while (::fsync(fd) != 0) {
     if (errno == EINTR) continue;
     if (errno == EINVAL || errno == ENOTSUP) return true;
-    Logger::Error(std::string(opLabel) + ": fsync failed for " + tempPath.string() + ": " + std::strerror(errno));
+    Logger::Error(std::string(opLabel) + ": fsync failed for " + octarine::PathToUtf8(tempPath) + ": " +
+                  std::strerror(errno));
     return false;
   }
   return true;
@@ -86,7 +88,7 @@ int OpenTempFd(const std::filesystem::path& tempPath, const char* opLabel) {
   const int fd = ::open(tempPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
 #endif
   if (fd < 0) {
-    Logger::Error(std::string(opLabel) + ": failed to open " + tempPath.string() + " for writing");
+    Logger::Error(std::string(opLabel) + ": failed to open " + octarine::PathToUtf8(tempPath) + " for writing");
   }
   return fd;
 }
@@ -95,7 +97,7 @@ bool SyncAndCloseTempFd(int fd, bool writeOk, const std::filesystem::path& tempP
 #ifdef _WIN32
   const bool synced = writeOk && (::_commit(fd) == 0);
   if (writeOk && !synced) {
-    Logger::Error(std::string(opLabel) + ": _commit failed for " + tempPath.string());
+    Logger::Error(std::string(opLabel) + ": _commit failed for " + octarine::PathToUtf8(tempPath));
   }
   ::_close(fd);
   if (!synced) {
@@ -108,7 +110,7 @@ bool SyncAndCloseTempFd(int fd, bool writeOk, const std::filesystem::path& tempP
   const bool synced = writeOk && FsyncPosixFd(fd, tempPath, opLabel);
   if (::close(fd) != 0 || !synced) {
     if (synced) {
-      Logger::Error(std::string(opLabel) + ": close failed for " + tempPath.string());
+      Logger::Error(std::string(opLabel) + ": close failed for " + octarine::PathToUtf8(tempPath));
     }
     std::error_code ec;
     std::filesystem::remove(tempPath, ec);
@@ -131,7 +133,7 @@ void FsyncParentDirectoryBestEffort(const std::filesystem::path& target, const c
   const int dirFd = ::open(parent.c_str(), flags);
   if (dirFd < 0) {
     if (errno != EACCES && errno != EINVAL && errno != ENOTSUP && errno != EPERM) {
-      Logger::Warn(std::string(opLabel) + ": failed to open parent dir for fsync (" + parent.string() +
+      Logger::Warn(std::string(opLabel) + ": failed to open parent dir for fsync (" + octarine::PathToUtf8(parent) +
                    "): " + std::strerror(errno));
     }
     return;
@@ -139,7 +141,7 @@ void FsyncParentDirectoryBestEffort(const std::filesystem::path& target, const c
   while (::fsync(dirFd) != 0) {
     if (errno == EINTR) continue;
     if (errno != EINVAL && errno != ENOTSUP && errno != EACCES && errno != EPERM) {
-      Logger::Warn(std::string(opLabel) + ": parent dir fsync failed (" + parent.string() +
+      Logger::Warn(std::string(opLabel) + ": parent dir fsync failed (" + octarine::PathToUtf8(parent) +
                    "): " + std::strerror(errno));
     }
     break;
@@ -201,7 +203,8 @@ bool StreamCopyToTempDurable(const std::filesystem::path& src, const std::filesy
 }
 
 bool CopyExistingFileDurable(const std::filesystem::path& src, const std::filesystem::path& dst, const char* opLabel) {
-  const std::filesystem::path tempDst = dst.string() + ".tmp";
+  std::filesystem::path tempDst = dst;
+  tempDst += ".tmp";
   if (!StreamCopyToTempDurable(src, tempDst, std::numeric_limits<std::size_t>::max(), opLabel)) {
     return false;
   }
@@ -235,10 +238,10 @@ bool ParseBackupSuffixNumber(const std::string& suffix, int& outNumber) {
 void PruneNumberedBackupsAbove(const std::filesystem::path& target, int keepCount) {
   std::error_code ec;
   const std::filesystem::path parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
-  const std::string prefix = target.filename().string() + ".bak";
+  const std::string prefix = octarine::PathToUtf8(target.filename()) + ".bak";
   for (const auto& entry : std::filesystem::directory_iterator(parent, ec)) {
     if (entry.is_directory(ec)) continue;
-    const std::string fname = entry.path().filename().string();
+    const std::string fname = octarine::PathToUtf8(entry.path().filename());
     if (fname.size() <= prefix.size() || fname.compare(0, prefix.size(), prefix) != 0) {
       continue;
     }
@@ -250,7 +253,8 @@ void PruneNumberedBackupsAbove(const std::filesystem::path& target, int keepCoun
 }
 
 bool RotateSingleBackup(const std::filesystem::path& target, const char* opLabel) {
-  const std::filesystem::path bakPath(target.string() + ".bak");
+  std::filesystem::path bakPath = target;
+  bakPath += ".bak";
   if (!CopyExistingFileDurable(target, bakPath, opLabel)) {
     return false;
   }
@@ -260,11 +264,13 @@ bool RotateSingleBackup(const std::filesystem::path& target, const char* opLabel
 
 bool MigrateLegacySingleBackup(const std::filesystem::path& target, const char* opLabel) {
   std::error_code ec;
-  const std::filesystem::path singleBak(target.string() + ".bak");
+  std::filesystem::path singleBak = target;
+  singleBak += ".bak";
   if (!std::filesystem::exists(singleBak, ec)) {
     return true;
   }
-  const std::filesystem::path firstMultiBak(target.string() + ".bak1");
+  std::filesystem::path firstMultiBak = target;
+  firstMultiBak += ".bak1";
   if (!std::filesystem::exists(firstMultiBak, ec)) {
     std::filesystem::rename(singleBak, firstMultiBak, ec);
     if (ec) {
@@ -287,14 +293,17 @@ bool ShiftMultiBackupsUp(const std::filesystem::path& target, int maxBackups, co
   }
 
   std::error_code ec;
-  const std::filesystem::path oldest(target.string() + ".bak" + std::to_string(maxBackups));
+  std::filesystem::path oldest = target;
+  oldest += ".bak" + std::to_string(maxBackups);
   if (std::filesystem::exists(oldest, ec)) {
     std::filesystem::remove(oldest, ec);
   }
   for (int i = maxBackups - 1; i >= 1; --i) {
-    const std::filesystem::path src(target.string() + ".bak" + std::to_string(i));
+    std::filesystem::path src = target;
+    src += ".bak" + std::to_string(i);
     if (std::filesystem::exists(src, ec)) {
-      const std::filesystem::path dst(target.string() + ".bak" + std::to_string(i + 1));
+      std::filesystem::path dst = target;
+      dst += ".bak" + std::to_string(i + 1);
       std::filesystem::rename(src, dst, ec);
       if (ec) {
         Logger::Error(std::string(opLabel) + ": backup rotation rename failed: " + ec.message());
@@ -308,8 +317,10 @@ bool ShiftMultiBackupsUp(const std::filesystem::path& target, int maxBackups, co
 bool RotateMultiBackups(const std::filesystem::path& target, int maxBackups, const char* opLabel) {
   // Stage and fsync the new .bak1 copy BEFORE evicting or shifting older backups so a disk-full
   // or read failure leaves existing generations completely intact.
-  const std::filesystem::path firstMultiBak(target.string() + ".bak1");
-  const std::filesystem::path stagedBak(firstMultiBak.string() + ".tmp");
+  std::filesystem::path firstMultiBak = target;
+  firstMultiBak += ".bak1";
+  std::filesystem::path stagedBak = firstMultiBak;
+  stagedBak += ".tmp";
   if (!StreamCopyToTempDurable(target, stagedBak, std::numeric_limits<std::size_t>::max(), opLabel)) {
     return false;
   }
@@ -335,7 +346,8 @@ bool PrepareTargetParentDir(const std::filesystem::path& target, const char* opL
   std::error_code ec;
   std::filesystem::create_directories(target.parent_path(), ec);
   if (ec) {
-    Logger::Error(std::string(opLabel) + ": failed to create directories for " + target.string() + ": " + ec.message());
+    Logger::Error(std::string(opLabel) + ": failed to create directories for " + octarine::PathToUtf8(target) + ": " +
+                  ec.message());
     return false;
   }
   return true;
@@ -349,7 +361,7 @@ bool PromoteTempFileWithBackup(const std::filesystem::path& tempPath, const std:
     const bool backupOk = (clampedBackups == 1) ? RotateSingleBackup(target, opLabel)
                                                 : RotateMultiBackups(target, clampedBackups, opLabel);
     if (!backupOk) {
-      Logger::Error(std::string(opLabel) + ": failed to rotate backup for " + target.string());
+      Logger::Error(std::string(opLabel) + ": failed to rotate backup for " + octarine::PathToUtf8(target));
       std::filesystem::remove(tempPath, ec);
       return false;
     }
@@ -357,7 +369,7 @@ bool PromoteTempFileWithBackup(const std::filesystem::path& tempPath, const std:
 
   std::filesystem::rename(tempPath, target, ec);
   if (ec) {
-    Logger::Error(std::string(opLabel) + ": rename to " + target.string() + " failed: " + ec.message());
+    Logger::Error(std::string(opLabel) + ": rename to " + octarine::PathToUtf8(target) + " failed: " + ec.message());
     std::filesystem::remove(tempPath, ec);
     return false;
   }
@@ -371,17 +383,17 @@ std::string Resolve(const std::string& root, const std::string& relative) {
   if (root.empty() || relative.find('\0') != std::string::npos) {
     return {};
   }
-  const std::filesystem::path inputPath(relative);
+  const std::filesystem::path inputPath = octarine::Utf8Path(relative);
   if (inputPath.is_absolute() || inputPath.has_root_path() || inputPath.has_root_name()) {
     return {};
   }
-  const std::filesystem::path basePath = std::filesystem::path(root).lexically_normal();
+  const std::filesystem::path basePath = octarine::Utf8Path(root).lexically_normal();
   const std::filesystem::path fullPath = (basePath / inputPath).lexically_normal();
   const auto rel = fullPath.lexically_relative(basePath);
   if (rel.empty() || *rel.begin() == "..") {
     return {};
   }
-  return fullPath.string();
+  return octarine::PathToUtf8(fullPath);
 }
 
 bool WriteFileAtomic(const std::string& fullPath, const std::string& contents) {
@@ -392,11 +404,12 @@ bool WriteFileAtomicWithBackup(const std::string& fullPath, const std::string& c
   if (fullPath.empty()) {
     return false;
   }
-  const std::filesystem::path target(fullPath);
+  const std::filesystem::path target = octarine::Utf8Path(fullPath);
   if (!PrepareTargetParentDir(target, "WriteFileAtomicWithBackup")) {
     return false;
   }
-  const std::filesystem::path tempPath = target.string() + ".tmp";
+  std::filesystem::path tempPath = target;
+  tempPath += ".tmp";
   if (!WriteAllBytesDurable(tempPath, contents, "WriteFileAtomicWithBackup")) {
     return false;
   }
@@ -408,8 +421,8 @@ bool CopyFileAtomicWithBackup(const std::string& srcFullPath, const std::string&
   if (srcFullPath.empty() || dstFullPath.empty()) {
     return false;
   }
-  const std::filesystem::path src(srcFullPath);
-  const std::filesystem::path dst(dstFullPath);
+  const std::filesystem::path src = octarine::Utf8Path(srcFullPath);
+  const std::filesystem::path dst = octarine::Utf8Path(dstFullPath);
   if (!ValidateRegularSourceFile(src, maxBytes)) {
     return false;
   }
@@ -419,7 +432,8 @@ bool CopyFileAtomicWithBackup(const std::string& srcFullPath, const std::string&
   if (!PrepareTargetParentDir(dst, "CopyFileAtomicWithBackup")) {
     return false;
   }
-  const std::filesystem::path tempPath = dst.string() + ".tmp";
+  std::filesystem::path tempPath = dst;
+  tempPath += ".tmp";
   if (!StreamCopyToTempDurable(src, tempPath, maxBytes, "CopyFileAtomicWithBackup")) {
     return false;
   }
@@ -431,24 +445,25 @@ std::vector<std::string> GetBackupPaths(const std::string& fullPath) {
   if (fullPath.empty()) return result;
 
   std::error_code ec;
-  const std::filesystem::path target(fullPath);
-  const std::filesystem::path singleBak(fullPath + ".bak");
+  const std::filesystem::path target = octarine::Utf8Path(fullPath);
+  std::filesystem::path singleBak = target;
+  singleBak += ".bak";
   if (std::filesystem::exists(singleBak, ec) && !std::filesystem::is_directory(singleBak, ec)) {
-    result.push_back(singleBak.string());
+    result.push_back(octarine::PathToUtf8(singleBak));
   }
 
   const std::filesystem::path parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
-  const std::string prefix = target.filename().string() + ".bak";
+  const std::string prefix = octarine::PathToUtf8(target.filename()) + ".bak";
   std::vector<std::pair<int, std::string>> numbered;
   for (const auto& entry : std::filesystem::directory_iterator(parent, ec)) {
     if (entry.is_directory(ec)) continue;
-    const std::string fname = entry.path().filename().string();
+    const std::string fname = octarine::PathToUtf8(entry.path().filename());
     if (fname.size() <= prefix.size() || fname.compare(0, prefix.size(), prefix) != 0) {
       continue;
     }
     int idx = 0;
     if (ParseBackupSuffixNumber(fname.substr(prefix.size()), idx)) {
-      numbered.emplace_back(idx, entry.path().string());
+      numbered.emplace_back(idx, octarine::PathToUtf8(entry.path()));
     }
   }
   std::sort(numbered.begin(), numbered.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -460,7 +475,7 @@ std::vector<std::string> GetBackupPaths(const std::string& fullPath) {
 
 std::string QuarantineCorruptFile(const std::string& fullPath) {
   std::error_code ec;
-  const std::filesystem::path src(fullPath);
+  const std::filesystem::path src = octarine::Utf8Path(fullPath);
   if (!std::filesystem::exists(src, ec) || std::filesystem::is_directory(src, ec)) {
     return {};
   }
@@ -468,20 +483,21 @@ std::string QuarantineCorruptFile(const std::string& fullPath) {
   const auto secs =
       std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
   const std::string base = fullPath + ".corrupt." + std::to_string(secs > 0 ? secs : 0);
-  std::filesystem::path dst(base);
+  std::filesystem::path dst = octarine::Utf8Path(base);
   for (int suffix = 1; std::filesystem::exists(dst, ec) && suffix < 1000; ++suffix) {
-    dst = std::filesystem::path(base + "." + std::to_string(suffix));
+    dst = octarine::Utf8Path(base + "." + std::to_string(suffix));
   }
   if (std::filesystem::exists(dst, ec)) {
     return {};
   }
   std::filesystem::rename(src, dst, ec);
   if (ec) {
-    Logger::Error("QuarantineCorruptFile: failed to rename " + fullPath + " -> " + dst.string() + ": " + ec.message());
+    Logger::Error("QuarantineCorruptFile: failed to rename " + fullPath + " -> " + octarine::PathToUtf8(dst) + ": " +
+                  ec.message());
     return {};
   }
   FsyncParentDirectoryBestEffort(dst, "QuarantineCorruptFile");
-  return dst.string();
+  return octarine::PathToUtf8(dst);
 }
 
 bool RemoveWithSidecars(const std::string& fullPath) {
@@ -500,7 +516,7 @@ bool RemoveWithSidecars(const std::string& fullPath) {
   bool allOk = true;
   for (const auto& pathStr : candidates) {
     std::error_code ec;
-    const std::filesystem::path p(pathStr);
+    const std::filesystem::path p = octarine::Utf8Path(pathStr);
     if (!std::filesystem::exists(p, ec) || std::filesystem::is_directory(p, ec)) continue;
     ec.clear();
     if (std::filesystem::remove(p, ec)) {
