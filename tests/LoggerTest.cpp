@@ -13,6 +13,7 @@
 #if defined(_WIN32)
 #include <fcntl.h>
 #include <io.h>
+#include <share.h>
 #include <sys/stat.h>
 #else
 #include <fcntl.h>
@@ -49,7 +50,9 @@ class ScopedStdoutCapture {
 #endif
     std::fflush(stdout);
 #if defined(_WIN32)
-    const int fd = _open(captureFile.string().c_str(), _O_CREAT | _O_WRONLY | _O_TRUNC, _S_IREAD | _S_IWRITE);
+    int fd = -1;
+    static_cast<void>(
+        _sopen_s(&fd, captureFile.string().c_str(), _O_CREAT | _O_WRONLY | _O_TRUNC, _SH_DENYNO, _S_IREAD | _S_IWRITE));
     if (saved_fd_ >= 0 && fd >= 0) {
       _dup2(fd, _fileno(stdout));
       active_ = true;

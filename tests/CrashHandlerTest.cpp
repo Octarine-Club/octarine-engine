@@ -4,6 +4,7 @@
 //   3. POSIX child subprocess installs CrashHandler, raises SIGSEGV, terminates via signal, and emits
 //      a non-empty crashes/crash_*.txt containing buildVersion, signal name, and hex frame PCs.
 
+#include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -18,7 +19,6 @@
 #include <unistd.h>
 
 #include <cerrno>
-#include <csignal>
 #endif
 
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
