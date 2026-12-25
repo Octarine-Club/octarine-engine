@@ -290,7 +290,8 @@ void CollectDirectoryFiles(const std::filesystem::path& target, const std::files
       ec.clear();
       continue;
     }
-    if (it->is_directory(ec) && IsPathExcluded(it->path(), normalizedRoot, excludePatterns)) {
+    if (it->is_directory(ec) &&
+        (ShouldSkipBakeRecursiveDir(it->path()) || IsPathExcluded(it->path(), normalizedRoot, excludePatterns))) {
       it.disable_recursion_pending();
       continue;
     }

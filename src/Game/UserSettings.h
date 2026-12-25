@@ -31,6 +31,9 @@ namespace octarine {
 struct UserSettings {
   using SettingValue = std::variant<bool, int64_t, double, std::string>;
 
+  static constexpr float kMinUiScale = 0.75F;
+  static constexpr float kMaxUiScale = 2.0F;
+
   // Shipped project defaults seeded from GameConfig on startup so ResetSetting / ResetAllSettings
   // can restore built-in display, audio, and engine settings to the game's authored defaults.
   struct BuiltInDefaults {
@@ -41,6 +44,7 @@ struct UserSettings {
     std::string textureScaleMode = "nearest";
     bool vsync = false;
     bool windowResizable = true;
+    float uiScale = 1.0F;
     int fpsTarget = Constants::kFps;
     float masterVolume = 1.0F;
     bool audioMuted = false;
@@ -64,6 +68,7 @@ struct UserSettings {
   std::optional<std::string> textureScaleMode{};
   std::optional<bool> vsync{};
   std::optional<bool> windowResizable{};
+  float uiScale = 1.0F;
 
   // Audio configuration
   float masterVolume = 1.0F;
@@ -93,6 +98,12 @@ struct UserSettings {
     windowMode = mode;
     fullscreen = (mode != WindowMode::Windowed);
   }
+
+  // Clamps a user UI scale factor into the supported [0.75, 2.0] persistence range.
+  [[nodiscard]] static float ClampUiScale(float scale) noexcept;
+
+  // Sets the persisted user UI scale factor (clamped to [0.75, 2.0]).
+  void SetUiScale(float scale) noexcept { uiScale = ClampUiScale(scale); }
 
   // Loads settings from `<saveDataPath>/user_settings.ini`. Returns true if loaded successfully.
   [[nodiscard]] bool Load(const std::string& saveDataPath);

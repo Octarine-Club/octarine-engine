@@ -15,6 +15,7 @@
 #include "Components/UIZIndexComponent.h"
 #include "ECS/Registry.h"
 #include "Game/GameConfig.h"
+#include "Game/UserSettings.h"
 #include "General/Logger.h"
 #include "Lua/Bindings/UIClipComponentLuaBinding.h"
 #include "Lua/Bindings/UIFlexComponentLuaBinding.h"
@@ -264,6 +265,9 @@ float SetUiScale(Registry* r, const sol::optional<float>& scale) {
   auto* cfg = r != nullptr ? r->TryGet<GameConfig>() : nullptr;
   if (cfg == nullptr) return 1.0f;
   cfg->GetEngineOptions().uiScale = octarine::ui::ClampUserUiScale(scale.value_or(1.0f));
+  if (auto* us = r->TryGet<octarine::UserSettings>()) {
+    us->SetUiScale(cfg->GetEngineOptions().uiScale);
+  }
   return octarine::ui::ResolveUiScale(*cfg);
 }
 

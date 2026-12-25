@@ -30,8 +30,11 @@
 #include "Game/Game.h"
 #include "Game/GameConfig.h"
 #include "Game/UserSettings.h"
+#include "General/DiagnosticBundle.h"
+#include "General/FileSandbox.h"
 #include "General/Logger.h"
 #include "General/PerfUtils.h"
+#include "General/Utf8Path.h"
 #include "Lua/HotReload/ScriptHotReload.h"
 #include "Renderer/MaterialRegistry.h"
 #include "Renderer/RenderQueue.h"
@@ -226,11 +229,157 @@ FrameLoop::FrameLoop(Game* game, Registry* registry, EventBus* eventBus, Rendere
     if (registry_->TryGet<FrameTimingState>() == nullptr) {
       registry_->Set<FrameTimingState>(FrameTimingState{});
     }
+    registry_->Set<octarine::SafeScreenshotRequester>(
+        octarine::SafeScreenshotRequester{[this](const std::string& saveDataPath, const std::string& relativeSubpath,
+                                                 octarine::SafeScreenshotRequester::Callback onComplete) {
+          return RequestSafeScreenshot(saveDataPath, relativeSubpath, std::move(onComplete));
+        }});
   }
   if (const std::string path = GetEnvVar("OCTARINE_CAPTURE_PATH"); !path.empty()) {
     capture_path_ = path;
     if (const std::string frame = GetEnvVar("OCTARINE_CAPTURE_FRAME"); !frame.empty()) {
       capture_frame_ = std::stol(frame);
+    }
+  }
+}
+
+FrameLoop::~FrameLoop() {
+  pending_safe_screenshots_.clear();
+  completed_safe_screenshots_.clear();
+  if (registry_ != nullptr) {
+    if (auto* hook = registry_->TryGet<octarine::SafeScreenshotRequester>()) {
+      hook->request = nullptr;
+    }
+  }
+}
+
+namespace {
+
+bool HasValidSafePathSegments(std::string_view normalized) {
+  std::size_t pos = 0;
+  while (pos <= normalized.size()) {
+    const std::size_t slash = normalized.find('/', pos);
+    const std::string_view segment =
+        (slash == std::string_view::npos) ? normalized.substr(pos) : normalized.substr(pos, slash - pos);
+    if (segment.empty() || segment == "." || segment == "..") {
+      return false;
+    }
+    if (slash == std::string_view::npos) break;
+    pos = slash + 1U;
+  }
+  return true;
+}
+
+bool ValidateSafeScreenshotSubpath(const std::string& relativeSubpath, std::string& outNormalized,
+                                   std::string& outFirstDir) {
+  if (relativeSubpath.empty() || relativeSubpath.find('\0') != std::string::npos ||
+      relativeSubpath.find(':') != std::string::npos) {
+    return false;
+  }
+
+  outNormalized = relativeSubpath;
+  std::replace(outNormalized.begin(), outNormalized.end(), '\\', '/');
+  if (outNormalized.front() == '/' || outNormalized.back() == '/') {
+    return false;
+  }
+
+  const std::size_t firstSlash = outNormalized.find('/');
+  if (firstSlash == std::string::npos || firstSlash + 1U >= outNormalized.size()) {
+    return false;
+  }
+  outFirstDir = outNormalized.substr(0, firstSlash);
+  if (outFirstDir != "diagnostics" && outFirstDir != "screenshots") {
+    return false;
+  }
+  return HasValidSafePathSegments(outNormalized);
+}
+
+bool CaptureSafeScreenshotToPath(Renderer* renderer, EngineRuntime* runtime, const std::string& fullPath) {
+  if (renderer == nullptr || runtime == nullptr || runtime->SdlRenderer() == nullptr) {
+    return false;
+  }
+  std::error_code ec;
+  const std::filesystem::path target = octarine::Utf8Path(fullPath);
+  if (target.has_parent_path()) {
+    std::filesystem::create_directories(target.parent_path(), ec);
+  }
+  return !ec && renderer->CaptureScene(runtime->SdlRenderer(), fullPath);
+}
+
+}  // namespace
+
+std::string FrameLoop::ResolveSafeScreenshotPath(const std::string& saveDataPath, const std::string& relativeSubpath) {
+  std::string normalized;
+  std::string firstDir;
+  if (saveDataPath.empty() || !ValidateSafeScreenshotSubpath(relativeSubpath, normalized, firstDir)) {
+    return {};
+  }
+
+  std::string resolved = file_sandbox::Resolve(saveDataPath, normalized);
+  if (resolved.empty()) {
+    return {};
+  }
+
+  std::error_code ec;
+  const std::filesystem::path basePath = octarine::Utf8Path(saveDataPath);
+  const std::filesystem::path targetPath = octarine::Utf8Path(resolved);
+  const auto targetStatus = std::filesystem::symlink_status(targetPath, ec);
+  if (!ec && std::filesystem::is_symlink(targetStatus)) {
+    return {};
+  }
+
+  const std::filesystem::path canonBase = std::filesystem::weakly_canonical(basePath, ec);
+  const std::filesystem::path canonTarget =
+      ec ? std::filesystem::path{} : std::filesystem::weakly_canonical(targetPath, ec);
+  if (ec) {
+    return {};
+  }
+  const std::filesystem::path rel = canonTarget.lexically_relative(canonBase);
+  if (rel.empty() || *rel.begin() == ".." || octarine::PathToUtf8(*rel.begin()) != firstDir) {
+    return {};
+  }
+  return resolved;
+}
+
+bool FrameLoop::RequestSafeScreenshot(const std::string& saveDataPath, const std::string& relativeSubpath,
+                                      SafeScreenshotCallback onComplete) {
+  const std::string resolved = ResolveSafeScreenshotPath(saveDataPath, relativeSubpath);
+  const bool canCapture = !resolved.empty() && !IsHeadlessRuntime() && renderer_ != nullptr && runtime_ != nullptr &&
+                          runtime_->SdlRenderer() != nullptr;
+  if (!canCapture) {
+    if (onComplete) {
+      onComplete(false, "");
+    }
+    return false;
+  }
+  pending_safe_screenshots_.push_back(PendingSafeScreenshot{resolved, std::move(onComplete)});
+  return true;
+}
+
+void FrameLoop::CapturePendingSafeScreenshots(const bool captureAvailable) {
+  if (pending_safe_screenshots_.empty()) {
+    return;
+  }
+  auto requests = std::move(pending_safe_screenshots_);
+  pending_safe_screenshots_.clear();
+
+  for (auto& req : requests) {
+    const bool ok = captureAvailable && CaptureSafeScreenshotToPath(renderer_, runtime_, req.fullPath);
+    completed_safe_screenshots_.push_back(
+        CompletedSafeScreenshot{ok, ok ? std::move(req.fullPath) : std::string{}, std::move(req.onComplete)});
+  }
+}
+
+void FrameLoop::DispatchCompletedSafeScreenshots() {
+  if (completed_safe_screenshots_.empty()) {
+    return;
+  }
+  auto completed = std::move(completed_safe_screenshots_);
+  completed_safe_screenshots_.clear();
+
+  for (auto& item : completed) {
+    if (item.onComplete) {
+      item.onComplete(item.ok, item.fullPath);
     }
   }
 }
@@ -1215,6 +1364,8 @@ void FrameLoop::Render(const float deltaTime) {
   const bool captureRequested = !capture_path_.empty() || !pendingPanelCapture.empty() || forceCaptureRender;
   const bool isHeadless = game_->IsHeadless() || gameConfig.GetEngineOptions().headless;
   if (isHeadless && !captureRequested) {
+    CapturePendingSafeScreenshots(false);
+    DispatchCompletedSafeScreenshots();
     PROFILE_COUNTERS_REPORT();
     renderQueue.Clear();
     CheckHeadlessCapture();
@@ -1261,12 +1412,14 @@ void FrameLoop::Render(const float deltaTime) {
     PerfUtils::ScopedTimer compositeTimer("Render: Composite");
     renderer_->EndScene(runtime_->SdlRenderer(), clearBackbuffer);
     FinishPendingPanelCapture(renderer_, runtime_->SdlRenderer(), registry_, pendingPanelCapture);
+    CapturePendingSafeScreenshots(true);
     UpdateViewportInfo(gameConfig.GetEngineOptions().showDebugGUI);
     CompositeSceneToTarget(renderer_, runtime_->SdlRenderer(), registry_, compositeRect);
   }
 #else
   renderer_->EndScene(runtime_->SdlRenderer(), clearBackbuffer);
   FinishPendingPanelCapture(renderer_, runtime_->SdlRenderer(), registry_, pendingPanelCapture);
+  CapturePendingSafeScreenshots(true);
   UpdateViewportInfo(gameConfig.GetEngineOptions().showDebugGUI);
   CompositeSceneToTarget(renderer_, runtime_->SdlRenderer(), registry_, compositeRect);
 #endif
@@ -1285,6 +1438,7 @@ void FrameLoop::Render(const float deltaTime) {
 #else
   renderer_->Present(runtime_->SdlRenderer());
 #endif
+  DispatchCompletedSafeScreenshots();
   // Emit per-frame counters as COUNTER lines so headless bench runs can capture them
   // alongside TIMER lines. All systems for this frame have already written their values.
   PROFILE_COUNTERS_REPORT();

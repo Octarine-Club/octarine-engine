@@ -263,6 +263,8 @@ void InitUserSettings(Registry& registry, GameConfig& gameConfig, const std::str
   userSettings.builtInDefaults.fpsTarget = opts.fpsTarget;
   userSettings.builtInDefaults.masterVolume = opts.masterVolume;
   userSettings.builtInDefaults.audioMuted = !opts.audioEnabled;
+  userSettings.builtInDefaults.uiScale = octarine::UserSettings::ClampUiScale(opts.uiScale);
+  userSettings.uiScale = userSettings.builtInDefaults.uiScale;
 
   // Seed initial state from GameConfig defaults before loading user overrides.
   userSettings.SetWindowMode(opts.windowMode);
@@ -272,6 +274,7 @@ void InitUserSettings(Registry& registry, GameConfig& gameConfig, const std::str
   }
   opts.masterVolume = userSettings.masterVolume;
   opts.audioEnabled = !userSettings.audioMuted;
+  opts.uiScale = octarine::UserSettings::ClampUiScale(userSettings.uiScale);
   opts.windowMode = userSettings.GetEffectiveWindowMode();
   if (userSettings.presentationMode.has_value()) {
     opts.presentationMode = *userSettings.presentationMode;
@@ -790,6 +793,7 @@ bool Game::SaveUserSettings() {
     if (config != nullptr) {
       userSettings->masterVolume = config->GetEngineOptions().masterVolume;
       userSettings->audioMuted = !config->GetEngineOptions().audioEnabled;
+      userSettings->uiScale = octarine::UserSettings::ClampUiScale(config->GetEngineOptions().uiScale);
     }
   }
 
@@ -1074,6 +1078,9 @@ void InitializeUiPreviewSession(Registry& registry, GameConfig& gameConfig, Fram
   if (previewOpts.width > 0 && previewOpts.height > 0) {
     previewer.SetSimulatedViewport(previewOpts.width, previewOpts.height);
   }
+  if (previewOpts.minFontPx > 0.0F) {
+    previewer.SetMinFontPx(previewOpts.minFontPx);
+  }
 
   auto& options = gameConfig.GetEngineOptions();
   options.hotReloadEnabled = true;
@@ -1114,6 +1121,19 @@ bool ParsePreviewDimensions(const std::string& spec, int& outW, int& outH) {
   return parseBounded(std::string_view(spec).substr(0, sep), outW) &&
          parseBounded(std::string_view(spec).substr(sep + 1), outH);
 }
+bool ParsePositiveFloatOption(const std::string& val, float& outValue) {
+  try {
+    size_t consumed = 0;
+    const float parsed = std::stof(val, &consumed);
+    if (consumed != val.size() || !std::isfinite(parsed) || parsed <= 0.0F) {
+      return false;
+    }
+    outValue = parsed;
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
 #endif
 
 void ApplyUiPreviewOptionValue([[maybe_unused]] const std::string& arg, [[maybe_unused]] const std::string& val,
@@ -1143,6 +1163,11 @@ void ApplyUiPreviewOptionValue([[maybe_unused]] const std::string& arg, [[maybe_
     out.resolutionsCsv = val;
   } else if (arg == "--ui-presets") {
     out.presetsCsv = val;
+  } else if (arg == "--ui-min-font-px") {
+    if (!ParsePositiveFloatOption(val, out.minFontPx)) {
+      Logger::Error("Error: --ui-min-font-px requires a positive number (got '" + val + "').");
+      parseError = true;
+    }
   }
 #endif
 }
@@ -1153,9 +1178,14 @@ bool Game::TryConsumeUiPreviewFlag(const std::string& arg, const std::string& ne
                                    UiPreviewCliOptions& out, bool& consumedNext, bool& parseError) {
   consumedNext = false;
   parseError = false;
+  if (arg.starts_with("--ui-min-font-px=")) {
+    const std::string inlineVal = arg.substr(std::string("--ui-min-font-px=").size());
+    ApplyUiPreviewOptionValue("--ui-min-font-px", inlineVal, out, parseError);
+    return true;
+  }
   const bool isPreviewFlag = (arg == "--ui-file" || arg == "--ui-mock" || arg == "--ui-preset" || arg == "--ui-size" ||
                               arg == "--ui-capture" || arg == "--ui-audit-json" || arg == "--ui-matrix" ||
-                              arg == "--ui-resolutions" || arg == "--ui-presets");
+                              arg == "--ui-resolutions" || arg == "--ui-presets" || arg == "--ui-min-font-px");
   if (!isPreviewFlag) return false;
 
   if (!hasNextVal) {
@@ -1180,6 +1210,7 @@ void Game::SetUiPreviewOptions(const UiPreviewCliOptions& cliOpts) {
   ui_preview_matrix_out_dir_ = cliOpts.matrixOutDir;
   ui_preview_resolutions_csv_ = cliOpts.resolutionsCsv;
   ui_preview_presets_csv_ = cliOpts.presetsCsv;
+  ui_preview_min_font_px_ = cliOpts.minFontPx;
 }
 
 void Game::SetUiPreviewOptions(const std::string& file, const std::string& mockScript, const int width,
@@ -1360,9 +1391,18 @@ void Game::Setup() {
     sessionOpts.matrixOutDir = ui_preview_matrix_out_dir_;
     sessionOpts.resolutionsCsv = ui_preview_resolutions_csv_;
     sessionOpts.presetsCsv = ui_preview_presets_csv_;
+    sessionOpts.minFontPx = ui_preview_min_font_px_;
     InitializeUiPreviewSession(*registry_, gameConfig, frame_loop_.get(), headless_, sessionOpts);
   }
 #endif
+}
+
+bool Game::RequestSafeScreenshot(const std::string& relativeSubpath, FrameLoop::SafeScreenshotCallback onComplete) {
+  if (!frame_loop_) {
+    if (onComplete) onComplete(false, "");
+    return false;
+  }
+  return frame_loop_->RequestSafeScreenshot(GetSaveDataPath(), relativeSubpath, std::move(onComplete));
 }
 
 void Game::ReturnFocusToGame() {

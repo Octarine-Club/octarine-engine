@@ -6,8 +6,10 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <sol/sol.hpp>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -90,10 +92,23 @@ struct MockCallbackEntry {
   bool hasControllerHandler{false};
 };
 
+struct UIAuditConfig {
+  static constexpr float kDefaultMinFontPx = 10.0F;
+  float minFontPx{kDefaultMinFontPx};
+};
+
+struct UIViewportPreset {
+  std::string name{};
+  int width{0};
+  int height{0};
+  float minFontPx{UIAuditConfig::kDefaultMinFontPx};
+};
+
 struct PreviewMatrixOptions {
   std::string outDir{};
   std::vector<std::pair<int, int>> resolutions{};
   std::vector<std::string> presets{};
+  float minFontPx{0.0F};
 };
 
 struct PreviewMatrixCellResult {
@@ -165,6 +180,13 @@ class UIPreviewer {
   [[nodiscard]] bool ShowSafeAreaGuides() const noexcept { return show_safe_area_guides_; }
   void SetIntegerZoomSimulation(bool enabled) noexcept { integer_zoom_sim_ = enabled; }
   [[nodiscard]] bool IntegerZoomSimulation() const noexcept { return integer_zoom_sim_; }
+  void SetAuditConfig(const UIAuditConfig& config) noexcept;
+  [[nodiscard]] const UIAuditConfig& AuditConfig() const noexcept { return audit_config_; }
+  void SetMinFontPx(float minFontPx) noexcept;
+  [[nodiscard]] float MinFontPx() const noexcept { return audit_config_.minFontPx; }
+  [[nodiscard]] static const std::vector<UIViewportPreset>& BuiltInViewportPresets();
+  [[nodiscard]] static std::optional<UIViewportPreset> FindViewportPreset(std::string_view name);
+  bool ApplyViewportPreset(std::string_view name);
   void SetCaptureCallback(CaptureCallback cb) { capture_callback_ = std::move(cb); }
   [[nodiscard]] bool HasCaptureCallback() const noexcept { return static_cast<bool>(capture_callback_); }
   [[nodiscard]] std::string ViewportInfoJson() const;
@@ -174,6 +196,7 @@ class UIPreviewer {
   void RenderWhenPaused(Registry& registry);
 
   [[nodiscard]] std::vector<UILayoutIssue> AuditLayout() const;
+  [[nodiscard]] std::vector<UILayoutIssue> AuditLayout(const UIAuditConfig& config) const;
   [[nodiscard]] std::string AuditLayoutJson() const;
 
   [[nodiscard]] const std::vector<std::string>& RecentCallbackEvents() const noexcept { return callback_events_; }
@@ -291,6 +314,7 @@ class UIPreviewer {
   bool has_saved_unsimulated_size_{false};
   bool show_safe_area_guides_{false};
   bool integer_zoom_sim_{false};
+  UIAuditConfig audit_config_{};
   std::string active_mock_preset_{};
   bool has_live_mock_controller_{false};
   CaptureCallback capture_callback_{};

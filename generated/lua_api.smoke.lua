@@ -1627,6 +1627,10 @@ capsule_primitive_component = {}
 ---@return capsule_primitive_component
 function capsule_primitive_component.new(...) end
 
+---@param arg1 any
+---@return table
+function capture_screenshot(arg1) end
+
 ---@class chunk_resident_component
 ---@field chunk_x integer
 ---@field chunk_y integer
@@ -1865,6 +1869,11 @@ function entity:get_id() end
 
 ---@return boolean
 function entity:is_alive() end
+
+---@param arg1 any
+---@param arg2 any
+---@return table
+function export_diagnostic_bundle(arg1, arg2) end
 
 ---@param arg1 string
 ---@return any

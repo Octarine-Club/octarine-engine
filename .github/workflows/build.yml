@@ -154,7 +154,7 @@ jobs:
   build:
     name: ${{ matrix.platform }} (${{ matrix.preset }})
     needs: [plan, lint]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform == 'macos' && (vars.OCTARINE_MACOS_RUNNER || matrix.os) || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
