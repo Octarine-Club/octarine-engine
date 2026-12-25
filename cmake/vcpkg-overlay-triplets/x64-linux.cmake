@@ -11,12 +11,14 @@ unset(_octarine_cmake_dir)
 
 # Build SDL3's Linux ALSA and PipeWire audio backends against host dev headers
 # and load libasound.so.2 / libpipewire-0.3.so.0 via dlopen at runtime rather
-# than pulling vcpkg's static alsa port.
+# than pulling vcpkg's static alsa port. Disable libdecor (absent on Debian 11 /
+# Steam Runtime 3.0 Sniper) while keeping Wayland and X11 support enabled.
 if(PORT STREQUAL "sdl3")
     list(APPEND VCPKG_CMAKE_CONFIGURE_OPTIONS
         "-DSDL_ALSA=ON"
         "-DSDL_ALSA_SHARED=ON"
         "-DSDL_PIPEWIRE=ON"
         "-DSDL_PIPEWIRE_SHARED=ON"
+        "-DSDL_WAYLAND_LIBDECOR=OFF"
     )
 endif()

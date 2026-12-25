@@ -51,6 +51,7 @@ on:
           - 'player-debug'
           - 'player-release'
           - 'ship-release'
+          - 'ship-mac-universal'
         default: 'all'
       platform:
         description: 'Platform to build'
@@ -100,16 +101,18 @@ jobs:
           ]
 
           if event == 'pull_request':
-              # PRs run player-debug across all 3 OSes (GCC, MSVC, Apple Clang + ctest)
-              # plus linux ship-release (bake + runtime boot smoke gates).
+              # PRs run player-debug across all 3 OSes (GCC, MSVC, Apple Clang + ctest + bake/boot smoke),
+              # plus linux ship-release and macOS ship-mac-universal (fat arm64+x86_64 verification).
               matrix = [
                   {'os': 'ubuntu-24.04', 'platform': 'linux', 'preset': 'player-debug'},
                   {'os': 'ubuntu-24.04', 'platform': 'linux', 'preset': 'ship-release'},
                   {'os': 'windows-latest', 'platform': 'windows', 'preset': 'player-debug'},
                   {'os': 'macos-latest', 'platform': 'macos', 'preset': 'player-debug'},
+                  {'os': 'macos-latest', 'platform': 'macos', 'preset': 'ship-mac-universal'},
               ]
           elif event == 'push':
-              # Pushes to main cover release builds across all 3 OSes (player-release + ship-release).
+              # Pushes to main cover release builds across all 3 OSes (player-release + ship-release)
+              # plus macOS ship-mac-universal.
               matrix = [
                   {'os': 'ubuntu-24.04', 'platform': 'linux', 'preset': 'player-release'},
                   {'os': 'ubuntu-24.04', 'platform': 'linux', 'preset': 'ship-release'},
@@ -117,6 +120,7 @@ jobs:
                   {'os': 'windows-latest', 'platform': 'windows', 'preset': 'ship-release'},
                   {'os': 'macos-latest', 'platform': 'macos', 'preset': 'player-release'},
                   {'os': 'macos-latest', 'platform': 'macos', 'preset': 'ship-release'},
+                  {'os': 'macos-latest', 'platform': 'macos', 'preset': 'ship-mac-universal'},
               ]
           else:
               if event == 'workflow_dispatch' and platform_filter != 'all':
@@ -127,11 +131,13 @@ jobs:
               if event == 'workflow_dispatch' and preset_filter != 'all':
                   presets = [preset_filter]
               else:
-                  presets = ['player-debug', 'player-release', 'ship-release']
+                  presets = ['player-debug', 'player-release', 'ship-release', 'ship-mac-universal']
 
               matrix = []
               for p in platforms:
                   for pr in presets:
+                      if pr == 'ship-mac-universal' and p['platform'] != 'macos':
+                          continue
                       matrix.append({
                           'os': p['os'],
                           'platform': p['platform'],
@@ -163,7 +169,7 @@ jobs:
           fetch-depth: 0
 
       - name: Checkout Example Game
-        if: matrix.platform == 'linux' && (matrix.preset == 'player-debug' || matrix.preset == 'ship-release')
+        if: matrix.preset == 'player-debug' || matrix.preset == 'ship-release' || matrix.preset == 'ship-mac-universal'
         uses: actions/checkout@v4
         with:
           repository: Octarine-Club/octarine-engine-example
@@ -251,7 +257,11 @@ jobs:
         run: |
           py="python3"
           [ "${{ matrix.platform }}" = "windows" ] && py="python"
-          "$py" scripts/check_licenses.py --build-dir "build/${{ matrix.preset }}" --require-vcpkg --sbom "build/${{ matrix.preset }}/sbom.cdx.json"
+          triplet_args=()
+          if [ "${{ matrix.preset }}" = "ship-mac-universal" ]; then
+            triplet_args=(--triplet universal-osx)
+          fi
+          "$py" scripts/check_licenses.py --build-dir "build/${{ matrix.preset }}" --require-vcpkg "${triplet_args[@]}" --sbom "build/${{ matrix.preset }}/sbom.cdx.json"
 
       - name: Build
         run: cmake --build build/${{ matrix.preset }} --config ${{ contains(matrix.preset, 'debug') && 'Debug' || 'Release' }} --parallel
@@ -260,6 +270,131 @@ jobs:
         if: matrix.platform == 'windows'
         shell: bash
         run: sccache --show-stats
+
+      - name: Verify macOS universal binary (arm64 + x86_64, minos 13.0)
+        if: matrix.platform == 'macos' && matrix.preset == 'ship-mac-universal'
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe="$(find "build/${{ matrix.preset }}/bin/release" -maxdepth 1 -type f \( -name 'OctarineEngine' -o -name 'OctarineEngine-player' \) -print -quit)"
+          if [ -z "$exe" ] || [ ! -x "$exe" ]; then
+            echo "::error::Could not locate built macOS universal binary under build/${{ matrix.preset }}/bin/release"
+            exit 1
+          fi
+
+          lipo_out="$(lipo -info "$exe")"
+          echo "$lipo_out"
+          if ! grep -q 'arm64' <<< "$lipo_out" || ! grep -q 'x86_64' <<< "$lipo_out"; then
+            echo "::error::$exe must be a universal fat binary containing both arm64 and x86_64 (got: $lipo_out)"
+            exit 1
+          fi
+
+          for arch in arm64 x86_64; do
+            minos="$(otool -arch "$arch" -l "$exe" | awk '/cmd LC_BUILD_VERSION/,/sdk / { if ($1 == "minos") { print $2; exit } }')"
+            echo "$arch minos: ${minos:-<missing>}"
+            if [ "$minos" != "13.0" ]; then
+              echo "::error::$exe ($arch slice) expected minos 13.0, got '${minos:-<missing>}'"
+              exit 1
+            fi
+          done
+          echo "Verified $exe: universal arm64 + x86_64, both slices target minos 13.0."
+
+      - name: Verify Windows PE subsystem (CUI) and embedded UTF-8 manifest
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cfg = if ("${{ matrix.preset }}" -match "debug") { "debug" } else { "release" }
+          $exe = Get-ChildItem "build/${{ matrix.preset }}/bin/$cfg" -File -Filter "OctarineEngine*.exe" | Select-Object -First 1
+          if (-not $exe) {
+            Write-Error "Could not locate built Windows OctarineEngine binary under build/${{ matrix.preset }}/bin/$cfg"
+            exit 1
+          }
+
+          $headers = & dumpbin /headers $exe.FullName 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "dumpbin /headers failed on $($exe.FullName)"
+            exit $LASTEXITCODE
+          }
+          if ($headers -notmatch 'Windows CUI') {
+            Write-Error "Expected dev/unpackaged target $($exe.FullName) to use Windows CUI subsystem"
+            exit 1
+          }
+
+          $manifestOut = Join-Path $env:RUNNER_TEMP "dev-manifest.xml"
+          & mt.exe -nologo "-inputresource:$($exe.FullName);#1" "-out:$manifestOut"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "mt.exe failed to extract embedded manifest from $($exe.FullName)"
+            exit $LASTEXITCODE
+          }
+          $manifestText = Get-Content -Raw $manifestOut
+          if ($manifestText -notmatch '<activeCodePage[^>]*>UTF-8</activeCodePage>') {
+            Write-Error "Embedded manifest in $($exe.FullName) is missing <activeCodePage>UTF-8</activeCodePage>"
+            exit 1
+          }
+          Write-Host "Verified $($exe.Name): Windows CUI subsystem and embedded activeCodePage=UTF-8 manifest."
+
+      - name: Verify Windows packaged target uses WIN32_EXECUTABLE (Windows GUI)
+        if: matrix.platform == 'windows' && (matrix.preset == 'player-debug' || matrix.preset == 'ship-release')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cfg = if ("${{ matrix.preset }}" -match "debug") { "debug" } else { "release" }
+          $cmakeCfg = if ("${{ matrix.preset }}" -match "debug") { "Debug" } else { "Release" }
+          $pkgBuildDir = "build/windows-packaged-smoke"
+          $vcpkgDir = Join-Path $env:GITHUB_WORKSPACE "build/${{ matrix.preset }}/vcpkg_installed"
+          $exampleDir = Join-Path $env:GITHUB_WORKSPACE "example_repo"
+
+          cmake -S "$env:GITHUB_WORKSPACE" -B "$pkgBuildDir" `
+            --preset "${{ matrix.preset }}" `
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_POLICY_DEFAULT_CMP0141=NEW `
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
+            -DOCTARINE_ENABLE_PCH=OFF `
+            -DOCTARINE_ENABLE_TESTS=OFF `
+            -DOCTARINE_PROTECT_SCRIPTS=OFF `
+            "-DVCPKG_INSTALLED_DIR=$vcpkgDir" `
+            "-DOCTARINE_PACKAGE_PROJECT=$exampleDir" `
+            -DOCTARINE_PACKAGE_NAME=OctarineEnginePackagedSmoke `
+            "-DOCTARINE_PACKAGE_VERSION_NAME=0.1.0" `
+            -DOCTARINE_PACKAGE_VERSION_CODE=1 `
+            -DOCTARINE_PACKAGE_VENDOR=OctarineCI `
+            "-DOCTARINE_PACKAGE_DESCRIPTION=CI Packaged Smoke" `
+            "-DOCTARINE_PACKAGE_ID=club.octarine.smoke"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          cmake --build "$pkgBuildDir" --target OctarineEngine --config $cmakeCfg --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $pkgExe = Join-Path "$pkgBuildDir/bin/$cfg" "OctarineEnginePackagedSmoke.exe"
+          if (-not (Test-Path $pkgExe)) {
+            Write-Error "Expected packaged Windows binary at $pkgExe"
+            exit 1
+          }
+
+          $headers = & dumpbin /headers $pkgExe 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "dumpbin /headers failed on $pkgExe"
+            exit $LASTEXITCODE
+          }
+          if ($headers -notmatch 'Windows GUI') {
+            Write-Error "Expected packaged target $pkgExe to use Windows GUI subsystem (WIN32_EXECUTABLE)"
+            exit 1
+          }
+
+          $manifestOut = Join-Path $env:RUNNER_TEMP "packaged-manifest.xml"
+          & mt.exe -nologo "-inputresource:$pkgExe;#1" "-out:$manifestOut"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "mt.exe failed to extract embedded manifest from $pkgExe"
+            exit $LASTEXITCODE
+          }
+          $manifestText = Get-Content -Raw $manifestOut
+          if ($manifestText -notmatch '<activeCodePage[^>]*>UTF-8</activeCodePage>') {
+            Write-Error "Embedded manifest in $pkgExe is missing <activeCodePage>UTF-8</activeCodePage>"
+            exit 1
+          }
+          Write-Host "Verified packaged target ${pkgExe}: Windows GUI subsystem and embedded activeCodePage=UTF-8 manifest."
 
       - name: Verify Linux audio linkage (no static ALSA, dynamic dlopen only)
         if: matrix.platform == 'linux'
@@ -347,33 +482,47 @@ jobs:
         if: matrix.preset == 'player-debug'
         run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure
 
-      # Headless bake against the example project. Catches unresolved-asset regressions and
-      # AssetCatalog::Build / startup-script breakage on every PR — the bake walks the catalog,
-      # runs the startup script, and emits asset_manifest.lua.
+      - name: Verify Utf8PathTest explicitly (Windows)
+        if: matrix.platform == 'windows' && matrix.preset == 'player-debug'
+        run: ctest --test-dir build/${{ matrix.preset }} -R "^Utf8PathTest$" --no-tests=error --output-on-failure
+
+      # Headless bake against the example project on all 3 OSes. Catches unresolved-asset
+      # regressions and AssetCatalog::Build / startup-script breakage on every PR - the bake
+      # walks the catalog, runs the startup script, and emits asset_manifest.lua.
       - name: Bake smoke (example project)
-        if: matrix.platform == 'linux' && (matrix.preset == 'player-debug' || matrix.preset == 'ship-release')
+        if: matrix.preset == 'player-debug' || matrix.preset == 'ship-release' || matrix.preset == 'ship-mac-universal'
         shell: bash
         run: |
+          set -euo pipefail
           cfg="${{ contains(matrix.preset, 'debug') && 'debug' || 'release' }}"
           exe="$(find "build/${{ matrix.preset }}/bin/$cfg" -maxdepth 1 -type f \( -name 'OctarineEngine' -o -name 'OctarineEngine-player' -o -name 'OctarineEngine.exe' -o -name 'OctarineEngine-player.exe' \) | head -1)"
+          if [ -z "$exe" ]; then
+            echo "::error::Could not locate OctarineEngine binary under build/${{ matrix.preset }}/bin/$cfg"
+            exit 1
+          fi
           "$exe" "$GITHUB_WORKSPACE/example_repo" -m bake
           test -s "$GITHUB_WORKSPACE/example_repo/asset_manifest.lua"
           test -s "$GITHUB_WORKSPACE/example_repo/asset_bundle.pak"
 
-      # Runtime boot smoke: actually run the engine against the example project, headless.
-      # Runs on both player-debug (testing ImGui overlays & debug loop) and ship-release (testing
-      # the shipping binary loading baked asset_bundle.pak from its executable base directory).
+      # Runtime boot smoke: actually run the engine against the example project, headless, on all 3 OSes.
+      # Runs on player-debug (testing ImGui overlays & debug loop), ship-release, and ship-mac-universal
+      # (testing the shipping binary loading baked asset_bundle.pak from its executable base directory).
       - name: Runtime boot smoke (example project)
-        if: matrix.platform == 'linux' && (matrix.preset == 'player-debug' || matrix.preset == 'ship-release')
+        if: matrix.preset == 'player-debug' || matrix.preset == 'ship-release' || matrix.preset == 'ship-mac-universal'
         shell: bash
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
           OCTARINE_CAPTURE_FRAME: "120"
         run: |
+          set -euo pipefail
           cfg="${{ contains(matrix.preset, 'debug') && 'debug' || 'release' }}"
           exe="$(find "build/${{ matrix.preset }}/bin/$cfg" -maxdepth 1 -type f \( -name 'OctarineEngine' -o -name 'OctarineEngine-player' -o -name 'OctarineEngine.exe' -o -name 'OctarineEngine-player.exe' \) | head -1)"
-          if [ "${{ matrix.preset }}" = "ship-release" ]; then
+          if [ -z "$exe" ]; then
+            echo "::error::Could not locate OctarineEngine binary under build/${{ matrix.preset }}/bin/$cfg"
+            exit 1
+          fi
+          if [ "${{ matrix.preset }}" = "ship-release" ] || [ "${{ matrix.preset }}" = "ship-mac-universal" ]; then
             cp "$GITHUB_WORKSPACE/example_repo/asset_bundle.pak" "$(dirname "$exe")/asset_bundle.pak"
             trap 'rm -f "$(dirname "$exe")/asset_bundle.pak"' EXIT
           fi
