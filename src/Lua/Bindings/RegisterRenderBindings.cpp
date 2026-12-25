@@ -4,6 +4,7 @@
 #include "Lua/Bindings/ColorGridComponentLuaBinding.h"
 #include "Lua/Bindings/LinePrimitiveComponentLuaBinding.h"
 #include "Lua/Bindings/LuaComponentRegistry.h"
+#include "Lua/Bindings/ParticleEmitterLuaBinding.h"
 #include "Lua/Bindings/RegisterAllBindings.h"
 #include "Lua/Bindings/SpriteComponentLuaBinding.h"
 #include "Lua/Bindings/SquarePrimitiveComponentLuaBinding.h"
@@ -18,4 +19,5 @@ void RegisterRenderBindings() {
   LuaComponentRegistry::registerComponent<CapsulePrimitiveComponent>();
   LuaComponentRegistry::registerComponent<ColorGridComponent>();
   LuaComponentRegistry::registerComponent<AnimationComponent>();
+  LuaComponentRegistry::registerComponent<ParticleEmitterComponent>();
 }

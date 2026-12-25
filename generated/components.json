@@ -137,6 +137,15 @@
       "remove_accessor": "registry.remove_name"
     },
     {
+      "lua_key": "particle_emitter",
+      "usertype": "particle_emitter_component",
+      "has_accessor": "registry.has_particle_emitter",
+      "get_accessor": "registry.get_particle_emitter",
+      "try_get_accessor": "registry.try_get_particle_emitter",
+      "add_accessor": "registry.add_particle_emitter",
+      "remove_accessor": "registry.remove_particle_emitter"
+    },
+    {
       "lua_key": "pivot",
       "usertype": "pivot_component",
       "has_accessor": "registry.has_pivot",

@@ -548,6 +548,7 @@ if (OCTARINE_ENABLE_BENCHMARKS)
             tests/benchmarks/EcsCoreBenchmark.cpp
             tests/benchmarks/EntityPoolBenchmark.cpp
             tests/benchmarks/KDTreeCollisionSystemBenchmark.cpp
+            tests/benchmarks/ParticleSystemBenchmark.cpp
             tests/benchmarks/RenderBatchBenchmark.cpp
             tests/benchmarks/SpatialAudioBenchmark.cpp
             tests/benchmarks/TextCacheBenchmark.cpp

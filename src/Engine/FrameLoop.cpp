@@ -42,6 +42,7 @@
 #include "Renderer/Renderer.h"
 #include "Systems/AudioSystem.h"
 #include "Systems/DrawColliderSystem.h"
+#include "Systems/InputRecorder.h"
 #include "Systems/InputSystem.h"
 #include "Systems/KDTreeCollisionSystem.h"
 #include "Systems/TilemapSystem.h"
@@ -574,45 +575,30 @@ void FrameLoop::ProcessInput() {
         }
         [[fallthrough]];
 #endif
-      case SDL_EVENT_KEY_UP: {
-        KeyInputEvent keyInputEvent = GetKeyInputEvent(&event.key);
-        event_bus_->EmitEvent<KeyInputEvent>(keyInputEvent);
+      case SDL_EVENT_KEY_UP:
+        DispatchKeyInput(event.key);
         break;
-      }
       case SDL_EVENT_MOUSE_BUTTON_DOWN:
-      case SDL_EVENT_MOUSE_BUTTON_UP: {
-        SDL_MouseButtonEvent mouseButtonEvent = event.button;
-        event_bus_->EmitEvent<MouseInputEvent>(mouseButtonEvent);
+      case SDL_EVENT_MOUSE_BUTTON_UP:
+        DispatchMouseButtonInput(event.button);
         break;
-      }
-      case SDL_EVENT_MOUSE_MOTION: {
-        SDL_MouseButtonEvent motionAsMouse{};
-        motionAsMouse.type = SDL_EVENT_MOUSE_MOTION;
-        motionAsMouse.x = event.motion.x;
-        motionAsMouse.y = event.motion.y;
-        event_bus_->EmitEvent<MouseInputEvent>(motionAsMouse);
+      case SDL_EVENT_MOUSE_MOTION:
+        DispatchMouseMotionInput(event.motion);
         break;
-      }
-      case SDL_EVENT_MOUSE_WHEEL: {
-        event_bus_->EmitEvent<MouseWheelEvent>(event.wheel.x, event.wheel.y);
+      case SDL_EVENT_MOUSE_WHEEL:
+        DispatchMouseWheelInput(event.wheel);
         break;
-      }
       case SDL_EVENT_GAMEPAD_ADDED:
       case SDL_EVENT_GAMEPAD_REMOVED:
       case SDL_EVENT_GAMEPAD_AXIS_MOTION:
       case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-      case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+      case SDL_EVENT_GAMEPAD_BUTTON_UP:
         HandleGamepadEvent(event);
         break;
-      }
       case SDL_EVENT_AUDIO_DEVICE_ADDED:
-      case SDL_EVENT_AUDIO_DEVICE_REMOVED: {
-        if (auto* audioSysPtr = registry_ ? registry_->TryGet<AudioSystem*>() : nullptr;
-            audioSysPtr != nullptr && *audioSysPtr != nullptr) {
-          (*audioSysPtr)->HandleAudioDeviceEvent(event.adevice);
-        }
+      case SDL_EVENT_AUDIO_DEVICE_REMOVED:
+        DispatchAudioDeviceEvent(event.adevice);
         break;
-      }
       case SDL_EVENT_WINDOW_MOVED:
       case SDL_EVENT_WINDOW_RESIZED:
       case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
@@ -751,6 +737,92 @@ void CompositeSceneToTarget(Renderer* renderer, SDL_Renderer* sdlRenderer, Regis
 
 }  // namespace
 
+void FrameLoop::DispatchKeyInput(const SDL_KeyboardEvent& keyEvent) {
+  auto* recorder = registry_ ? registry_->TryGet<InputRecorder>() : nullptr;
+  if (recorder != nullptr && recorder->ShouldSuppressLiveInput() && keyEvent.key != SDLK_ESCAPE) {
+    return;
+  }
+  if (recorder != nullptr && recorder->IsRecording()) {
+    recorder->RecordKey(keyEvent.scancode, keyEvent.key, keyEvent.mod, keyEvent.down);
+  }
+  SDL_KeyboardEvent copy = keyEvent;
+  KeyInputEvent keyInputEvent = GetKeyInputEvent(&copy);
+  event_bus_->EmitEvent<KeyInputEvent>(keyInputEvent);
+}
+
+void FrameLoop::DispatchMouseButtonInput(const SDL_MouseButtonEvent& buttonEvent) {
+  auto* recorder = registry_ ? registry_->TryGet<InputRecorder>() : nullptr;
+  if (recorder != nullptr && recorder->ShouldSuppressLiveInput()) {
+    return;
+  }
+  if (recorder != nullptr && recorder->IsRecording()) {
+    recorder->RecordMouseButton(buttonEvent.button, buttonEvent.x, buttonEvent.y, buttonEvent.down);
+  }
+  SDL_MouseButtonEvent mouseButtonEvent = buttonEvent;
+  event_bus_->EmitEvent<MouseInputEvent>(mouseButtonEvent);
+}
+
+void FrameLoop::DispatchMouseMotionInput(const SDL_MouseMotionEvent& motionEvent) {
+  auto* recorder = registry_ ? registry_->TryGet<InputRecorder>() : nullptr;
+  if (recorder != nullptr && recorder->ShouldSuppressLiveInput()) {
+    return;
+  }
+  if (recorder != nullptr && recorder->IsRecording()) {
+    recorder->RecordMouseMotion(motionEvent.x, motionEvent.y);
+  }
+  SDL_MouseButtonEvent motionAsMouse{};
+  motionAsMouse.type = SDL_EVENT_MOUSE_MOTION;
+  motionAsMouse.x = motionEvent.x;
+  motionAsMouse.y = motionEvent.y;
+  event_bus_->EmitEvent<MouseInputEvent>(motionAsMouse);
+}
+
+void FrameLoop::DispatchMouseWheelInput(const SDL_MouseWheelEvent& wheelEvent) {
+  auto* recorder = registry_ ? registry_->TryGet<InputRecorder>() : nullptr;
+  if (recorder != nullptr && recorder->ShouldSuppressLiveInput()) {
+    return;
+  }
+  if (recorder != nullptr && recorder->IsRecording()) {
+    recorder->RecordMouseWheel(wheelEvent.x, wheelEvent.y);
+  }
+  event_bus_->EmitEvent<MouseWheelEvent>(wheelEvent.x, wheelEvent.y);
+}
+
+void FrameLoop::DispatchAudioDeviceEvent(const SDL_AudioDeviceEvent& deviceEvent) {
+  auto* audioSysPtr = registry_ ? registry_->TryGet<AudioSystem*>() : nullptr;
+  if (audioSysPtr != nullptr && *audioSysPtr != nullptr) {
+    (*audioSysPtr)->HandleAudioDeviceEvent(deviceEvent);
+  }
+}
+
+void FrameLoop::HandleGamepadAxisInput(const SDL_GamepadAxisEvent& axisEvent, InputSystem* inputSys) {
+  auto* recorder = registry_ ? registry_->TryGet<InputRecorder>() : nullptr;
+  if (recorder != nullptr && recorder->ShouldSuppressLiveInput()) {
+    return;
+  }
+  if (recorder != nullptr && recorder->IsRecording()) {
+    const float denom = (axisEvent.value < 0) ? 32768.0f : 32767.0f;
+    const float norm = static_cast<float>(axisEvent.value) / denom;
+    recorder->RecordGamepadAxis(static_cast<SDL_GamepadAxis>(axisEvent.axis), norm);
+  }
+  HandleGamepadAxisMotionEvent(axisEvent, inputSys);
+}
+
+void FrameLoop::HandleGamepadButtonInput(const SDL_GamepadButtonEvent& buttonEvent) {
+  auto* recorder = registry_ ? registry_->TryGet<InputRecorder>() : nullptr;
+  if (recorder != nullptr && recorder->ShouldSuppressLiveInput()) {
+    return;
+  }
+  const auto btn = static_cast<SDL_GamepadButton>(buttonEvent.button);
+  if (recorder != nullptr && recorder->IsRecording()) {
+    recorder->RecordGamepadButton(buttonEvent.which, btn, buttonEvent.down);
+  }
+  const char* rawName = SDL_GetGamepadStringForButton(btn);
+  std::string name = rawName ? InputSystem::CanonicalizeGamepadButton(rawName) : "";
+  GamepadButtonEvent gamepadEvent(buttonEvent.which, btn, std::move(name), buttonEvent.down);
+  event_bus_->EmitEvent<GamepadButtonEvent>(gamepadEvent);
+}
+
 void FrameLoop::HandleGamepadEvent(const SDL_Event& event) {
   auto* inputSys = registry_->TryGet<InputSystem>();
   switch (event.type) {
@@ -761,16 +833,12 @@ void FrameLoop::HandleGamepadEvent(const SDL_Event& event) {
       HandleGamepadRemovedEvent(event.gdevice.which, inputSys);
       return;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-      HandleGamepadAxisMotionEvent(event.gaxis, inputSys);
+      HandleGamepadAxisInput(event.gaxis, inputSys);
       return;
     default:
-      break;
+      HandleGamepadButtonInput(event.gbutton);
+      return;
   }
-  const auto btn = static_cast<SDL_GamepadButton>(event.gbutton.button);
-  const char* rawName = SDL_GetGamepadStringForButton(btn);
-  std::string name = rawName ? InputSystem::CanonicalizeGamepadButton(rawName) : "";
-  GamepadButtonEvent gamepadEvent(event.gbutton.which, btn, std::move(name), event.gbutton.down);
-  event_bus_->EmitEvent<GamepadButtonEvent>(gamepadEvent);
 }
 
 bool FrameLoop::IsHeadlessRuntime() const {
@@ -1027,12 +1095,20 @@ bool FrameLoop::ShouldAbortMultiStep(const int step, const EngineOptions& option
 }
 
 void FrameLoop::ExecuteSingleSimStep(const int step, const float dt, InputSystem* inputSystem) {
-  if (step == 0 && inputSystem != nullptr) {
+  auto* recorder = registry_->TryGet<InputRecorder>();
+  const bool wasPlayingBack = (recorder != nullptr && recorder->IsPlayingBack());
+  if ((step == 0 || wasPlayingBack) && inputSystem != nullptr) {
     inputSystem->SetSimEdgePhase(true);
   }
+  if (wasPlayingBack) {
+    static_cast<void>(recorder->ApplyTickInputs(*event_bus_, inputSystem));
+  }
   registry_->UpdateSimulation(dt);
+  if (recorder != nullptr) {
+    recorder->AdvanceTick();
+  }
   PruneDeadAudioTracks(registry_);
-  if (step == 0 && inputSystem != nullptr) {
+  if ((step == 0 || wasPlayingBack) && inputSystem != nullptr) {
     inputSystem->ClearSimEdgeInput();
   }
 }

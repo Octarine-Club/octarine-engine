@@ -75,15 +75,18 @@
 #include "Systems/CameraFollowSystem.h"
 #include "Systems/DopplerSystem.h"
 #include "Systems/DrawColliderSystem.h"
+#include "Systems/InputRecorder.h"
 #include "Systems/InputSystem.h"
 #include "Systems/KDTreeCollisionSystem.h"
 #include "Systems/LifetimeSystem.h"
 #include "Systems/OffScreenDespawnSystem.h"
+#include "Systems/ParticleSimulationSystem.h"
 #include "Systems/RenderCapsulePrimitiveSystem.h"
 #include "Systems/RenderCirclePrimitiveSystem.h"
 #include "Systems/RenderColorGridSystem.h"
 #include "Systems/RenderDebugGUISystem.h"
 #include "Systems/RenderLinePrimitiveSystem.h"
+#include "Systems/RenderParticleSystem.h"
 #include "Systems/RenderPrimitiveSystem.h"
 #include "Systems/RenderSpriteSystem.h"
 #include "Systems/RenderTextSystem.h"
@@ -825,6 +828,12 @@ void ReleaseRegistryLuaOwnedState(Registry& registry) {
   if (auto* inputSystem = registry.TryGet<InputSystem>()) {
     inputSystem->ResetLuaState();
   }
+  if (auto* particlePool = registry.TryGet<ParticlePool>()) {
+    particlePool->ClearAll();
+  }
+  if (auto* cameraShake = registry.TryGet<CameraShakeState>()) {
+    cameraShake->Reset();
+  }
   if (auto* tilemap = registry.TryGet<TilemapSystem>()) {
     tilemap->Unload(registry);
     tilemap->ClearPropSpawner();
@@ -1316,7 +1325,17 @@ void Game::RegisterRenderAndAudioSystems(const SystemId scriptSystemId) {
   auto doppler =
       registry_->RegisterSystem<GlobalTransformComponent, RigidBodyComponent, AudioSourceComponent, AudioSinkComponent>(
           DopplerSystem());
+  CameraShakeState::Ensure(*registry_);
+  ParticlePool::Ensure(*registry_);
+  InputRecorder::Ensure(*registry_);
+
   auto cameraFollow = registry_->RegisterSystem<PositionComponent, CameraFollowComponent>(CameraFollowSystem());
+  auto cameraShake = registry_->RegisterBulkSystem(CameraShakeSystem());
+  auto particleSim = registry_->RegisterBulkSystem(ParticleSimulationSystem());
+  auto renderParticles = registry_->RegisterBulkSystem(RenderParticleSystem());
+  registry_->Order(cameraShake).After(cameraFollow);
+  registry_->Order(particleSim).After(transform).After(cameraShake);
+  registry_->Order(renderParticles).After(particleSim).After(cameraShake);
 
   // UI layout pass resolves UIRectComponent after TransformSystem and before UI render systems.
   auto uiLayout = registry_->RegisterBulkSystem(UILayoutSystem());
@@ -1325,8 +1344,8 @@ void Game::RegisterRenderAndAudioSystems(const SystemId scriptSystemId) {
   auto tilemapRender = registry_->RegisterBulkSystem(TilemapRenderSystem());
   auto renderSprite =
       registry_->RegisterParallelSystem<GlobalTransformComponent, SpriteComponent>(RenderSpriteSystem());
-  registry_->Order(tilemapRender).After(cameraFollow).Before(renderSprite);
-  registry_->Order(renderSprite).After(transform).After(cameraFollow);
+  registry_->Order(tilemapRender).After(cameraShake).Before(renderSprite);
+  registry_->Order(renderSprite).After(transform).After(cameraShake);
 
   auto renderUISprite = registry_->RegisterSystem<UIRectComponent, SpriteComponent>(RenderUISpriteSystem());
   auto renderUIPrimitive = registry_->RegisterBulkSystem(RenderUIPrimitiveSystem());
@@ -1360,10 +1379,10 @@ void Game::RegisterRenderAndAudioSystems(const SystemId scriptSystemId) {
   registry_->Order(cameraFollow).After(transform).After(scriptSystemId);
 
   for (const SystemId id :
-       {audioSystem.Id(), listenerTransform.Id(), audioCulling.Id(), spatialAudio.Id(), doppler.Id(), cameraFollow.Id(),
-        uiLayout.Id(), tilemapRender.Id(), renderSprite.Id(), renderUISprite.Id(), renderUIPrimitive.Id(),
-        renderText.Id(), renderSquare.Id(), renderCircle.Id(), renderLine.Id(), renderTriangle.Id(), renderCapsule.Id(),
-        renderColorGrid.Id()}) {
+       {audioSystem.Id(),  listenerTransform.Id(), audioCulling.Id(),      spatialAudio.Id(),  doppler.Id(),
+        cameraFollow.Id(), particleSim.Id(),       renderParticles.Id(),   uiLayout.Id(),      tilemapRender.Id(),
+        renderSprite.Id(), renderUISprite.Id(),    renderUIPrimitive.Id(), renderText.Id(),    renderSquare.Id(),
+        renderCircle.Id(), renderLine.Id(),        renderTriangle.Id(),    renderCapsule.Id(), renderColorGrid.Id()}) {
     registry_->SetPhase(id, SystemPhase::Presentation);
   }
 

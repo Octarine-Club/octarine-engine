@@ -1,7 +1,9 @@
 #include "Lua/Modules/RegisterAllModules.h"
 
+#include "Lua/Bindings/ParticleEmitterLuaBinding.h"
 #include "Lua/Modules/AssetsModuleLuaBinding.h"
 #include "Lua/Modules/AudioModuleLuaBinding.h"
+#include "Lua/Modules/CameraAndReplayLuaBinding.h"
 #include "Lua/Modules/DevModuleLuaBinding.h"
 #include "Lua/Modules/EntityModuleLuaBinding.h"
 #include "Lua/Modules/GameModuleLuaBinding.h"
@@ -26,6 +28,8 @@ const std::vector<LuaModuleDescriptor> kLuaModules = {
     {"Storage", &LuaModuleBinding<StorageModule>::install},
     {"Tilemap", &LuaModuleBinding<TilemapModule>::install},
     {"Materials", &LuaModuleBinding<MaterialsModule>::install},
+    {"Particles", &LuaModuleBinding<ParticlesModule>::install},
+    {"CameraAndReplay", &LuaModuleBinding<CameraAndReplayModule>::install},
     {"Dev", &LuaModuleBinding<DevModule>::install},
 };
 

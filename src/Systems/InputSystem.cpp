@@ -14,8 +14,14 @@
 #include "Components/ViewportInfo.h"
 #include "Game/GameConfig.h"
 #include "General/FileSandbox.h"
+#include "Systems/InputRecorder.h"
 
 void InputSystem::BeginFrame() {
+  const auto* recorder = registry_ ? registry_->TryGet<InputRecorder>() : nullptr;
+  if (recorder != nullptr && recorder->IsPlayingBack()) {
+    return;
+  }
+
   float mx = 0.0f;
   float my = 0.0f;
   SDL_GetMouseState(&mx, &my);

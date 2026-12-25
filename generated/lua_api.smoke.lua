@@ -1547,6 +1547,78 @@ function animation_component.new(...) end
 ---@return boolean
 function are_colliding(arg1, arg2) end
 
+---@class audio
+audio = {}
+
+---@param bus string
+---@param targetGain number
+---@param attackSec? number
+---@param holdSec? number
+---@param releaseSec? number
+function audio.duck_bus(bus, targetGain, attackSec, holdSec, releaseSec) end
+
+---@param bus string
+---@param targetGain number
+---@param durationSec number
+function audio.fade_bus(bus, targetGain, durationSec) end
+
+---@param bus string
+---@return number
+function audio.get_bus_volume(bus) end
+
+---@param bus string
+function audio.pause_bus(bus) end
+
+---@param clipId string
+---@param volume? number
+---@param pitch? number
+---@param bus? string
+function audio.play(clipId, volume, pitch, bus) end
+
+---@param groupName string
+---@param stemsTable table
+---@param opts? table
+---@return boolean
+function audio.play_stems(groupName, stemsTable, opts) end
+
+---@param bus string
+function audio.resume_bus(bus) end
+
+---@param bus string
+---@param gain number
+function audio.set_bus_volume(bus, gain) end
+
+---@param clipId string
+---@param maxVoices integer
+---@param minIntervalSec? number
+function audio.set_clip_limits(clipId, maxVoices, minIntervalSec) end
+
+---@param clipId string
+---@param gain number
+function audio.set_cue_gain(clipId, gain) end
+
+---@param volume number
+function audio.set_master_volume(volume) end
+
+---@param volume number
+---@param muted? boolean
+function audio.set_sfx_volume(volume, muted) end
+
+---@param groupName string
+---@param stemName string
+---@param targetGain number
+---@param fadeSec? number
+---@return boolean
+function audio.set_stem_gain(groupName, stemName, targetGain, fadeSec) end
+
+---@param bus string
+function audio.stop_bus(bus) end
+
+---@param groupName string
+---@param fadeSec? number
+function audio.stop_stems(groupName, fadeSec) end
+
+
 ---@class audio_listener_component
 ---@field doppler_factor number
 ---@field max_distance number
@@ -1590,6 +1662,38 @@ box_collider_component = {}
 ---@param ... any
 ---@return box_collider_component
 function box_collider_component.new(...) end
+
+---@class camera
+camera = {}
+
+---@param arg1 number
+---@param arg2 number
+---@param arg3? number
+function camera.add_kick(arg1, arg2, arg3) end
+
+---@param arg1 number
+function camera.add_trauma(arg1) end
+
+---@return number, number
+function camera.get_offset() end
+
+---@return number
+function camera.get_rotation() end
+
+---@return number
+function camera.get_shake_scale() end
+
+---@return number
+function camera.get_trauma() end
+
+function camera.reset_shake() end
+
+---@param arg1 table
+function camera.set_shake_config(arg1) end
+
+---@param arg1 number
+function camera.set_shake_scale(arg1) end
+
 
 ---@class camera_follow_component
 camera_follow_component = {}
@@ -2100,6 +2204,9 @@ function import(arg1, arg2) end
 ---@class input
 input = {}
 
+---@param arg1 fun(...)
+function input.begin_rebind_capture(arg1) end
+
 ---@param arg1 string
 ---@param arg2 string
 function input.bind(arg1, arg2) end
@@ -2111,6 +2218,8 @@ function input.bind_gamepad(arg1, arg2) end
 ---@param arg1 string
 ---@param arg2 string
 function input.bind_key(arg1, arg2) end
+
+function input.cancel_rebind_capture() end
 
 ---@param arg1 string
 ---@param arg2? number
@@ -2127,9 +2236,25 @@ function input.gamepad_stick(arg1, arg2) end
 ---@return number, number
 function input.gamepad_stick_xy(arg1, arg2) end
 
+---@param arg1 string
+---@param arg2? string
+---@return string
+function input.get_action_display_name(arg1, arg2) end
+
 ---@param arg1? string
 ---@return table
 function input.get_bindings(arg1) end
+
+---@param arg1 string
+---@return string
+function input.get_button_label(arg1) end
+
+---@return string
+function input.get_gamepad_type() end
+
+---@param arg1 string
+---@return string
+function input.get_key_display_name(arg1) end
 
 ---@param arg1 string
 ---@return boolean
@@ -2188,6 +2313,9 @@ function input.is_mouse_pressed(arg1) end
 ---@return boolean
 function input.is_mouse_released(arg1) end
 
+---@return boolean
+function input.is_rebind_capture_active() end
+
 ---@return vec2
 function input.mouse_position() end
 
@@ -2200,26 +2328,81 @@ function input.mouse_wheel() end
 ---@return number, number
 function input.mouse_wheel_xy() end
 
+---@param arg1 integer
+---@return boolean
+function input.off_gamepad_disconnected(arg1) end
+
+---@param arg1 integer
+---@return boolean
+function input.off_gamepad_down(arg1) end
+
+---@param arg1 integer
+---@return boolean
+function input.off_gamepad_up(arg1) end
+
+---@param arg1 integer
+---@return boolean
+function input.off_key_down(arg1) end
+
+---@param arg1 integer
+---@return boolean
+function input.off_key_up(arg1) end
+
+---@param arg1 integer
+---@return boolean
+function input.off_mouse_down(arg1) end
+
+---@param arg1 integer
+---@return boolean
+function input.off_mouse_up(arg1) end
+
+---@param arg1 integer
+---@return boolean
+function input.off_mouse_wheel(arg1) end
+
 ---@param arg1 fun(...)
+---@return integer
+function input.on_gamepad_disconnected(arg1) end
+
+---@param arg1 fun(...)
+---@return integer
 function input.on_gamepad_down(arg1) end
 
 ---@param arg1 fun(...)
+---@return integer
 function input.on_gamepad_up(arg1) end
 
 ---@param arg1 fun(...)
+---@return integer
 function input.on_key_down(arg1) end
 
 ---@param arg1 fun(...)
+---@return integer
 function input.on_key_up(arg1) end
 
 ---@param arg1 fun(...)
+---@return integer
 function input.on_mouse_down(arg1) end
 
 ---@param arg1 fun(...)
+---@return integer
 function input.on_mouse_up(arg1) end
 
 ---@param arg1 fun(...)
+---@return integer
 function input.on_mouse_wheel(arg1) end
+
+---@param arg1 number
+---@param arg2 number
+---@param arg3 integer
+---@return boolean
+function input.rumble(arg1, arg2, arg3) end
+
+---@param arg1 number
+---@param arg2 number
+---@param arg3 integer
+---@return boolean
+function input.rumble_triggers(arg1, arg2, arg3) end
 
 ---@param arg1 any
 ---@param arg2? table
@@ -2237,9 +2420,16 @@ function input.unbind_gamepad(arg1, arg2) end
 ---@param arg2? string
 function input.unbind_key(arg1, arg2) end
 
+---@param arg1 integer
+---@return boolean
+function input.unsubscribe(arg1) end
+
 
 ---@return boolean
 function is_audio_muted() end
+
+---@return boolean
+function is_cursor_visible() end
 
 ---@return boolean
 function is_debug_gui_visible() end
@@ -2478,11 +2668,70 @@ oct_shipped = false
 oct_startup_mode = ""
 
 ---@param arg1 fun(...)
+---@return integer
 function on_window_focus_changed(arg1) end
 
 ---@param arg1 string
 ---@return boolean
 function open_external_url(arg1) end
+
+---@class particle_emitter_component
+---@field blend_mode string
+---@field burst_count integer
+---@field drag number
+---@field emission_rate number
+---@field enabled boolean
+---@field end_size number
+---@field fixed boolean
+---@field gravity_x number
+---@field gravity_y number
+---@field layer integer
+---@field material_id integer
+---@field max_angle_rad number
+---@field max_lifetime number
+---@field max_particles integer
+---@field max_speed number
+---@field min_angle_rad number
+---@field min_lifetime number
+---@field min_speed number
+---@field offset_x number
+---@field offset_y number
+---@field one_shot boolean
+---@field spawn_radius number
+---@field start_size number
+---@field texture_asset_id string
+particle_emitter_component = {}
+
+---@param ... any
+---@return particle_emitter_component
+function particle_emitter_component.new(...) end
+
+---@class particles
+particles = {}
+
+---@return integer
+function particles.active_count() end
+
+---@return integer
+function particles.capacity() end
+
+function particles.clear() end
+
+---@param arg1 entity
+---@param arg2 integer
+---@return integer
+function particles.emit_burst(arg1, arg2) end
+
+---@param arg1 number
+---@param arg2 number
+---@param arg3? table
+---@param arg4 integer
+---@return integer
+function particles.emit_burst_at(arg1, arg2, arg3, arg4) end
+
+---@param arg1 integer
+function particles.set_seed(arg1) end
+
 
 ---@class pivot_component
 ---@field value vec2
@@ -2497,7 +2746,8 @@ function pivot_component.new(...) end
 ---@param arg1 string
 ---@param arg2? number
 ---@param arg3? number
-function play_sound(arg1, arg2, arg3) end
+---@param arg4? string
+function play_sound(arg1, arg2, arg3, arg4) end
 
 ---@class position_component
 ---@field value vec2
@@ -2592,6 +2842,11 @@ function registry.add_line_collider(arg1, arg2) end
 ---@param arg2? any
 ---@return name_component?
 function registry.add_name(arg1, arg2) end
+
+---@param arg1 entity
+---@param arg2? any
+---@return particle_emitter_component?
+function registry.add_particle_emitter(arg1, arg2) end
 
 ---@param arg1 entity
 ---@param arg2? any
@@ -2782,6 +3037,10 @@ function registry.get_name(arg1) end
 function registry.get_parent(arg1) end
 
 ---@param arg1 entity
+---@return particle_emitter_component
+function registry.get_particle_emitter(arg1) end
+
+---@param arg1 entity
 ---@return pivot_component
 function registry.get_pivot(arg1) end
 
@@ -2936,6 +3195,10 @@ function registry.has_line_collider(arg1) end
 ---@param arg1 entity
 ---@return boolean
 function registry.has_name(arg1) end
+
+---@param arg1 entity
+---@return boolean
+function registry.has_particle_emitter(arg1) end
 
 ---@param arg1 entity
 ---@return boolean
@@ -3108,6 +3371,10 @@ function registry.remove_name(arg1) end
 
 ---@param arg1? entity
 ---@return boolean
+function registry.remove_particle_emitter(arg1) end
+
+---@param arg1? entity
+---@return boolean
 function registry.remove_pivot(arg1) end
 
 ---@param arg1? entity
@@ -3274,6 +3541,10 @@ function registry.try_get_line_collider(arg1) end
 function registry.try_get_name(arg1) end
 
 ---@param arg1? entity
+---@return particle_emitter_component?
+function registry.try_get_particle_emitter(arg1) end
+
+---@param arg1? entity
 ---@return pivot_component?
 function registry.try_get_pivot(arg1) end
 
@@ -3376,8 +3647,37 @@ function reload_scene() end
 ---@param arg2 string
 function remove_tag(arg1, arg2) end
 
+---@class replay
+replay = {}
+
+---@return integer
+function replay.get_tick() end
+
+---@return boolean
+function replay.is_playing_back() end
+
+---@return boolean
+function replay.is_recording() end
+
+---@param arg1 string
+---@return boolean
+function replay.start_playback(arg1) end
+
+---@param arg1 string
+---@param arg2? table
+---@return boolean
+function replay.start_recording(arg1, arg2) end
+
+function replay.stop_playback() end
+
+---@return boolean
+function replay.stop_recording() end
+
+
 ---@return boolean
 function rescan_asset_catalog() end
+
+function reset_cursor() end
 
 ---@class rigidbody_component
 ---@field velocity vec2
@@ -3448,6 +3748,15 @@ function set_camera_zoom(arg1) end
 ---@param arg1 string
 ---@return boolean
 function set_clipboard_text(arg1) end
+
+---@param arg1 boolean
+function set_cursor_visible(arg1) end
+
+---@param arg1 string
+---@param arg2? integer
+---@param arg3? integer
+---@return boolean
+function set_custom_cursor(arg1, arg2, arg3) end
 
 ---@param arg1 boolean
 function set_debug_gui(arg1) end
@@ -3551,6 +3860,10 @@ function set_sprite_src_rect(arg1, arg2, arg3) end
 ---@param arg2 number
 ---@param arg3 number
 function set_sprite_world_size(arg1, arg2, arg3) end
+
+---@param arg1 string
+---@return boolean
+function set_system_cursor(arg1) end
 
 ---@param arg1 entity
 ---@param arg2 string

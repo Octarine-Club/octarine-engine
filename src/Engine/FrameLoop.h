@@ -116,6 +116,13 @@ class FrameLoop {
   void ClearStickyInputsOnFocusLoss();
   [[nodiscard]] bool IsHeadlessRuntime() const;
   void HandleGamepadEvent(const SDL_Event& event);
+  void DispatchKeyInput(const SDL_KeyboardEvent& keyEvent);
+  void DispatchMouseButtonInput(const SDL_MouseButtonEvent& buttonEvent);
+  void DispatchMouseMotionInput(const SDL_MouseMotionEvent& motionEvent);
+  void DispatchMouseWheelInput(const SDL_MouseWheelEvent& wheelEvent);
+  void DispatchAudioDeviceEvent(const SDL_AudioDeviceEvent& deviceEvent);
+  void HandleGamepadAxisInput(const SDL_GamepadAxisEvent& axisEvent, InputSystem* inputSys);
+  void HandleGamepadButtonInput(const SDL_GamepadButtonEvent& buttonEvent);
 #if defined(OCTARINE_WITH_IMGUI) && !defined(OCTARINE_SHIPPED)
   struct CachedToggleKey {
     std::string name{};

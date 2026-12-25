@@ -24,7 +24,9 @@
 #include "Renderer/RenderQueue.h"
 #include "Renderer/SpriteRenderCache.h"
 #include "Systems/AudioSystem.h"
+#include "Systems/CameraFollowSystem.h"
 #include "Systems/InputSystem.h"
+#include "Systems/ParticleSimulationSystem.h"
 #include "Systems/RenderTextSystem.h"
 #include "Systems/TilemapSystem.h"
 #include "UI/UIRuntime.h"
@@ -298,6 +300,12 @@ void SceneLoader::clearSceneEntities() {
   // pass repopulates as entities are recreated.
   if (auto* spriteCache = registry_->TryGet<SpriteRenderCache>()) {
     spriteCache->Clear();
+  }
+  if (auto* particlePool = registry_->TryGet<ParticlePool>()) {
+    particlePool->ClearAll();
+  }
+  if (auto* cameraShake = registry_->TryGet<CameraShakeState>()) {
+    cameraShake->Reset();
   }
   RenderTextSystem::ClearRegistryCache(*registry_);
   // Same for cached MIX_Track* handles - emitters were cleared; AudioSystem

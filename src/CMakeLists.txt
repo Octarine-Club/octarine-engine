@@ -197,7 +197,11 @@ target_link_libraries(octarine_renderer PRIVATE
 # -----------------------------------------------------------------------------
 set(OCTARINE_SYSTEMS_SOURCES
         Systems/AudioSystem.cpp
+        Systems/CameraFollowSystem.cpp
+        Systems/InputRecorder.cpp
         Systems/InputSystem.cpp
+        Systems/ParticleSimulationSystem.cpp
+        Systems/RenderParticleSystem.cpp
         Systems/TilemapSystem.cpp
         Tilemap/LdtkParser.cpp
         Tilemap/TilemapLoader.cpp
@@ -228,6 +232,7 @@ set(OCTARINE_LUA_SOURCES
         Lua/Bindings/InputSystemLuaBinding.cpp
         Lua/Bindings/RegisterAllBindings.cpp
         Lua/Bindings/RegisterTransformCoreBindings.cpp
+        Lua/Bindings/ParticleEmitterLuaBinding.cpp
         Lua/Bindings/RegisterRenderBindings.cpp
         Lua/Bindings/RegisterPhysicsAudioScriptBindings.cpp
         Lua/Bindings/RegisterUIBindings.cpp
@@ -240,6 +245,7 @@ set(OCTARINE_LUA_SOURCES
         Lua/Modules/IoModuleLuaBinding.cpp
         Lua/Modules/LogModuleLuaBinding.cpp
         Lua/Modules/MaterialsModuleLuaBinding.cpp
+        Lua/Modules/CameraAndReplayLuaBinding.cpp
         Lua/Modules/RegisterAllModules.cpp
         Lua/Modules/SceneModuleLuaBinding.cpp
         Lua/Modules/StorageModuleLuaBinding.cpp
