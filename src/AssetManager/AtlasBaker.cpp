@@ -20,6 +20,72 @@ struct StagedGlyph {
   int atlasX{0};
   int atlasY{0};
 };
+
+void DestroyStagedSurfaces(std::vector<StagedGlyph>& staged) {
+  for (auto& g : staged) {
+    SDL_DestroySurface(g.surface);
+  }
+}
+
+std::vector<StagedGlyph> StageGlyphs(TTF_Font* font, const std::vector<std::uint32_t>& codepoints) {
+  std::vector<StagedGlyph> staged;
+  staged.reserve(codepoints.size());
+  for (const std::uint32_t cp : codepoints) {
+    if (!TTF_FontHasGlyph(font, cp)) {
+      // Glyph not in the face; skip rather than baking a .notdef box so runtime lookup hits TTF fallback.
+      continue;
+    }
+    int minx = 0, maxx = 0, miny = 0, maxy = 0, advance = 0;
+    if (!TTF_GetGlyphMetrics(font, cp, &minx, &maxx, &miny, &maxy, &advance)) {
+      continue;
+    }
+    SDL_Surface* surf = TTF_RenderGlyph_Blended(font, cp, kWhite);
+    if (surf == nullptr) {
+      continue;
+    }
+    staged.push_back({cp, surf, minx, miny, advance, surf->w, surf->h, 0, 0});
+  }
+  return staged;
+}
+
+int ShelfPackGlyphs(std::vector<StagedGlyph>& staged) {
+  // Shelf-pack tallest-first. Glyphs at one face/size cluster around a single height, so this is
+  // close to optimal and dead simple - no stb_rect_pack needed.
+  std::sort(staged.begin(), staged.end(), [](const StagedGlyph& a, const StagedGlyph& b) { return a.h > b.h; });
+
+  int rowX = 0, rowY = 0, rowH = 0, atlasH = 0;
+  for (auto& g : staged) {
+    if (rowX + g.w + kPad > kAtlasWidth) {
+      rowY += rowH + kPad;
+      rowX = 0;
+      rowH = 0;
+    }
+    g.atlasX = rowX;
+    g.atlasY = rowY;
+    rowX += g.w + kPad;
+    rowH = std::max(rowH, g.h);
+    atlasH = std::max(atlasH, rowY + rowH);
+  }
+  return atlasH;
+}
+
+std::vector<std::uint8_t> CompositeAtlasPixels(const std::vector<StagedGlyph>& staged, const int atlasH) {
+  std::vector<std::uint8_t> pixels(static_cast<std::size_t>(kAtlasWidth) * atlasH * 4, 0);
+  for (const auto& g : staged) {
+    // TTF_RenderGlyph_Blended yields an RGBA surface. Just memcpy each row at the destination
+    // offset - same pixel format, no conversion needed.
+    SDL_Surface* surf = g.surface;
+    SDL_LockSurface(surf);
+    const auto* src = static_cast<const std::uint8_t*>(surf->pixels);
+    for (int row = 0; row < g.h; ++row) {
+      const int dstY = g.atlasY + row;
+      std::uint8_t* dst = pixels.data() + (static_cast<std::size_t>(dstY) * kAtlasWidth + g.atlasX) * 4;
+      std::memcpy(dst, src + static_cast<std::ptrdiff_t>(row) * surf->pitch, static_cast<std::size_t>(g.w) * 4);
+    }
+    SDL_UnlockSurface(surf);
+  }
+  return pixels;
+}
 }  // namespace
 
 std::vector<std::uint32_t> AtlasBaker::DefaultAsciiPrintable() {
@@ -39,58 +105,22 @@ bool AtlasBaker::Bake(TTF_Font* font, float fontSize, const std::vector<std::uin
 
   // Rasterize each codepoint up front. We need width/height to drive the packer; metrics alone
   // wouldn't give the actual rasterized bounds the Blended path produces.
-  std::vector<StagedGlyph> staged;
-  staged.reserve(codepoints.size());
-  for (const std::uint32_t cp : codepoints) {
-    int minx = 0, maxx = 0, miny = 0, maxy = 0, advance = 0;
-    if (!TTF_GetGlyphMetrics(font, cp, &minx, &maxx, &miny, &maxy, &advance)) {
-      // Glyph not in the face; skip rather than fail — caller's codepoint list might be
-      // over-broad. Whoever later renders an unknown codepoint will hit the TTF fallback.
-      continue;
-    }
-    SDL_Surface* surf = TTF_RenderGlyph_Blended(font, cp, kWhite);
-    if (surf == nullptr) {
-      continue;
-    }
-    staged.push_back({cp, surf, minx, miny, advance, surf->w, surf->h, 0, 0});
+  std::vector<StagedGlyph> staged = StageGlyphs(font, codepoints);
+  if (staged.empty()) {
+    Logger::Error("AtlasBaker::Bake: no codepoints from the requested set exist in font");
+    return false;
   }
 
-  // Shelf-pack tallest-first. Glyphs at one face/size cluster around a single height, so this is
-  // close to optimal and dead simple — no stb_rect_pack needed.
-  std::sort(staged.begin(), staged.end(), [](const StagedGlyph& a, const StagedGlyph& b) { return a.h > b.h; });
-
-  int rowX = 0, rowY = 0, rowH = 0, atlasH = 0;
-  for (auto& g : staged) {
-    if (rowX + g.w + kPad > kAtlasWidth) {
-      rowY += rowH + kPad;
-      rowX = 0;
-      rowH = 0;
-    }
-    g.atlasX = rowX;
-    g.atlasY = rowY;
-    rowX += g.w + kPad;
-    rowH = std::max(rowH, g.h);
-    atlasH = std::max(atlasH, rowY + rowH);
+  const int atlasH = ShelfPackGlyphs(staged);
+  if (atlasH <= 0) {
+    DestroyStagedSurfaces(staged);
+    Logger::Error("AtlasBaker::Bake: packed atlas height is zero");
+    return false;
   }
 
-  // Allocate the atlas pixel buffer (RGBA8, zero-init). Composite every glyph surface in.
-  std::vector<std::uint8_t> pixels(static_cast<std::size_t>(kAtlasWidth) * atlasH * 4, 0);
-  for (const auto& g : staged) {
-    // TTF_RenderGlyph_Blended yields an RGBA surface. Just memcpy each row at the destination
-    // offset — same pixel format, no conversion needed.
-    SDL_Surface* surf = g.surface;
-    SDL_LockSurface(surf);
-    const auto* src = static_cast<const std::uint8_t*>(surf->pixels);
-    for (int row = 0; row < g.h; ++row) {
-      const int dstY = g.atlasY + row;
-      std::uint8_t* dst = pixels.data() + (static_cast<std::size_t>(dstY) * kAtlasWidth + g.atlasX) * 4;
-      std::memcpy(dst, src + static_cast<std::ptrdiff_t>(row) * surf->pitch, static_cast<std::size_t>(g.w) * 4);
-    }
-    SDL_UnlockSurface(surf);
-  }
-
+  const std::vector<std::uint8_t> pixels = CompositeAtlasPixels(staged, atlasH);
   const int writeOk = stbi_write_png(outPngPath.c_str(), kAtlasWidth, atlasH, 4, pixels.data(), kAtlasWidth * 4);
-  for (auto& g : staged) SDL_DestroySurface(g.surface);
+  DestroyStagedSurfaces(staged);
   if (writeOk == 0) {
     Logger::Error("AtlasBaker::Bake: stbi_write_png failed for " + outPngPath);
     return false;

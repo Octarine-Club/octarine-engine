@@ -113,6 +113,10 @@ class AssetManager {
     return font_store_.GetScaled(assetId, scale);
   }
   [[nodiscard]] float GetFontBaseSize(const std::string& assetId) const { return font_store_.GetBaseSize(assetId); }
+  bool AddFallbackFont(const std::string& baseFontId, const std::string& fallbackFontId);
+  bool RemoveFallbackFont(const std::string& baseFontId, const std::string& fallbackFontId);
+  void ClearFallbackFonts(const std::string& baseFontId);
+  [[nodiscard]] std::vector<std::string> GetFallbackFontIds(const std::string& baseFontId) const;
   // `stream` plumbs the catalog's `meta.stream` flag into SDL_mixer's predecode toggle: false for
   // SFX (eager decode = predictable play latency), true for long music + ambient beds (lazy decode
   // = decode-as-played, keeps the loading footprint flat at the cost of a touch more per-play cost).

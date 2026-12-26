@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "AssetManager/AssetManager.h"
 #include "Components/UIAnchorComponent.h"
 #include "Components/UICanvasComponent.h"
 #include "Components/UIClipComponent.h"
@@ -303,6 +304,25 @@ void SetUiNineSlice(Registry* registry, const Entity entity, const float left, c
   }
 }
 
+bool IsTextInputActive(Registry* registry) {
+  const auto* btns = registry != nullptr ? registry->TryGet<UIButtonSystem>() : nullptr;
+  return btns != nullptr && btns->HasActiveTextInput();
+}
+
+void BlurActiveTextInput(Registry* registry) {
+  if (registry == nullptr) return;
+  if (auto* btns = registry->TryGet<UIButtonSystem>()) {
+    btns->BlurTextInput();
+  }
+}
+
+void CloseAllOpenDropdowns(Registry* registry) {
+  if (registry == nullptr) return;
+  if (auto* btns = registry->TryGet<UIButtonSystem>()) {
+    btns->CloseAllDropdowns(false);
+  }
+}
+
 }  // namespace
 
 void LuaModuleBinding<UIModule>::install(sol::state& lua, LuaBindingContext& ctx) {
@@ -351,6 +371,27 @@ void LuaModuleBinding<UIModule>::install(sol::state& lua, LuaBindingContext& ctx
   LuaSchemaRegistry::SetFunction(ui, "ui", "get_scale_mode", [&ctx]() { return GetUiScaleMode(ctx.GetRegistry()); });
   LuaSchemaRegistry::SetFunction(ui, "ui", "set_scale_mode",
                                  [&ctx](const std::string& mode) { return SetUiScaleMode(ctx.GetRegistry(), mode); });
+  LuaSchemaRegistry::SetFunction(ui, "ui", "is_text_input_active",
+                                 [&ctx]() { return IsTextInputActive(ctx.GetRegistry()); });
+  LuaSchemaRegistry::SetFunction(ui, "ui", "blur_text_input", [&ctx]() { BlurActiveTextInput(ctx.GetRegistry()); });
+  LuaSchemaRegistry::SetFunction(ui, "ui", "close_dropdowns", [&ctx]() { CloseAllOpenDropdowns(ctx.GetRegistry()); });
+  LuaSchemaRegistry::SetFunction(
+      ui, "ui", "add_fallback_font", [&ctx](const std::string& baseFontId, const std::string& fallbackFontId) {
+        auto* am = ctx.GetRegistry() != nullptr ? ctx.GetRegistry()->TryGet<AssetManager>() : nullptr;
+        return am != nullptr && am->AddFallbackFont(baseFontId, fallbackFontId);
+      });
+  LuaSchemaRegistry::SetFunction(
+      ui, "ui", "remove_fallback_font", [&ctx](const std::string& baseFontId, const std::string& fallbackFontId) {
+        auto* am = ctx.GetRegistry() != nullptr ? ctx.GetRegistry()->TryGet<AssetManager>() : nullptr;
+        return am != nullptr && am->RemoveFallbackFont(baseFontId, fallbackFontId);
+      });
+  LuaSchemaRegistry::SetFunction(ui, "ui", "clear_fallback_fonts", [&ctx](const std::string& baseFontId) {
+    if (auto* am = ctx.GetRegistry() != nullptr ? ctx.GetRegistry()->TryGet<AssetManager>() : nullptr) {
+      am->ClearFallbackFonts(baseFontId);
+    }
+  });
+  LuaSchemaRegistry::SetFunction(ui, "ui", "pseudo_localize",
+                                 [](const std::string& text) { return octarine::ui::PseudoLocalize(text); });
 
   if (Registry* r = ctx.GetRegistry(); r != nullptr) {
     auto& runtime = r->Set<UIRuntime>(UIRuntime(&lua, r, nullptr));

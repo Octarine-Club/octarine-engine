@@ -220,6 +220,7 @@ set(OCTARINE_ENGINE_TEST_FILES
         TilemapSystemTest.cpp
         UILayoutTest.cpp
         UIWidgetsTest.cpp
+        FontFallbackUtf8Test.cpp
         DebugMenuRegistryTest.cpp
         DebugThemeTest.cpp
         EngineIconTest.cpp

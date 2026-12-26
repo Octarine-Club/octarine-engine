@@ -4,8 +4,10 @@
 #include <cmath>
 #include <filesystem>
 #include <memory>
+#include <set>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "AssetManager/GlyphAtlas.h"
 #include "General/Logger.h"
@@ -76,6 +78,8 @@ TTF_Font* FontStore::Add(const std::string& id, SDL_IOStream* io, const float fo
   if (const auto it = fonts_.find(id); it != fonts_.end()) {
     Logger::Warn("Replacing existing font: " + id);
     EraseScaledCopies(id);
+    TTF_ClearFallbackFonts(it->second);
+    DetachFontFromAllFallbacks(it->second);
     TTF_CloseFont(it->second);
     it->second = font;
   } else {
@@ -83,6 +87,8 @@ TTF_Font* FontStore::Add(const std::string& id, SDL_IOStream* io, const float fo
   }
   base_sizes_[id] = fontSize;
   glyph_atlases_.erase(id);
+  ReattachBaseFallbacks(id);
+  ReattachReferrersForFallback(id);
   ++generation_;
 
   Logger::Info("Added font: " + id);
@@ -133,10 +139,111 @@ TTF_Font* FontStore::GetScaled(const std::string& id, const float scale) const {
   if (copy == nullptr) {
     return baseFont;
   }
-  TTF_SetFontSize(copy, baseSize * (static_cast<float>(scaleKey) / 100.0F));
+  TTF_ClearFallbackFonts(copy);
+  const float normalizedScale = static_cast<float>(scaleKey) / 100.0F;
+  TTF_SetFontSize(copy, baseSize * normalizedScale);
   scaled_lru_.push_front(key);
   scaled_fonts_.emplace(key, ScaledFontEntry{copy, scaled_lru_.begin()});
+  AttachScaledFallbacks(id, copy, normalizedScale);
   return copy;
+}
+
+bool FontStore::AddFallbackFont(const std::string& baseFontId, const std::string& fallbackFontId) {
+  if (baseFontId == fallbackFontId) {
+    Logger::Warn("FontStore::AddFallbackFont: cannot add font '" + baseFontId + "' as fallback to itself");
+    return false;
+  }
+  TTF_Font* baseFont = Get(baseFontId);
+  TTF_Font* fallbackFont = Get(fallbackFontId);
+  if (baseFont == nullptr || fallbackFont == nullptr) {
+    Logger::Warn("FontStore::AddFallbackFont: base '" + baseFontId + "' or fallback '" + fallbackFontId +
+                 "' is not loaded");
+    return false;
+  }
+  auto& list = fallback_ids_[baseFontId];
+  if (std::find(list.begin(), list.end(), fallbackFontId) != list.end()) {
+    return true;
+  }
+  if (WouldCreateFallbackCycle(baseFontId, fallbackFontId)) {
+    Logger::Warn("FontStore::AddFallbackFont: cycle rejected between '" + baseFontId + "' and '" + fallbackFontId +
+                 "'");
+    return false;
+  }
+  if (!TTF_AddFallbackFont(baseFont, fallbackFont)) {
+    Logger::Error("FontStore::AddFallbackFont: TTF_AddFallbackFont failed for '" + baseFontId + "' -> '" +
+                  fallbackFontId + "': " + std::string(SDL_GetError()));
+    return false;
+  }
+  list.push_back(fallbackFontId);
+
+  std::vector<int> existingScaleKeys;
+  for (const auto& [key, entry] : scaled_fonts_) {
+    if (key.first == baseFontId && entry.font != nullptr) {
+      existingScaleKeys.push_back(key.second);
+    }
+  }
+  for (const int scaleKey : existingScaleKeys) {
+    const float normalizedScale = static_cast<float>(scaleKey) / 100.0F;
+    TTF_Font* scaledFb = GetScaled(fallbackFontId, normalizedScale);
+    const auto baseIt = scaled_fonts_.find(std::make_pair(baseFontId, scaleKey));
+    if (scaledFb != nullptr && baseIt != scaled_fonts_.end() && baseIt->second.font != nullptr &&
+        scaledFb != baseIt->second.font) {
+      TTF_AddFallbackFont(baseIt->second.font, scaledFb);
+    }
+  }
+  ++generation_;
+  return true;
+}
+
+bool FontStore::RemoveFallbackFont(const std::string& baseFontId, const std::string& fallbackFontId) {
+  const auto fbIt = fallback_ids_.find(baseFontId);
+  if (fbIt == fallback_ids_.end()) return false;
+  auto& list = fbIt->second;
+  const auto pos = std::find(list.begin(), list.end(), fallbackFontId);
+  if (pos == list.end()) return false;
+  list.erase(pos);
+  if (list.empty()) {
+    fallback_ids_.erase(fbIt);
+  }
+
+  TTF_Font* baseFont = Get(baseFontId);
+  TTF_Font* fallbackFont = Get(fallbackFontId);
+  if (baseFont != nullptr && fallbackFont != nullptr) {
+    TTF_RemoveFallbackFont(baseFont, fallbackFont);
+  }
+  for (const auto& [key, entry] : scaled_fonts_) {
+    if (key.first != baseFontId || entry.font == nullptr) continue;
+    TTF_Font* scaledFb = fallbackFont;
+    if (const auto scaledIt = scaled_fonts_.find(std::make_pair(fallbackFontId, key.second));
+        scaledIt != scaled_fonts_.end()) {
+      scaledFb = scaledIt->second.font;
+    }
+    if (scaledFb != nullptr) {
+      TTF_RemoveFallbackFont(entry.font, scaledFb);
+    }
+  }
+  ++generation_;
+  return true;
+}
+
+void FontStore::ClearFallbackFonts(const std::string& baseFontId) {
+  const bool hadEntries = fallback_ids_.erase(baseFontId) > 0;
+  if (TTF_Font* baseFont = Get(baseFontId); baseFont != nullptr) {
+    TTF_ClearFallbackFonts(baseFont);
+  }
+  for (const auto& [key, entry] : scaled_fonts_) {
+    if (key.first == baseFontId && entry.font != nullptr) {
+      TTF_ClearFallbackFonts(entry.font);
+    }
+  }
+  if (hadEntries) {
+    ++generation_;
+  }
+}
+
+std::vector<std::string> FontStore::GetFallbackFontIds(const std::string& baseFontId) const {
+  const auto it = fallback_ids_.find(baseFontId);
+  return it == fallback_ids_.end() ? std::vector<std::string>{} : it->second;
 }
 
 float FontStore::GetBaseSize(const std::string& id) const {
@@ -153,15 +260,35 @@ bool FontStore::Remove(const std::string& id) {
   const auto it = fonts_.find(id);
   if (it == fonts_.end()) return false;
   EraseScaledCopies(id);
+  TTF_ClearFallbackFonts(it->second);
+  DetachFontFromAllFallbacks(it->second);
   TTF_CloseFont(it->second);
   fonts_.erase(it);
   base_sizes_.erase(id);
   glyph_atlases_.erase(id);
+  fallback_ids_.erase(id);
+  for (auto fbIt = fallback_ids_.begin(); fbIt != fallback_ids_.end();) {
+    auto& list = fbIt->second;
+    list.erase(std::remove(list.begin(), list.end(), id), list.end());
+    fbIt = list.empty() ? fallback_ids_.erase(fbIt) : std::next(fbIt);
+  }
   ++generation_;
   return true;
 }
 
 void FontStore::Clear() {
+  // Teardown invariant: detach every fallback chain across all base and scaled fonts BEFORE
+  // closing any TTF_Font* so SDL3_ttf never dereferences a freed fallback font.
+  for (const auto& [key, entry] : scaled_fonts_) {
+    if (entry.font != nullptr) {
+      TTF_ClearFallbackFonts(entry.font);
+    }
+  }
+  for (const auto& [id, font] : fonts_) {
+    if (font != nullptr) {
+      TTF_ClearFallbackFonts(font);
+    }
+  }
   for (const auto& [key, entry] : scaled_fonts_) {
     TTF_CloseFont(entry.font);
   }
@@ -172,12 +299,86 @@ void FontStore::Clear() {
   }
   fonts_.clear();
   base_sizes_.clear();
+  fallback_ids_.clear();
   ++generation_;
+}
+
+bool FontStore::WouldCreateFallbackCycle(const std::string& baseFontId, const std::string& fallbackFontId) const {
+  std::set<std::string> visited;
+  std::vector<std::string> stack{fallbackFontId};
+  while (!stack.empty()) {
+    std::string cur = std::move(stack.back());
+    stack.pop_back();
+    if (cur == baseFontId) return true;
+    if (!visited.insert(cur).second) continue;
+    if (const auto it = fallback_ids_.find(cur); it != fallback_ids_.end()) {
+      for (const std::string& next : it->second) {
+        stack.push_back(next);
+      }
+    }
+  }
+  return false;
+}
+
+// NOLINTNEXTLINE(misc-no-recursion)
+void FontStore::AttachScaledFallbacks(const std::string& baseFontId, TTF_Font* scaledBase, const float scale) const {
+  if (scaledBase == nullptr) return;
+  const auto fbIt = fallback_ids_.find(baseFontId);
+  if (fbIt == fallback_ids_.end()) return;
+  for (const std::string& fbId : fbIt->second) {
+    TTF_Font* scaledFb = GetScaled(fbId, scale);
+    if (scaledFb != nullptr && scaledFb != scaledBase) {
+      TTF_AddFallbackFont(scaledBase, scaledFb);
+    }
+  }
+}
+
+void FontStore::DetachFontFromAllFallbacks(TTF_Font* target) const {
+  if (target == nullptr) return;
+  for (const auto& [id, font] : fonts_) {
+    if (font != nullptr && font != target) {
+      TTF_RemoveFallbackFont(font, target);
+    }
+  }
+  for (const auto& [key, entry] : scaled_fonts_) {
+    if (entry.font != nullptr && entry.font != target) {
+      TTF_RemoveFallbackFont(entry.font, target);
+    }
+  }
+}
+
+void FontStore::ReattachBaseFallbacks(const std::string& baseFontId) {
+  TTF_Font* baseFont = Get(baseFontId);
+  const auto fbIt = fallback_ids_.find(baseFontId);
+  if (baseFont == nullptr || fbIt == fallback_ids_.end()) return;
+  for (const std::string& fbId : fbIt->second) {
+    if (TTF_Font* fbFont = Get(fbId); fbFont != nullptr && fbFont != baseFont) {
+      TTF_AddFallbackFont(baseFont, fbFont);
+    }
+  }
+}
+
+void FontStore::ReattachReferrersForFallback(const std::string& fallbackFontId) {
+  std::vector<std::string> referrers;
+  for (const auto& [baseId, list] : fallback_ids_) {
+    if (std::find(list.begin(), list.end(), fallbackFontId) != list.end()) {
+      referrers.push_back(baseId);
+    }
+  }
+  for (const std::string& baseId : referrers) {
+    EraseScaledCopies(baseId);
+    if (TTF_Font* baseFont = Get(baseId); baseFont != nullptr) {
+      TTF_ClearFallbackFonts(baseFont);
+      ReattachBaseFallbacks(baseId);
+    }
+  }
 }
 
 void FontStore::EraseScaledCopies(const std::string& id) {
   for (auto it = scaled_fonts_.begin(); it != scaled_fonts_.end();) {
     if (it->first.first == id) {
+      TTF_ClearFallbackFonts(it->second.font);
+      DetachFontFromAllFallbacks(it->second.font);
       scaled_lru_.erase(it->second.lruIt);
       TTF_CloseFont(it->second.font);
       it = scaled_fonts_.erase(it);
@@ -192,6 +393,8 @@ void FontStore::EvictOldestScaledFont() const {
   const ScaledKey evictKey = scaled_lru_.back();
   scaled_lru_.pop_back();
   if (const auto it = scaled_fonts_.find(evictKey); it != scaled_fonts_.end()) {
+    TTF_ClearFallbackFonts(it->second.font);
+    DetachFontFromAllFallbacks(it->second.font);
     TTF_CloseFont(it->second.font);
     scaled_fonts_.erase(it);
   }

@@ -1090,6 +1090,9 @@ void InitializeUiPreviewSession(Registry& registry, GameConfig& gameConfig, Fram
   if (previewOpts.minFontPx > 0.0F) {
     previewer.SetMinFontPx(previewOpts.minFontPx);
   }
+  if (previewOpts.pseudoLoc) {
+    previewer.SetPseudoLoc(true);
+  }
 
   auto& options = gameConfig.GetEngineOptions();
   options.hotReloadEnabled = true;
@@ -1187,6 +1190,10 @@ bool Game::TryConsumeUiPreviewFlag(const std::string& arg, const std::string& ne
                                    UiPreviewCliOptions& out, bool& consumedNext, bool& parseError) {
   consumedNext = false;
   parseError = false;
+  if (arg == "--ui-pseudo-loc") {
+    out.pseudoLoc = true;
+    return true;
+  }
   if (arg.starts_with("--ui-min-font-px=")) {
     const std::string inlineVal = arg.substr(std::string("--ui-min-font-px=").size());
     ApplyUiPreviewOptionValue("--ui-min-font-px", inlineVal, out, parseError);
@@ -1220,6 +1227,7 @@ void Game::SetUiPreviewOptions(const UiPreviewCliOptions& cliOpts) {
   ui_preview_resolutions_csv_ = cliOpts.resolutionsCsv;
   ui_preview_presets_csv_ = cliOpts.presetsCsv;
   ui_preview_min_font_px_ = cliOpts.minFontPx;
+  ui_preview_pseudo_loc_ = cliOpts.pseudoLoc;
 }
 
 void Game::SetUiPreviewOptions(const std::string& file, const std::string& mockScript, const int width,
@@ -1411,6 +1419,7 @@ void Game::Setup() {
     sessionOpts.resolutionsCsv = ui_preview_resolutions_csv_;
     sessionOpts.presetsCsv = ui_preview_presets_csv_;
     sessionOpts.minFontPx = ui_preview_min_font_px_;
+    sessionOpts.pseudoLoc = ui_preview_pseudo_loc_;
     InitializeUiPreviewSession(*registry_, gameConfig, frame_loop_.get(), headless_, sessionOpts);
   }
 #endif

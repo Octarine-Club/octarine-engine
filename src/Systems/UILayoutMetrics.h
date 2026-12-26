@@ -94,6 +94,136 @@ inline bool IsUtf8ContinuationByte(const char c) {
   return (static_cast<unsigned char>(c) & kUtf8ContMask) == kUtf8ContTag;
 }
 
+inline bool DecodeUtf8TwoByte(const std::string_view text, const unsigned char b0, std::size_t& index,
+                              std::uint32_t& outCodepoint) noexcept {
+  if (index + 1 >= text.size() || !IsUtf8ContinuationByte(text[index + 1])) return false;
+  const std::uint32_t cp =
+      ((static_cast<std::uint32_t>(b0 & 0x1Fu) << 6u) | (static_cast<unsigned char>(text[index + 1]) & 0x3Fu));
+  if (cp < 0x80u) return false;
+  outCodepoint = cp;
+  index += 2;
+  return true;
+}
+
+inline bool DecodeUtf8ThreeByte(const std::string_view text, const unsigned char b0, std::size_t& index,
+                                std::uint32_t& outCodepoint) noexcept {
+  if (index + 2 >= text.size()) return false;
+  if (!IsUtf8ContinuationByte(text[index + 1]) || !IsUtf8ContinuationByte(text[index + 2])) return false;
+  const std::uint32_t cp = ((static_cast<std::uint32_t>(b0 & 0x0Fu) << 12u) |
+                            (static_cast<std::uint32_t>(static_cast<unsigned char>(text[index + 1]) & 0x3Fu) << 6u) |
+                            (static_cast<unsigned char>(text[index + 2]) & 0x3Fu));
+  if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) return false;
+  outCodepoint = cp;
+  index += 3;
+  return true;
+}
+
+inline bool DecodeUtf8FourByte(const std::string_view text, const unsigned char b0, std::size_t& index,
+                               std::uint32_t& outCodepoint) noexcept {
+  if (index + 3 >= text.size()) return false;
+  if (!IsUtf8ContinuationByte(text[index + 1]) || !IsUtf8ContinuationByte(text[index + 2]) ||
+      !IsUtf8ContinuationByte(text[index + 3])) {
+    return false;
+  }
+  const std::uint32_t cp = ((static_cast<std::uint32_t>(b0 & 0x07u) << 18u) |
+                            (static_cast<std::uint32_t>(static_cast<unsigned char>(text[index + 1]) & 0x3Fu) << 12u) |
+                            (static_cast<std::uint32_t>(static_cast<unsigned char>(text[index + 2]) & 0x3Fu) << 6u) |
+                            (static_cast<unsigned char>(text[index + 3]) & 0x3Fu));
+  if (cp < 0x10000u || cp > 0x10FFFFu) return false;
+  outCodepoint = cp;
+  index += 4;
+  return true;
+}
+
+// Decodes the next UTF-8 codepoint starting at `index` in `text`.
+// Fast-paths 1-byte ASCII; validates multi-byte sequences (no overlongs, surrogates, or > U+10FFFF).
+// Advances `index` past the decoded sequence and returns true on success, or returns false on invalid/truncated UTF-8.
+inline bool DecodeNextUtf8Codepoint(const std::string_view text, std::size_t& index,
+                                    std::uint32_t& outCodepoint) noexcept {
+  if (index >= text.size()) return false;
+  const auto b0 = static_cast<unsigned char>(text[index]);
+  if (b0 < 0x80u) {
+    outCodepoint = b0;
+    ++index;
+    return true;
+  }
+  if ((b0 & 0xE0u) == 0xC0u) return DecodeUtf8TwoByte(text, b0, index, outCodepoint);
+  if ((b0 & 0xF0u) == 0xE0u) return DecodeUtf8ThreeByte(text, b0, index, outCodepoint);
+  if ((b0 & 0xF8u) == 0xF0u) return DecodeUtf8FourByte(text, b0, index, outCodepoint);
+  return false;
+}
+
+inline bool TryCopyPseudoPlaceholder(const std::string_view input, std::size_t& idx, std::string& body,
+                                     std::size_t& visibleCount) {
+  if (input[idx] != '{') return false;
+  const std::size_t closePos = input.find('}', idx + 1);
+  if (closePos == std::string_view::npos) return false;
+  const std::size_t nextOpen = input.find('{', idx + 1);
+  const std::size_t nextNl = input.find('\n', idx + 1);
+  if ((nextOpen != std::string_view::npos && nextOpen < closePos) ||
+      (nextNl != std::string_view::npos && nextNl < closePos)) {
+    return false;
+  }
+  const std::size_t len = closePos - idx + 1;
+  body.append(input.substr(idx, len));
+  visibleCount += len;
+  idx = closePos + 1;
+  return true;
+}
+
+// Transforms ASCII UI copy into accented pseudo-localized strings expanded by ~35% (e.g.
+// "[!! Ẅöŕď !!]") while preserving `{placeholder}` format tokens verbatim for i18n layout testing.
+inline std::string PseudoLocalize(const std::string_view input) {
+  if (input.empty()) return {};
+
+  static constexpr std::string_view kUpper[26] = {
+      "\xC3\x80",     "\xC6\x81",     "\xC3\x87",     "\xC4\x8E", "\xC3\x89", "\xC6\x91",     "\xC4\x9E",
+      "\xC4\xA4",     "\xC3\x8E",     "\xC4\xB4",     "\xC4\xB6", "\xC4\xBB", "\xE1\xB8\xBE", "\xC3\x91",
+      "\xC3\x96",     "\xC6\xA4",     "\xC7\xAA",     "\xC5\x94", "\xC5\xA0", "\xC5\xA2",     "\xC3\x9B",
+      "\xE1\xB9\xBC", "\xE1\xBA\x84", "\xE1\xBA\x8C", "\xC3\x9D", "\xC5\xBD",
+  };
+  static constexpr std::string_view kLower[26] = {
+      "\xC3\xA0",     "\xC6\x80",     "\xC3\xA7",     "\xC4\x8F", "\xC3\xA9", "\xC6\x92",     "\xC4\x9F",
+      "\xC4\xA5",     "\xC3\xAE",     "\xC4\xB5",     "\xC4\xB7", "\xC4\xBC", "\xE1\xB8\xBF", "\xC3\xB1",
+      "\xC3\xB6",     "\xC6\xA5",     "\xC7\xAB",     "\xC5\x95", "\xC5\xA1", "\xC5\xA3",     "\xC3\xBB",
+      "\xE1\xB9\xBD", "\xE1\xBA\x85", "\xE1\xBA\x8D", "\xC3\xBD", "\xC5\xBE",
+  };
+
+  std::string body;
+  body.reserve(input.size() * 2 + 16);
+  std::size_t visibleCount = 0;
+  std::size_t idx = 0;
+  while (idx < input.size()) {
+    if (TryCopyPseudoPlaceholder(input, idx, body, visibleCount)) continue;
+    const char ch = input[idx++];
+    if (ch >= 'A' && ch <= 'Z') {
+      body.append(kUpper[static_cast<std::size_t>(ch - 'A')]);
+    } else if (ch >= 'a' && ch <= 'z') {
+      body.append(kLower[static_cast<std::size_t>(ch - 'a')]);
+    } else {
+      body.push_back(ch);
+    }
+    if (!IsUtf8ContinuationByte(ch)) ++visibleCount;
+  }
+
+  static constexpr std::string_view kPrefix = "[!! ";
+  static constexpr std::string_view kSuffix = " !!]";
+  const std::size_t wrapperChars = kPrefix.size() + kSuffix.size();
+  const std::size_t targetExtra = static_cast<std::size_t>(std::ceil(static_cast<double>(visibleCount) * 0.35));
+  const std::size_t padCount = targetExtra > wrapperChars ? (targetExtra - wrapperChars) : 0;
+
+  std::string out;
+  out.reserve(kPrefix.size() + body.size() + padCount + 1 + kSuffix.size());
+  out.append(kPrefix);
+  out.append(body);
+  if (padCount > 0) {
+    out.push_back(' ');
+    out.append(padCount > 1 ? padCount - 1 : 1, '~');
+  }
+  out.append(kSuffix);
+  return out;
+}
+
 inline void FlushWordToWrappedLine(const float wordW, const float spaceW, const float maxW, float& currentLineW,
                                    float& maxLineW, int& lines) {
   if (wordW <= 0.0f) return;
@@ -138,8 +268,12 @@ inline glm::vec2 MeasureFallbackText(const std::string& text, const float fontSi
 
 inline glm::vec2 MeasureFromAtlas(const GlyphAtlas& atlas, const std::string& text) {
   float totalW = 0.0f;
-  for (const char c : text) {
-    const auto cp = static_cast<std::uint32_t>(static_cast<unsigned char>(c));
+  std::size_t idx = 0;
+  while (idx < text.size()) {
+    std::uint32_t cp = 0;
+    if (!DecodeNextUtf8Codepoint(text, idx, cp)) {
+      return {-1.0f, -1.0f};
+    }
     const auto* g = atlas.Find(cp);
     if (g == nullptr) return {-1.0f, -1.0f};
     totalW += g->advance;

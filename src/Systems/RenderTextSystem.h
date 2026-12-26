@@ -655,8 +655,10 @@ class RenderTextSystem {
 
   static SDL_Surface* ComposeFromAtlas(const GlyphAtlas& atlas, const std::string& text, SDL_Color color) {
     float totalW = 0.0F;
-    for (const char c : text) {
-      const auto cp = static_cast<std::uint32_t>(static_cast<unsigned char>(c));
+    std::size_t idx = 0;
+    while (idx < text.size()) {
+      std::uint32_t cp = 0;
+      if (!octarine::ui::DecodeNextUtf8Codepoint(text, idx, cp)) return nullptr;
       const auto* g = atlas.Find(cp);
       if (g == nullptr) return nullptr;
       totalW += g->advance;
@@ -672,9 +674,12 @@ class RenderTextSystem {
     SDL_SetSurfaceBlendMode(src, SDL_BLENDMODE_BLEND);
 
     float pen = 0.0F;
-    for (const char c : text) {
-      const auto cp = static_cast<std::uint32_t>(static_cast<unsigned char>(c));
+    idx = 0;
+    while (idx < text.size()) {
+      std::uint32_t cp = 0;
+      if (!octarine::ui::DecodeNextUtf8Codepoint(text, idx, cp)) break;
       const auto* g = atlas.Find(cp);
+      if (g == nullptr) break;
       SDL_Rect srcR{static_cast<int>(g->x), static_cast<int>(g->y), static_cast<int>(g->w), static_cast<int>(g->h)};
       SDL_Rect dstR{static_cast<int>(pen), 0, static_cast<int>(g->w), static_cast<int>(g->h)};
       SDL_BlitSurface(src, &srcR, dst, &dstR);
