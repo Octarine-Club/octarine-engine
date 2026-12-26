@@ -200,6 +200,7 @@ set(OCTARINE_ENGINE_TEST_FILES
         RenderQueueStatsTest.cpp
         CryptoTest.cpp
         AssetPipelineTest.cpp
+        AssetPakTest.cpp
         AssetStoreTest.cpp
         SceneSwapStressTest.cpp
         LuaApiSmokeTest.cpp

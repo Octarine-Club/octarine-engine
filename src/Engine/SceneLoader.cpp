@@ -3,7 +3,10 @@
 #include <SDL3_mixer/SDL_mixer.h>
 
 #include <algorithm>
+#include <chrono>
+#include <iomanip>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -64,35 +67,205 @@ void SceneLoader::FlushPendingSceneLoad() {
   LoadScene(path);
 }
 
-// Coordinates sequential scene asset acquisition, entity spawning, and old-scene teardown.
-// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+namespace {
+using SteadyClock = std::chrono::steady_clock;
+
+double ElapsedMs(const SteadyClock::time_point start) {
+  return std::chrono::duration<double, std::milli>(SteadyClock::now() - start).count();
+}
+
+void LogSceneLoadProfile(const SceneLoadProfile& profile) {
+  std::ostringstream oss;
+  oss << std::fixed << std::setprecision(2) << "SceneLoader::LoadScene profile [" << profile.scenePath
+      << "]: totalMs=" << profile.totalMs << ", manifestMs=" << profile.manifestMs << ", scriptMs=" << profile.scriptMs
+      << ", textureMs=" << profile.textureMs << ", audioMs=" << profile.audioMs << ", tilemapMs=" << profile.tilemapMs
+      << ", entityCount=" << profile.entityCount;
+  Logger::Info(oss.str());
+}
+
+void AddTimedPhase(const AssetType type, const double elapsedMs, SceneLoadProfile& profile) {
+  switch (type) {
+    case AssetType::Texture:
+      profile.textureMs += elapsedMs;
+      break;
+    case AssetType::Audio:
+      profile.audioMs += elapsedMs;
+      break;
+    case AssetType::Tilemap:
+      profile.tilemapMs += elapsedMs;
+      break;
+    case AssetType::Font:
+    case AssetType::UIView:
+    case AssetType::UIStyle:
+    case AssetType::Shader:
+      break;
+  }
+}
+}  // namespace
+
+void SceneLoader::loadSceneTableAssets(const sol::table& sceneTable, SDL_Renderer* renderer,
+                                       SceneLoadProfile& profile) {
+  sol::optional<sol::table> assets = sceneTable["assets"];
+  if (!assets || !assets->valid()) {
+    return;
+  }
+  auto& am = registry_->Get<AssetManager>();
+  auto* mixer = registry_->Get<EngineContext>().mixer;
+  int assetCount = 0;
+  for (auto& [key, value] : *assets) {
+    if (!value.is<sol::table>()) {
+      continue;
+    }
+    sol::table asset = value.as<sol::table>();
+    const std::string type = asset["type"];
+    const std::string id = asset["id"];
+    const std::string file = asset["file"];
+    const auto t0 = SteadyClock::now();
+    if (type == "texture") {
+      am.AddTexture(renderer, id, file);
+      profile.textureMs += ElapsedMs(t0);
+    } else if (type == "font") {
+      const float fontSize = asset["font_size"];
+      am.AddFont(id, file, fontSize);
+    } else if (type == "audio_clip") {
+      if (mixer) am.AddAudioClip(mixer, id, file);
+      profile.audioMs += ElapsedMs(t0);
+    }
+    assetCount++;
+  }
+  Logger::Info("Loaded " + std::to_string(assetCount) + " assets from scene table.");
+}
+
+bool SceneLoader::acquireSceneTableRefs(const sol::table& sceneTable, const std::string& fullPath,
+                                        SDL_Renderer* renderer, SceneLoadProfile& profile) {
+  auto& am = registry_->Get<AssetManager>();
+  MIX_Mixer* mixer = registry_->Get<EngineContext>().mixer;
+
+  const auto manifestStart = SteadyClock::now();
+  const std::vector<AssetReference> refs = SceneAssetScanner::CollectRefs(sceneTable);
+  const int failures = am.Validate(refs);
+  profile.manifestMs += ElapsedMs(manifestStart);
+
+  if (failures > 0) {
+    Logger::Error("Scene '" + fullPath + "' has " + std::to_string(failures) + " unresolved asset reference(s).");
+    if (registry_->Get<GameConfig>().GetEngineOptions().assetValidationFatal) {
+      Logger::ErrorLua("assetValidationFatal is set - aborting scene load for '" + fullPath + "'.");
+      return false;
+    }
+  }
+
+  std::set<std::string> seen;
+  std::vector<std::string> newSceneAssets;
+  int acquired = 0;
+  for (const auto& ref : refs) {
+    if (!seen.insert(ref.id).second) {
+      continue;
+    }
+    newSceneAssets.push_back(ref.id);
+    const CatalogEntry* entry = am.GetCatalog().Find(ref.id);
+    const auto t0 = SteadyClock::now();
+    if (am.Acquire(ref.id, renderer, mixer)) {
+      ++acquired;
+    }
+    if (entry != nullptr) {
+      AddTimedPhase(entry->type, ElapsedMs(t0), profile);
+    }
+  }
+  Logger::Info("Scene scan acquired " + std::to_string(acquired) + " required asset(s).");
+  TrackSceneAssets(newSceneAssets);
+  return true;
+}
+
+bool SceneLoader::executeSceneTable(const sol::table& sceneTable, const std::string& fullPath, SDL_Renderer* renderer,
+                                    SceneLoadProfile& profile, const std::vector<std::string>& previousSceneAssets) {
+  Logger::Info("Scene script returned a table. Attempting to load assets and entities...");
+  auto& assetManager = registry_->Get<AssetManager>();
+
+  loadSceneTableAssets(sceneTable, renderer, profile);
+  if (!acquireSceneTableRefs(sceneTable, fullPath, renderer, profile)) {
+    assetManager.ReleaseAll(previousSceneAssets);
+    return false;
+  }
+  assetManager.ReleaseAll(previousSceneAssets);
+
+  sol::optional<sol::table> entities = sceneTable["entities"];
+  if (entities && entities->valid()) {
+    int entityCount = 0;
+    for (auto& [key, value] : *entities) {
+      if (value.is<sol::table>()) {
+        LuaEntityLoader::LoadEntityFromLua(registry_, value.as<sol::table>());
+        entityCount++;
+      }
+    }
+    Logger::Info("Loaded " + std::to_string(entityCount) + " entities from scene table.");
+  }
+
+  sol::optional<sol::protected_function> runFunc = sceneTable["run"];
+  if (!runFunc) runFunc = sceneTable["load"].get<sol::optional<sol::protected_function>>();
+  if (!runFunc) runFunc = sceneTable["setup"].get<sol::optional<sol::protected_function>>();
+
+  if (runFunc && runFunc->valid()) {
+    Logger::Info("Found 'run/load/setup' function in scene table. Calling it...");
+    const auto runStart = SteadyClock::now();
+    auto funcResult = (*runFunc)(sceneTable);
+    profile.scriptMs += ElapsedMs(runStart);
+    if (!funcResult.valid()) {
+      const sol::error err = funcResult;
+      Logger::ErrorLua("Failed to run scene function: " + std::string(err.what()));
+      return false;
+    }
+  }
+  return true;
+}
+
+namespace {
+void LogSceneScriptFailure(const std::string& fullPath, const bool hasBytes, const bool decryptOk,
+                           const sol::protected_function_result& result) {
+  if (!hasBytes) {
+    Logger::ErrorLua("Failed to read scene '" + fullPath + "'");
+  } else if (!decryptOk) {
+    Logger::ErrorLua("Failed to decrypt or verify scene '" + fullPath + "'");
+  } else {
+    const sol::error err = result;
+    Logger::ErrorLua("Failed to load scene '" + fullPath + "': " + std::string(err.what()));
+  }
+}
+
+bool ExecuteSceneFunctionReturn(const sol::protected_function& fn, SceneLoadProfile& profile) {
+  Logger::Info("Scene script returned a function. Calling it...");
+  const auto fnStart = SteadyClock::now();
+  auto funcResult = fn();
+  profile.scriptMs += ElapsedMs(fnStart);
+  if (!funcResult.valid()) {
+    const sol::error err = funcResult;
+    Logger::ErrorLua("Failed to run scene function: " + std::string(err.what()));
+    return false;
+  }
+  return true;
+}
+}  // namespace
+
 void SceneLoader::LoadScene(const std::string& scenePath) {
   if (scenePath.empty()) {
     Logger::Warn("LoadScene called with empty path.");
     return;
   }
 
+  const auto loadStart = SteadyClock::now();
+  SceneLoadProfile profile{};
+  profile.scenePath = scenePath;
+
   has_pending_stop_ = false;
   last_load_failed_ = false;
 
   auto& assetManager = registry_->Get<AssetManager>();
   SDL_Renderer* renderer = registry_->Get<EngineContext>().sdlRenderer;
-
-  // Use the full path relative to the asset directory if it's a relative path.
-  std::string fullPath = assetManager.GetFullPath(scenePath);
-
+  const std::string fullPath = assetManager.GetFullPath(scenePath);
   Logger::Info("Loading scene: " + fullPath);
 
-  // Acquire-before-release: stash the previous scene's tracked assets but defer releasing them
-  // until the new scene's assets are resident, so any id shared by both scenes never
-  // unloads/reloads across the swap. Entities are a different story - a scene script may spawn
-  // entities as a side effect while it runs (the no-table path), so the old entities are cleared
-  // up front, before the script executes, rather than after (which would wipe the new ones).
   std::vector<std::string> previousSceneAssets = std::move(current_scene_assets_);
   current_scene_assets_.clear();
   clearSceneEntities();
-
-  auto releasePrevious = [&]() { assetManager.ReleaseAll(previousSceneAssets); };
 
   struct LoadingScope {
     bool& flag;
@@ -104,6 +277,7 @@ void SceneLoader::LoadScene(const std::string& scenePath) {
     LoadingScope& operator=(LoadingScope&&) = delete;
   } const loadingScope(loading_scene_);
 
+  const auto scriptStart = SteadyClock::now();
   auto sceneBytes = ReadFileViaSDL(fullPath, &assetManager);
   bool decryptOk = false;
   sol::protected_function_result result;
@@ -116,138 +290,28 @@ void SceneLoader::LoadScene(const std::string& scenePath) {
     std::fill(sceneBytes->begin(), sceneBytes->end(), '\0');
     sceneBytes->clear();
   }
+  profile.scriptMs += ElapsedMs(scriptStart);
+
   if (!sceneBytes || !decryptOk || !result.valid()) {
-    if (!sceneBytes) {
-      Logger::ErrorLua("Failed to read scene '" + fullPath + "'");
-    } else if (!decryptOk) {
-      Logger::ErrorLua("Failed to decrypt or verify scene '" + fullPath + "'");
-    } else {
-      const sol::error err = result;
-      Logger::ErrorLua("Failed to load scene '" + fullPath + "': " + std::string(err.what()));
-    }
-    releasePrevious();
+    LogSceneScriptFailure(fullPath, sceneBytes.has_value(), decryptOk, result);
+    assetManager.ReleaseAll(previousSceneAssets);
     scene_running_ = false;
     current_scene_path_.clear();
     last_load_failed_ = true;
     return;
   }
 
-  bool entryFuncFailed = false;
-  if (result.return_count() > 0) {
-    if (result[0].is<sol::table>()) {
-      Logger::Info("Scene script returned a table. Attempting to load assets and entities...");
-      sol::table sceneTable = result[0];
-
-      // 1. Load Assets
-      sol::optional<sol::table> assets = sceneTable["assets"];
-      if (assets && assets->valid()) {
-        auto& am = registry_->Get<AssetManager>();
-        auto* mixer = registry_->Get<EngineContext>().mixer;
-        int assetCount = 0;
-        for (auto& [key, value] : *assets) {
-          if (value.is<sol::table>()) {
-            sol::table asset = value.as<sol::table>();
-            std::string type = asset["type"];
-            std::string id = asset["id"];
-            std::string file = asset["file"];
-            if (type == "texture") {
-              am.AddTexture(renderer, id, file);
-            } else if (type == "font") {
-              float fontSize = asset["font_size"];
-              am.AddFont(id, file, fontSize);
-            } else if (type == "audio_clip") {
-              if (mixer) am.AddAudioClip(mixer, id, file);
-            }
-            assetCount++;
-          }
-        }
-        Logger::Info("Loaded " + std::to_string(assetCount) + " assets from scene table.");
-      }
-
-      // 1b. Derive the scene's required asset set from its data (sprite/font/audio ids +
-      // tilemap + preload), validate every reference against the catalog, then acquire up
-      // front before entities load.
-      {
-        auto& am = registry_->Get<AssetManager>();
-        MIX_Mixer* mixer = registry_->Get<EngineContext>().mixer;
-        const std::vector<AssetReference> refs = SceneAssetScanner::CollectRefs(sceneTable);
-
-        if (const int failures = am.Validate(refs); failures > 0) {
-          Logger::Error("Scene '" + fullPath + "' has " + std::to_string(failures) + " unresolved asset reference(s).");
-          if (registry_->Get<GameConfig>().GetEngineOptions().assetValidationFatal) {
-            Logger::ErrorLua("assetValidationFatal is set - aborting scene load for '" + fullPath + "'.");
-            releasePrevious();
-            scene_running_ = false;
-            current_scene_path_.clear();
-            last_load_failed_ = true;
-            return;
-          }
-        }
-
-        const int acquired = am.AcquireAll(refs, renderer, mixer);
-        Logger::Info("Scene scan acquired " + std::to_string(acquired) + " required asset(s).");
-
-        // New scene's assets are now resident. Track them, then release the previous
-        // scene's set - ids shared by both stay loaded thanks to refcounting.
-        std::vector<std::string> newSceneAssets;
-        std::set<std::string> seen;
-        for (const auto& ref : refs) {
-          if (seen.insert(ref.id).second) newSceneAssets.push_back(ref.id);
-        }
-        TrackSceneAssets(newSceneAssets);
-        releasePrevious();
-      }
-
-      // 2. Load Entities
-      sol::optional<sol::table> entities = sceneTable["entities"];
-      if (entities && entities->valid()) {
-        int entityCount = 0;
-        for (auto& [key, value] : *entities) {
-          if (value.is<sol::table>()) {
-            LuaEntityLoader::LoadEntityFromLua(registry_, value.as<sol::table>());
-            entityCount++;
-          }
-        }
-        Logger::Info("Loaded " + std::to_string(entityCount) + " entities from scene table.");
-      }
-
-      // 3. Try to call a 'run' or 'load' or 'setup' function if present
-      sol::optional<sol::protected_function> runFunc = sceneTable["run"];
-      if (!runFunc) runFunc = sceneTable["load"].get<sol::optional<sol::protected_function>>();
-      if (!runFunc) runFunc = sceneTable["setup"].get<sol::optional<sol::protected_function>>();
-
-      if (runFunc && runFunc->valid()) {
-        Logger::Info("Found 'run/load/setup' function in scene table. Calling it...");
-        auto funcResult = (*runFunc)(sceneTable);
-        if (!funcResult.valid()) {
-          sol::error err = funcResult;
-          Logger::ErrorLua("Failed to run scene function: " + std::string(err.what()));
-          entryFuncFailed = true;
-        }
-      }
-    } else if (result[0].is<sol::protected_function>()) {
-      // No scene table to scan up front. The returned function spawns the scene (and may
-      // call acquire_scene_assets, which tracks its ids via TrackSceneAssets). Run it, then
-      // release the previous scene's assets - shared ids it already re-acquired survive.
-      Logger::Info("Scene script returned a function. Calling it...");
-      sol::protected_function sceneFunc = result[0].as<sol::protected_function>();
-      auto funcResult = sceneFunc();
-      if (!funcResult.valid()) {
-        sol::error err = funcResult;
-        Logger::ErrorLua("Failed to run scene function: " + std::string(err.what()));
-        entryFuncFailed = true;
-      }
-      releasePrevious();
-    } else {
-      releasePrevious();
-    }
+  bool ok = true;
+  if (result.return_count() > 0 && result[0].is<sol::table>()) {
+    ok = executeSceneTable(result[0].as<sol::table>(), fullPath, renderer, profile, previousSceneAssets);
+  } else if (result.return_count() > 0 && result[0].is<sol::protected_function>()) {
+    ok = ExecuteSceneFunctionReturn(result[0].as<sol::protected_function>(), profile);
+    assetManager.ReleaseAll(previousSceneAssets);
   } else {
-    // No return value: the script built the scene as a side effect while it ran (entities +
-    // any acquire_scene_assets call). Those are already in place; just release the old set.
-    releasePrevious();
+    assetManager.ReleaseAll(previousSceneAssets);
   }
 
-  if (entryFuncFailed) {
+  if (!ok) {
     scene_running_ = false;
     current_scene_path_.clear();
     last_load_failed_ = true;
@@ -256,6 +320,10 @@ void SceneLoader::LoadScene(const std::string& scenePath) {
 
   scene_running_ = true;
   current_scene_path_ = scenePath;
+  profile.entityCount = registry_->GetUserEntityCount();
+  profile.totalMs = ElapsedMs(loadStart);
+  last_load_profile_ = profile;
+  LogSceneLoadProfile(profile);
 }
 
 void SceneLoader::ReloadScene() {

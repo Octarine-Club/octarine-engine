@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -29,7 +30,7 @@ class AssetCatalog;
 //
 // Filenames and directory hierarchies are never stored in the archive. Data is decrypted
 // on-the-fly at 64-byte block granularity via an SDL_IOStreamInterface backed by ChaCha20, so
-// `data_` remains completely encrypted in RAM.
+// the read-only OS-mapped `mapping_` remains completely encrypted in memory.
 class AssetPak {
  public:
   static constexpr const char* kDefaultFilename = "asset_bundle.pak";
@@ -47,11 +48,17 @@ class AssetPak {
                    const std::vector<std::string>& extraFiles = {},
                    const std::map<std::string, std::string>& pathOverrides = {});
 
-  // Open a pak file from disk into memory. Returns true on success.
+  // Open a pak file from disk via read-only OS memory mapping. Returns true on success.
   bool Open(const std::string& pakPath);
 
-  // True when Open() succeeded.
-  [[nodiscard]] bool IsOpen() const { return data_ != nullptr; }
+  // Release the OS memory mapping and clear loaded TOC entries. Safe to call repeatedly.
+  void Close();
+
+  // True when Open() succeeded and the archive is currently mapped.
+  [[nodiscard]] bool IsOpen() const { return mapping_ != nullptr; }
+
+  // Mapped archive size in bytes (0 when closed).
+  [[nodiscard]] std::size_t MappedSize() const { return data_size_; }
 
   // True when `relPath` (project-relative, forward slashes) is a stored entry.
   [[nodiscard]] bool Contains(const std::string& relPath) const;
@@ -71,7 +78,11 @@ class AssetPak {
     std::uint64_t pathHash{0};
   };
 
-  void* data_{nullptr};
+ public:
+  struct MappedRegion;
+
+ private:
+  std::shared_ptr<const MappedRegion> mapping_{};
   std::size_t data_size_{0};
   std::uint32_t version_{1};
   bool encrypted_{false};
