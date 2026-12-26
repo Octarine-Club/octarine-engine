@@ -130,11 +130,20 @@ bool EngineRuntime::InitSubsystems(const bool headless) {
 }
 
 bool EngineRuntime::CreateWindow(const std::string& title, int width, int height, const bool headless,
-                                 const bool resizable, const bool applyDefaultIcon, const RendererBackend backend) {
+                                 const bool resizable, const bool applyDefaultIcon, const RendererBackend backend,
+                                 const std::function<void(SDL_Window*)>& beforeRendererCreate) {
   window_ = SDL_CreateWindow(title.c_str(), width, height, ComputeWindowFlags(headless, resizable));
   if (!window_) {
     Logger::Error("SDL_CreateWindow Error: " + std::string(SDL_GetError()));
     return false;
+  }
+
+  // Apply saved window placement/fullscreen mode BEFORE claiming the window with SDL_GPU,
+  // so Vulkan creates its initial swapchain directly at fullscreen dimensions instead of
+  // hitting SDL_SetGPUViewport's render-target mismatch assertion on frame 0.
+  if (!headless && beforeRendererCreate) {
+    beforeRendererCreate(window_);
+    SDL_PumpEvents();
   }
 
   sdl_renderer_ = nullptr;

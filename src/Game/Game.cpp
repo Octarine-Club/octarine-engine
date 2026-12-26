@@ -655,16 +655,13 @@ std::pair<int, int> ResolveInitialWindowSize([[maybe_unused]] Registry& registry
   return {initialWidth, initialHeight};
 }
 
-void ApplyInitialWindowSettings(Registry& registry, const GameConfig& gameConfig, EngineRuntime& runtime,
-                                const bool headless) {
-  if (headless) return;
+void ApplyInitialWindowPlacement(Registry& registry, const GameConfig& gameConfig, SDL_Window* window,
+                                 const bool headless) {
+  if (headless || window == nullptr) return;
   if (auto* userSettings = registry.TryGet<octarine::UserSettings>()) {
     const int defW = gameConfig.HasLoadedConfig() ? gameConfig.GetDefaultWidth() : Constants::kDefaultWindowWidth;
     const int defH = gameConfig.HasLoadedConfig() ? gameConfig.GetDefaultHeight() : Constants::kDefaultWindowHeight;
-    userSettings->ApplyToWindow(runtime.Window(), defW, defH);
-  }
-  if (runtime.SdlRenderer() != nullptr) {
-    Renderer::ApplyVSync(runtime.SdlRenderer(), gameConfig.GetEngineOptions().vsync);
+    userSettings->ApplyToWindow(window, defW, defH);
   }
 }
 
@@ -728,16 +725,21 @@ bool Game::CreateWindowAndScene(bool projectLoaded) {
   const bool resizable = gameConfig.GetEngineOptions().windowResizable;
   const RendererBackend backend = gameConfig.GetEngineOptions().rendererBackend;
   const bool hasProjectIcon = projectLoaded && HasProjectWindowIcon(*registry_, gameConfig);
-  if (!runtime_.CreateWindow(title, initialWidth, initialHeight, headless_, resizable, !hasProjectIcon, backend)) {
+  std::function<void(SDL_Window*)> beforeRendererCreate;
+  if (!skipSavedWindowSize && !headless_) {
+    beforeRendererCreate = [this, &gameConfig](SDL_Window* window) {
+      ApplyInitialWindowPlacement(*registry_, gameConfig, window, headless_);
+    };
+  }
+  if (!runtime_.CreateWindow(title, initialWidth, initialHeight, headless_, resizable, !hasProjectIcon, backend,
+                             beforeRendererCreate)) {
     SetFatalErrorMessage("Graphics Initialization Error",
                          "Failed to create the application window or graphics renderer. Please check your graphics "
                          "drivers and display settings.");
     return false;
   }
 
-  if (!skipSavedWindowSize) {
-    ApplyInitialWindowSettings(*registry_, gameConfig, runtime_, headless_);
-  } else if (!headless_ && runtime_.SdlRenderer() != nullptr) {
+  if (!headless_ && runtime_.SdlRenderer() != nullptr) {
     Renderer::ApplyVSync(runtime_.SdlRenderer(), gameConfig.GetEngineOptions().vsync);
   }
   if (hasProjectIcon && !ApplyProjectWindowIcon(*registry_, gameConfig, runtime_, headless_) && !headless_) {

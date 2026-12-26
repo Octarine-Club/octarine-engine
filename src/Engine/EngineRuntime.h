@@ -2,6 +2,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <functional>
 #include <string>
 
 #include "Game/EngineOptions.h"
@@ -36,7 +37,8 @@ class EngineRuntime {
   // Returns false on failure; on success Window()/SdlRenderer() are non-null.
   [[nodiscard]] bool CreateWindow(const std::string& title, int width, int height, bool headless = false,
                                   bool resizable = true, bool applyDefaultIcon = true,
-                                  RendererBackend backend = RendererBackend::AutoGpu);
+                                  RendererBackend backend = RendererBackend::AutoGpu,
+                                  const std::function<void(SDL_Window*)>& beforeRendererCreate = nullptr);
 
   [[nodiscard]] bool IsGpuRenderer() const noexcept { return is_gpu_renderer_; }
   [[nodiscard]] SDL_GPUDevice* GpuDevice() const noexcept { return gpu_device_; }
