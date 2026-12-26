@@ -117,6 +117,8 @@ class FrameLoop {
   [[nodiscard]] bool IsHeadlessRuntime() const;
   void HandleGamepadEvent(const SDL_Event& event);
   void DispatchKeyInput(const SDL_KeyboardEvent& keyEvent);
+  void DispatchTextInput(const SDL_TextInputEvent& textEvent);
+  void DispatchTextEditing(const SDL_TextEditingEvent& editEvent);
   void DispatchMouseButtonInput(const SDL_MouseButtonEvent& buttonEvent);
   void DispatchMouseMotionInput(const SDL_MouseMotionEvent& motionEvent);
   void DispatchMouseWheelInput(const SDL_MouseWheelEvent& wheelEvent);

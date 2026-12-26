@@ -20,13 +20,17 @@
 #include "Components/UIButtonComponent.h"
 #include "Components/UICanvasComponent.h"
 #include "Components/UIClipComponent.h"
+#include "Components/UIDropdownComponent.h"
 #include "Components/UIFlexComponent.h"
 #include "Components/UIFocusComponent.h"
 #include "Components/UILayoutBoxComponent.h"
 #include "Components/UINineSliceComponent.h"
+#include "Components/UIOverlayPortalComponent.h"
 #include "Components/UIRectComponent.h"
 #include "Components/UIScrollComponent.h"
 #include "Components/UIStyleStateComponent.h"
+#include "Components/UITextInputComponent.h"
+#include "Components/UITooltipComponent.h"
 #include "Components/UIZIndexComponent.h"
 #include "Components/ViewportInfo.h"
 #include "ECS/Registry.h"
@@ -702,6 +706,7 @@ struct UIViewInstance : std::enable_shared_from_this<UIViewInstance> {
   std::vector<std::function<void()>> unmountFns{};
   std::unordered_map<EntityID, std::shared_ptr<SliderState>> sliders{};
   std::unordered_map<EntityID, std::vector<sol::protected_function>> changeCallbacks{};
+  std::unordered_map<EntityID, std::vector<sol::protected_function>> submitCallbacks{};
   std::unordered_map<EntityID, std::vector<ChildOrderSlot>> parentChildSlots{};
   std::vector<Entity> inertSubtreeRoots{};
   std::vector<std::string> acquiredAssetIds{};
@@ -834,6 +839,14 @@ struct UIViewInstance : std::enable_shared_from_this<UIViewInstance> {
 
   void Refresh() { RefreshKey(""); }
 
+  static void BlurDetachedTextInput(Registry* reg) {
+    if (auto* uiButtons = reg->TryGet<UIButtonSystem>()) {
+      if (!uiButtons->HasActiveTextInput() && uiButtons->IsPlatformTextInputActive()) {
+        uiButtons->BlurTextInput();
+      }
+    }
+  }
+
   void Unmount() {
     if (!isMounted) return;
     const auto self = shared_from_this();
@@ -846,6 +859,7 @@ struct UIViewInstance : std::enable_shared_from_this<UIViewInstance> {
     refreshEntries.clear();
     sliders.clear();
     changeCallbacks.clear();
+    submitCallbacks.clear();
     parentChildSlots.clear();
     inertSubtreeRoots.clear();
     if (runtime != nullptr && !acquiredAssetIds.empty()) {
@@ -855,8 +869,11 @@ struct UIViewInstance : std::enable_shared_from_this<UIViewInstance> {
       acquiredAssetIds.clear();
     }
     Registry* reg = runtime != nullptr ? runtime->GetRegistry() : nullptr;
-    if (reg != nullptr && reg->IsAlive(rootEntity)) {
-      reg->BlamEntity(rootEntity);
+    if (reg != nullptr) {
+      if (reg->IsAlive(rootEntity)) {
+        reg->BlamEntity(rootEntity);
+      }
+      BlurDetachedTextInput(reg);
     }
     if (runtime != nullptr) {
       UnpinMountedView(runtime->GetLua(), viewId);
@@ -1824,6 +1841,630 @@ void SetEntityVisibility(Registry* r, Entity entity, bool vis) {
   }
 }
 
+void EnsureDefaultWidgetBackground(Registry* reg, const Entity entity, const octarine::Color bg,
+                                   const octarine::Color border) {
+  if (reg->HasComponent<SquarePrimitiveComponent>(entity) || reg->HasComponent<SpriteComponent>(entity)) return;
+  SquarePrimitiveComponent sq;
+  sq.color = bg;
+  sq.borderColor = border;
+  sq.borderThickness = 1.0f;
+  reg->AddComponent(entity, sq);
+}
+
+void SyncTextInputLabelVisual(Registry* reg, const Entity entity, const UITextInputComponent& ti) {
+  if (!reg || !reg->IsAlive(entity)) return;
+  const Entity lblEnt =
+      (ti.textEntity.GetId() != static_cast<std::uint32_t>(-1) && reg->IsAlive(ti.textEntity)) ? ti.textEntity : entity;
+  if (!reg->IsAlive(lblEnt) || !reg->HasComponent<TextLabelComponent>(lblEnt)) return;
+  auto& lbl = reg->GetComponent<TextLabelComponent>(lblEnt);
+  UITextInputDisplay display = ti.FormatDisplay();
+  lbl.text = std::move(display.text);
+  lbl.color = display.color;
+}
+
+void ApplyTooltipPortalDefaults(Registry* reg, const Entity portalEnt, const Entity anchorEnt,
+                                const OssResolvedStyle& resolved) {
+  UIOverlayPortalComponent portal;
+  portal.anchorEntity = anchorEnt;
+  portal.anchorMode = UIOverlayAnchorMode::NearPointerOrAnchor;
+  portal.overlayLayer = UIOverlayPortalComponent::kDefaultTooltipLayer;
+  portal.offsetX = 12.0f;
+  portal.offsetY = 16.0f;
+  portal.active = false;
+  if (reg->HasComponent<UIOverlayPortalComponent>(portalEnt)) {
+    reg->GetComponent<UIOverlayPortalComponent>(portalEnt) = portal;
+  } else {
+    reg->AddComponent(portalEnt, portal);
+  }
+  if (!reg->HasComponent<UIFlexComponent>(portalEnt)) {
+    UIFlexComponent flex = BuildFlexFromStyle(resolved.base, FlexDirection::Column, false);
+    if (flex.paddingLeft == 0.0f && flex.paddingRight == 0.0f) {
+      flex.paddingLeft = 8.0f;
+      flex.paddingRight = 8.0f;
+    }
+    if (flex.paddingTop == 0.0f && flex.paddingBottom == 0.0f) {
+      flex.paddingTop = 5.0f;
+      flex.paddingBottom = 5.0f;
+    }
+    reg->AddComponent(portalEnt, flex);
+  }
+  EnsureDefaultWidgetBackground(reg, portalEnt, octarine::Color{20, 18, 28, 240}, octarine::Color{110, 98, 140, 255});
+}
+
+void AttachTooltipAttribute(const std::shared_ptr<UIViewInstance>& view, const Entity targetEntity,
+                            const OxmlNode& node, const sol::table& scope) {
+  if (!node.HasAttr("tooltip")) return;
+  Registry* reg = view->runtime->GetRegistry();
+  sol::state& lua = *view->runtime->GetLua();
+
+  const std::string rawTip = node.GetAttr("tooltip");
+  const std::string evalTip = EvalInterpolatedString(lua, rawTip, scope);
+  float delay = 0.35f;
+  OssParser::ParseFloat(node.GetAttr("tooltip-delay", "0.35"), delay);
+
+  const Entity portalEnt = reg->CreateEntity();
+  reg->SetParent(portalEnt, targetEntity);
+  const OssResolvedStyle tipStyle = view->stylesheet.Resolve("Tooltip", {}, "", {});
+  reg->AddComponent(portalEnt, UIRectComponent{});
+  reg->AddComponent(portalEnt, UILayoutBoxComponent{});
+  const OxmlNode emptyNode{};
+  AttachVisualBackground(reg, portalEnt, emptyNode, tipStyle);
+  ApplyTooltipPortalDefaults(reg, portalEnt, targetEntity, tipStyle);
+
+  const Entity labelEnt = reg->CreateEntity();
+  reg->SetParent(labelEnt, portalEnt);
+  reg->AddComponent(labelEnt, UIRectComponent{});
+  reg->AddComponent(labelEnt, UILayoutBoxComponent{});
+  TextLabelComponent lbl;
+  lbl.text = evalTip;
+  lbl.fontId = tipStyle.Get("font", "default");
+  lbl.color = octarine::Color{240, 238, 248, 255};
+  OssParser::ParseColor(tipStyle.Get("color", tipStyle.Get("text-color")), lbl.color);
+  reg->AddComponent(labelEnt, lbl);
+
+  UITooltipComponent tip;
+  tip.portalEntity = portalEnt;
+  tip.labelEntity = labelEnt;
+  tip.text = evalTip;
+  tip.delaySeconds = std::max(0.0f, delay);
+  tip.showOnFocus = ParseBoolStr(node.GetAttr("tooltip-on-focus", "true"), true);
+  reg->AddComponent(targetEntity, tip);
+
+  if (OxmlParser::ContainsBinding(rawTip)) {
+    std::unordered_set<std::string> deps;
+    ExtractInterpolatedIdentifiers(rawTip, deps);
+    std::weak_ptr<UIViewInstance> weakView = view;
+    view->AddRefreshFn(
+        [weakView, targetEntity, labelEnt, rawTip, scope]() {
+          auto v = LockActiveView(weakView);
+          if (!v) return;
+          Registry* r = v->runtime->GetRegistry();
+          const std::string next = EvalInterpolatedString(*v->runtime->GetLua(), rawTip, scope);
+          if (r->IsAlive(targetEntity) && r->HasComponent<UITooltipComponent>(targetEntity)) {
+            r->GetComponent<UITooltipComponent>(targetEntity).text = next;
+          }
+          if (r->IsAlive(labelEnt) && r->HasComponent<TextLabelComponent>(labelEnt)) {
+            r->GetComponent<TextLabelComponent>(labelEnt).text = next;
+          }
+        },
+        std::move(deps));
+  }
+}
+
+void ConfigureTooltipEntity(const std::shared_ptr<UIViewInstance>& view, const Entity entity,
+                            const std::optional<Entity>& parent, const OxmlNode& node, const OssResolvedStyle& resolved,
+                            const sol::table& scope) {
+  Registry* reg = view->runtime->GetRegistry();
+  sol::state& lua = *view->runtime->GetLua();
+  const Entity anchorEnt = parent.value_or(Entity{static_cast<EcsId>(-1)});
+
+  AttachVisualBackground(reg, entity, node, resolved);
+  ApplyTooltipPortalDefaults(reg, entity, anchorEnt, resolved);
+
+  Entity labelEnt{static_cast<EcsId>(-1)};
+  const std::string rawText = node.HasAttr("text") ? node.GetAttr("text") : node.innerText;
+  const std::string evalText = EvalInterpolatedString(lua, rawText, scope);
+  if (!evalText.empty() && node.children.empty()) {
+    labelEnt = reg->CreateEntity();
+    reg->SetParent(labelEnt, entity);
+    reg->AddComponent(labelEnt, UIRectComponent{});
+    reg->AddComponent(labelEnt, UILayoutBoxComponent{});
+    TextLabelComponent lbl;
+    lbl.text = evalText;
+    lbl.fontId = resolved.Get("font", "default");
+    lbl.color = octarine::Color{240, 238, 248, 255};
+    OssParser::ParseColor(resolved.Get("color", resolved.Get("text-color")), lbl.color);
+    reg->AddComponent(labelEnt, lbl);
+  }
+
+  float delay = 0.35f;
+  OssParser::ParseFloat(node.GetAttr("delay", "0.35"), delay);
+  const Entity hostEnt = parent.value_or(entity);
+  UITooltipComponent tip;
+  tip.portalEntity = entity;
+  tip.labelEntity = labelEnt;
+  tip.text = evalText;
+  tip.delaySeconds = std::max(0.0f, delay);
+  tip.showOnFocus = ParseBoolStr(node.GetAttr("show-on-focus", "true"), true);
+  if (reg->HasComponent<UITooltipComponent>(hostEnt)) {
+    reg->GetComponent<UITooltipComponent>(hostEnt) = tip;
+  } else {
+    reg->AddComponent(hostEnt, tip);
+  }
+}
+
+void ApplyDefaultPadding(UIFlexComponent& flex, const float horiz, const float vert) {
+  if (flex.paddingLeft == 0.0f) flex.paddingLeft = horiz;
+  if (flex.paddingRight == 0.0f) flex.paddingRight = horiz;
+  if (flex.paddingTop == 0.0f) flex.paddingTop = vert;
+  if (flex.paddingBottom == 0.0f) flex.paddingBottom = vert;
+}
+
+std::pair<std::string, std::string> ParseLuaDropdownOptionEntry(const sol::object& entry) {
+  if (entry.is<sol::table>()) {
+    const sol::table et = entry.as<sol::table>();
+    std::string val = ObjectToString(et.get<sol::object>("value"));
+    std::string lbl = ObjectToString(et.get<sol::object>("label"));
+    if (lbl.empty()) lbl = ObjectToString(et.get<sol::object>("text"));
+    if (lbl.empty()) lbl = val;
+    if (val.empty()) val = lbl;
+    return {std::move(val), std::move(lbl)};
+  }
+  if (entry.valid() && entry != sol::lua_nil) {
+    std::string s = ObjectToString(entry);
+    return {s, s};
+  }
+  return {};
+}
+
+void AppendDropdownOptionsFromLuaTable(const sol::table& tbl, std::vector<std::pair<std::string, std::string>>& out) {
+  const std::size_t n = tbl.size();
+  for (std::size_t i = 1; i <= n; ++i) {
+    auto spec = ParseLuaDropdownOptionEntry(tbl.get<sol::object>(i));
+    if (!spec.first.empty() || !spec.second.empty()) {
+      out.push_back(std::move(spec));
+    }
+  }
+}
+
+void AppendDropdownOptionsFromCsv(const std::string& rawOpts, std::vector<std::pair<std::string, std::string>>& out) {
+  std::size_t start = 0;
+  while (start < rawOpts.size()) {
+    std::size_t comma = rawOpts.find(',', start);
+    if (comma == std::string::npos) comma = rawOpts.size();
+    const std::string item(TrimSv(std::string_view(rawOpts).substr(start, comma - start)));
+    if (!item.empty()) out.emplace_back(item, item);
+    start = comma + 1;
+  }
+}
+
+void AppendDropdownOptionChildren(const OxmlNode& node, const sol::table& scope, sol::state& lua,
+                                  std::vector<std::pair<std::string, std::string>>& out) {
+  for (const auto& child : node.children) {
+    if (child.tag != "Option") continue;
+    const std::string rawLabel = child.HasAttr("text") ? child.GetAttr("text") : std::string(TrimSv(child.innerText));
+    const std::string rawVal = child.HasAttr("value") ? child.GetAttr("value") : rawLabel;
+    std::string label = EvalInterpolatedString(lua, rawLabel, scope);
+    std::string val = EvalInterpolatedString(lua, rawVal, scope);
+    if (label.empty()) label = val;
+    if (val.empty()) val = label;
+    out.emplace_back(std::move(val), std::move(label));
+  }
+}
+
+std::vector<std::pair<std::string, std::string>> CollectDropdownOptionSpecs(const OxmlNode& node,
+                                                                            const sol::table& scope, sol::state& lua) {
+  std::vector<std::pair<std::string, std::string>> out;
+  AppendDropdownOptionChildren(node, scope, lua, out);
+  if (!out.empty() || !node.HasAttr("options")) return out;
+
+  const std::string rawOpts = node.GetAttr("options");
+  std::string pureExpr;
+  if (OxmlParser::IsPureBinding(rawOpts, pureExpr)) {
+    const sol::object obj = EvalBindingExpr(lua, pureExpr, scope);
+    if (obj.is<sol::table>()) {
+      AppendDropdownOptionsFromLuaTable(obj.as<sol::table>(), out);
+    }
+    return out;
+  }
+  AppendDropdownOptionsFromCsv(rawOpts, out);
+  return out;
+}
+
+Entity CreateDropdownOptionEntity(const std::shared_ptr<UIViewInstance>& view, const Entity dropdownEntity,
+                                  const Entity menuEntity, const OssResolvedStyle& itemStyle, const int optIndex,
+                                  const std::string& label, const bool isSelected) {
+  Registry* reg = view->runtime->GetRegistry();
+  sol::state& lua = *view->runtime->GetLua();
+  const Entity itemEnt = reg->CreateEntity();
+  reg->SetParent(itemEnt, menuEntity);
+  reg->AddComponent(itemEnt, UIRectComponent{});
+  UILayoutBoxComponent box;
+  box.widthUnit = UIUnit::Percent;
+  box.width = 100.0f;
+  box.minHeightUnit = UIUnit::Px;
+  box.minHeight = 26.0f;
+  reg->AddComponent(itemEnt, box);
+  UIFlexComponent flex = BuildFlexFromStyle(itemStyle.base, FlexDirection::Row, false);
+  ApplyDefaultPadding(flex, 8.0f, 4.0f);
+  reg->AddComponent(itemEnt, flex);
+  EnsureDefaultWidgetBackground(reg, itemEnt, octarine::Color{32, 30, 44, 245}, octarine::Color{68, 64, 92, 180});
+
+  TextLabelComponent lbl;
+  lbl.text = label;
+  lbl.fontId = itemStyle.Get("font", "default");
+  lbl.color = octarine::Color{235, 235, 245, 255};
+  OssParser::ParseColor(itemStyle.Get("color", itemStyle.Get("text-color")), lbl.color);
+  reg->AddComponent(itemEnt, lbl);
+
+  std::weak_ptr<UIViewInstance> weakView = view;
+  UIButtonComponent btn;
+  btn.isActive = true;
+  btn.clickFunction =
+      lua.create_table_with("fn",
+                            [weakView, dropdownEntity, optIndex]() {
+                              auto v = weakView.lock();
+                              if (!v) return;
+                              if (auto* uiButtons = v->runtime->GetRegistry()->TryGet<UIButtonSystem>()) {
+                                uiButtons->SelectDropdownOption(dropdownEntity, optIndex);
+                              }
+                            })
+          .get<sol::protected_function>("fn");
+  reg->AddComponent(itemEnt, btn);
+
+  UIFocusComponent foc;
+  foc.isFocusable = true;
+  foc.isChecked = isSelected;
+  reg->AddComponent(itemEnt, foc);
+  return itemEnt;
+}
+
+void RebuildDropdownOptionEntities(const std::shared_ptr<UIViewInstance>& view, const Entity dropdownEntity,
+                                   const std::vector<std::pair<std::string, std::string>>& specs,
+                                   const std::string& currentValue) {
+  Registry* reg = view->runtime->GetRegistry();
+  if (!reg->IsAlive(dropdownEntity) || !reg->HasComponent<UIDropdownComponent>(dropdownEntity)) return;
+  auto& dd = reg->GetComponent<UIDropdownComponent>(dropdownEntity);
+
+  for (const auto& opt : dd.options) {
+    if (reg->IsAlive(opt.itemEntity)) reg->BlamEntity(opt.itemEntity);
+  }
+  dd.options.clear();
+  dd.selectedIndex = -1;
+
+  const OssResolvedStyle itemStyle = view->stylesheet.Resolve("Option", {}, "", {});
+  for (std::size_t i = 0; i < specs.size(); ++i) {
+    const auto& [val, label] = specs[i];
+    const int optIndex = static_cast<int>(i);
+    const Entity itemEnt = CreateDropdownOptionEntity(view, dropdownEntity, dd.menuEntity, itemStyle, optIndex, label,
+                                                      val == currentValue);
+    if (val == currentValue && dd.selectedIndex < 0) {
+      dd.selectedIndex = optIndex;
+    }
+    dd.options.push_back(UIDropdownOption{val, label, itemEnt});
+  }
+
+  if (dd.selectedIndex < 0 && !dd.options.empty() && currentValue.empty() && dd.placeholder.empty()) {
+    dd.selectedIndex = 0;
+  }
+  if (reg->IsAlive(dd.labelEntity) && reg->HasComponent<TextLabelComponent>(dd.labelEntity)) {
+    reg->GetComponent<TextLabelComponent>(dd.labelEntity).text =
+        (dd.selectedIndex >= 0) ? dd.SelectedLabel() : dd.placeholder;
+  }
+}
+
+void SyncDropdownValueFromString(Registry* reg, const Entity dropdownEntity, const std::string& val) {
+  if (!reg->IsAlive(dropdownEntity) || !reg->HasComponent<UIDropdownComponent>(dropdownEntity)) return;
+  auto& dd = reg->GetComponent<UIDropdownComponent>(dropdownEntity);
+  int matched = -1;
+  for (std::size_t i = 0; i < dd.options.size(); ++i) {
+    const bool isMatch = (dd.options[i].value == val);
+    if (isMatch && matched < 0) matched = static_cast<int>(i);
+    if (reg->IsAlive(dd.options[i].itemEntity) && reg->HasComponent<UIFocusComponent>(dd.options[i].itemEntity)) {
+      reg->GetComponent<UIFocusComponent>(dd.options[i].itemEntity).isChecked = isMatch;
+    }
+  }
+  dd.selectedIndex = matched;
+  if (reg->IsAlive(dd.labelEntity) && reg->HasComponent<TextLabelComponent>(dd.labelEntity)) {
+    reg->GetComponent<TextLabelComponent>(dd.labelEntity).text = (matched >= 0) ? dd.SelectedLabel() : dd.placeholder;
+  }
+}
+
+void DispatchEntityStringCallbacks(const std::shared_ptr<UIViewInstance>& v,
+                                   const std::unordered_map<EcsId, std::vector<sol::protected_function>>& map,
+                                   const Entity entity, const std::string& val, const char* errLabel) {
+  if (!v->IsCurrentlyMounted()) return;
+  const auto it = map.find(entity.id);
+  if (it == map.end()) return;
+  const auto cbs = it->second;
+  for (const auto& cb : cbs) {
+    if (!v->IsCurrentlyMounted()) break;
+    LogIfLuaError(cb(val), errLabel);
+  }
+}
+
+Entity CreateDropdownMenuPortalEntity(const std::shared_ptr<UIViewInstance>& view, const Entity dropdownEntity) {
+  Registry* reg = view->runtime->GetRegistry();
+  const Entity menuEnt = reg->CreateEntity();
+  reg->SetParent(menuEnt, dropdownEntity);
+  UIRectComponent menuRect;
+  menuRect.blocksPointer = true;
+  reg->AddComponent(menuEnt, menuRect);
+  UILayoutBoxComponent menuBox;
+  menuBox.maxHeightUnit = UIUnit::Px;
+  menuBox.maxHeight = 260.0f;
+  reg->AddComponent(menuEnt, menuBox);
+
+  const OssResolvedStyle menuStyle = view->stylesheet.Resolve("DropdownMenu", {}, "", {});
+  UIFlexComponent menuFlex = BuildFlexFromStyle(menuStyle.base, FlexDirection::Column, false);
+  ApplyDefaultPadding(menuFlex, 4.0f, 4.0f);
+  if (menuFlex.gap == 0.0f) menuFlex.gap = 2.0f;
+  reg->AddComponent(menuEnt, menuFlex);
+  reg->AddComponent(menuEnt, UIScrollComponent{});
+  reg->AddComponent(menuEnt, UIClipComponent{});
+  EnsureDefaultWidgetBackground(reg, menuEnt, octarine::Color{22, 20, 32, 248}, octarine::Color{110, 98, 145, 255});
+
+  UIOverlayPortalComponent portal;
+  portal.anchorEntity = dropdownEntity;
+  portal.anchorMode = UIOverlayAnchorMode::BelowOrAbove;
+  portal.matchAnchorWidth = true;
+  portal.overlayLayer = UIOverlayPortalComponent::kDefaultDropdownLayer;
+  portal.offsetY = 2.0f;
+  portal.active = false;
+  reg->AddComponent(menuEnt, portal);
+  return menuEnt;
+}
+
+void ToggleDropdownOpenState(const std::shared_ptr<UIViewInstance>& v, const Entity entity) {
+  Registry* r = v->runtime->GetRegistry();
+  auto* uiButtons = r->TryGet<UIButtonSystem>();
+  if (!uiButtons || !r->IsAlive(entity) || !r->HasComponent<UIDropdownComponent>(entity)) {
+    return;
+  }
+  if (r->GetComponent<UIDropdownComponent>(entity).isOpen) {
+    uiButtons->CloseDropdown(entity, true);
+  } else {
+    uiButtons->OpenDropdown(entity);
+  }
+}
+
+std::string ResolveInitialBoundString(const std::shared_ptr<UIViewInstance>& view, const OxmlNode& node,
+                                      const sol::table& scope, const std::string& bindPath) {
+  if (!bindPath.empty() && view->context.valid()) {
+    return ObjectToString(GetPathValue(view->context, bindPath));
+  }
+  if (node.HasAttr("value")) {
+    return EvalInterpolatedString(*view->runtime->GetLua(), node.GetAttr("value"), scope);
+  }
+  return "";
+}
+
+void RefreshDropdownOptionsFromBinding(const std::shared_ptr<UIViewInstance>& v, const Entity entity,
+                                       const std::string& optionsExpr, const std::string& bindPath,
+                                       const sol::table& scope) {
+  Registry* r = v->runtime->GetRegistry();
+  sol::state& st = *v->runtime->GetLua();
+  const sol::object obj = EvalBindingExpr(st, optionsExpr, scope);
+  if (!obj.is<sol::table>()) return;
+  std::vector<std::pair<std::string, std::string>> specs;
+  AppendDropdownOptionsFromLuaTable(obj.as<sol::table>(), specs);
+  std::string curVal;
+  if (!bindPath.empty() && v->context.valid()) {
+    curVal = ObjectToString(GetPathValue(v->context, bindPath));
+  } else if (r->IsAlive(entity) && r->HasComponent<UIDropdownComponent>(entity)) {
+    curVal = r->GetComponent<UIDropdownComponent>(entity).SelectedValue();
+  }
+  RebuildDropdownOptionEntities(v, entity, specs, curVal);
+}
+
+void RegisterDropdownReactiveBindings(const std::shared_ptr<UIViewInstance>& view, const Entity entity,
+                                      const OxmlNode& node, const sol::table& scope, const std::string& bindPath) {
+  std::weak_ptr<UIViewInstance> weakView = view;
+  if (!bindPath.empty()) {
+    std::unordered_set<std::string> deps;
+    ExtractExprIdentifiers(bindPath, deps);
+    view->AddRefreshFn(
+        [weakView, entity, bindPath]() {
+          auto v = LockActiveView(weakView);
+          if (!v || !v->context.valid()) return;
+          SyncDropdownValueFromString(v->runtime->GetRegistry(), entity,
+                                      ObjectToString(GetPathValue(v->context, bindPath)));
+        },
+        std::move(deps));
+  }
+  std::string optionsExpr;
+  if (node.HasAttr("options") && OxmlParser::IsPureBinding(node.GetAttr("options"), optionsExpr)) {
+    std::unordered_set<std::string> optDeps;
+    ExtractExprIdentifiers(optionsExpr, optDeps);
+    view->AddRefreshFn(
+        [weakView, entity, optionsExpr, bindPath, scope]() {
+          if (auto v = LockActiveView(weakView)) {
+            RefreshDropdownOptionsFromBinding(v, entity, optionsExpr, bindPath, scope);
+          }
+        },
+        std::move(optDeps));
+  }
+}
+
+void ConfigureDropdownEntity(const std::shared_ptr<UIViewInstance>& view, const Entity entity, const OxmlNode& node,
+                             const OssResolvedStyle& resolved, const sol::table& scope) {
+  Registry* reg = view->runtime->GetRegistry();
+  sol::state& lua = *view->runtime->GetLua();
+
+  AttachVisualBackground(reg, entity, node, resolved);
+  EnsureDefaultWidgetBackground(reg, entity, octarine::Color{30, 28, 42, 235}, octarine::Color{96, 88, 128, 255});
+  UIFlexComponent triggerFlex = BuildFlexFromStyle(resolved.base, FlexDirection::Row, false);
+  ApplyDefaultPadding(triggerFlex, 8.0f, 5.0f);
+  reg->AddComponent(entity, triggerFlex);
+
+  const Entity labelEnt = reg->CreateEntity();
+  reg->SetParent(labelEnt, entity);
+  reg->AddComponent(labelEnt, UIRectComponent{});
+  reg->AddComponent(labelEnt, UILayoutBoxComponent{});
+  TextLabelComponent lbl;
+  lbl.fontId = resolved.Get("font", "default");
+  lbl.color = octarine::Color{240, 238, 248, 255};
+  OssParser::ParseColor(resolved.Get("color", resolved.Get("text-color")), lbl.color);
+  reg->AddComponent(labelEnt, lbl);
+
+  const Entity menuEnt = CreateDropdownMenuPortalEntity(view, entity);
+  const std::string bindPath = node.GetAttr("bind-value");
+  const std::string onChangeMethod = node.GetAttr("on-change");
+  const std::string initialVal = ResolveInitialBoundString(view, node, scope, bindPath);
+
+  UIDropdownComponent dd;
+  dd.menuEntity = menuEnt;
+  dd.labelEntity = labelEnt;
+  dd.placeholder = EvalInterpolatedString(lua, node.GetAttr("placeholder", "Select..."), scope);
+  std::weak_ptr<UIViewInstance> weakView = view;
+  dd.onSelectCallback =
+      lua.create_table_with("fn",
+                            [weakView, entity, bindPath, onChangeMethod](int, const std::string& val) {
+                              auto v = weakView.lock();
+                              if (!v) return;
+                              sol::object valObj = sol::make_object(*v->runtime->GetLua(), val);
+                              if (!bindPath.empty() && v->context.valid()) {
+                                SetPathValue(v->context, bindPath, valObj);
+                                v->RefreshKey(LastDotPathSegment(bindPath));
+                              }
+                              v->InvokeController(onChangeMethod, valObj);
+                              DispatchEntityStringCallbacks(v, v->changeCallbacks, entity, val,
+                                                            "UI dropdown on-change");
+                            })
+          .get<sol::protected_function>("fn");
+  reg->AddComponent(entity, std::move(dd));
+
+  RebuildDropdownOptionEntities(view, entity, CollectDropdownOptionSpecs(node, scope, lua), initialVal);
+
+  const bool isDisabled = ParseBoolStr(node.GetAttr("disabled", resolved.Get("disabled", "false")), false);
+  UIButtonComponent btn;
+  btn.isActive = !isDisabled;
+  ApplyButtonInputAttrs(node, btn);
+  ApplyButtonSounds(node, resolved, btn);
+  ApplyButtonFocusAttr(view, node, btn, scope, lua);
+  btn.clickFunction = lua.create_table_with("fn",
+                                            [weakView, entity]() {
+                                              if (auto v = weakView.lock()) ToggleDropdownOpenState(v, entity);
+                                            })
+                          .get<sol::protected_function>("fn");
+  reg->AddComponent(entity, btn);
+  ConfigureInteractiveFocus(reg, entity, node, resolved);
+  SetEntityDisabled(reg, entity, isDisabled);
+  RegisterDropdownReactiveBindings(view, entity, node, scope, bindPath);
+}
+
+void ApplyTextInputValue(Registry* reg, const Entity entity, UITextInputComponent& ti, std::string next) {
+  if (ti.maxLength > 0 && octarine::utf8::CountCodepoints(next) > ti.maxLength) {
+    next = octarine::utf8::TruncateToCodepoints(next, ti.maxLength);
+  }
+  if (ti.value != next) {
+    ti.value = std::move(next);
+    ti.caretBytePos = ti.value.size();
+    ti.ClearSelection();
+    SyncTextInputLabelVisual(reg, entity, ti);
+  }
+}
+
+void AttachTextInputCallbacks(const std::shared_ptr<UIViewInstance>& view, const Entity entity,
+                              const std::string& bindPath, const std::string& onChangeMethod,
+                              const std::string& onSubmitMethod, UITextInputComponent& ti) {
+  sol::state& lua = *view->runtime->GetLua();
+  std::weak_ptr<UIViewInstance> weakView = view;
+  std::function<void(const std::string&)> onChangeFn = [weakView, entity, bindPath,
+                                                        onChangeMethod](const std::string& val) {
+    auto v = weakView.lock();
+    if (!v) return;
+    sol::object valObj = sol::make_object(*v->runtime->GetLua(), val);
+    if (!bindPath.empty() && v->context.valid()) {
+      SetPathValue(v->context, bindPath, valObj);
+      v->RefreshKey(LastDotPathSegment(bindPath));
+    }
+    v->InvokeController(onChangeMethod, valObj);
+    DispatchEntityStringCallbacks(v, v->changeCallbacks, entity, val, "UI text input on-change");
+  };
+  std::function<void(const std::string&)> onSubmitFn = [weakView, entity, onSubmitMethod](const std::string& val) {
+    auto v = weakView.lock();
+    if (!v) return;
+    sol::object valObj = sol::make_object(*v->runtime->GetLua(), val);
+    v->InvokeController(onSubmitMethod, valObj);
+    DispatchEntityStringCallbacks(v, v->submitCallbacks, entity, val, "UI text input on-submit");
+  };
+  ti.onChangeCallback = lua.create_table_with("fn", std::move(onChangeFn)).get<sol::protected_function>("fn");
+  ti.onSubmitCallback = lua.create_table_with("fn", std::move(onSubmitFn)).get<sol::protected_function>("fn");
+}
+
+void ConfigureTextInputEntity(const std::shared_ptr<UIViewInstance>& view, const Entity entity, const OxmlNode& node,
+                              const OssResolvedStyle& resolved, const sol::table& scope) {
+  Registry* reg = view->runtime->GetRegistry();
+  sol::state& lua = *view->runtime->GetLua();
+
+  AttachVisualBackground(reg, entity, node, resolved);
+  EnsureDefaultWidgetBackground(reg, entity, octarine::Color{24, 22, 34, 240}, octarine::Color{96, 88, 128, 255});
+  UIFlexComponent flex = BuildFlexFromStyle(resolved.base, FlexDirection::Row, false);
+  ApplyDefaultPadding(flex, 8.0f, 5.0f);
+  flex.align = FlexAlign::Center;
+  reg->AddComponent(entity, flex);
+
+  const Entity textEnt = reg->CreateEntity();
+  reg->SetParent(textEnt, entity);
+  reg->AddComponent(textEnt, UIRectComponent{});
+  reg->AddComponent(textEnt, UILayoutBoxComponent{});
+  TextLabelComponent lbl;
+  lbl.fontId = resolved.Get("font", "default");
+  lbl.color = octarine::Color{240, 240, 248, 255};
+  OssParser::ParseColor(resolved.Get("color", resolved.Get("text-color")), lbl.color);
+  reg->AddComponent(textEnt, lbl);
+
+  const std::string bindPath = node.GetAttr("bind-value");
+  UITextInputComponent ti;
+  ti.textEntity = textEnt;
+  ti.placeholder = EvalInterpolatedString(lua, node.GetAttr("placeholder"), scope);
+  ti.isReadOnly = ParseBoolStr(node.GetAttr("readonly", "false"), false);
+  ti.isPassword = ParseBoolStr(node.GetAttr("password", "false"), false);
+  ti.textColor = lbl.color;
+  OssParser::ParseColor(resolved.Get("placeholder-color"), ti.placeholderColor);
+  float maxLenF = 0.0f;
+  if (node.HasAttr("max-length") && OssParser::ParseFloat(node.GetAttr("max-length"), maxLenF) && maxLenF > 0.0f) {
+    ti.maxLength = static_cast<std::size_t>(maxLenF);
+  }
+  ti.value = ResolveInitialBoundString(view, node, scope, bindPath);
+  if (ti.maxLength > 0 && octarine::utf8::CountCodepoints(ti.value) > ti.maxLength) {
+    ti.value = octarine::utf8::TruncateToCodepoints(ti.value, ti.maxLength);
+  }
+  ti.caretBytePos = ti.value.size();
+  ti.selectionAnchorBytePos = ti.caretBytePos;
+
+  AttachTextInputCallbacks(view, entity, bindPath, node.GetAttr("on-change"), node.GetAttr("on-submit"), ti);
+  reg->AddComponent(entity, std::move(ti));
+  SyncTextInputLabelVisual(reg, entity, reg->GetComponent<UITextInputComponent>(entity));
+
+  const bool isDisabled = ParseBoolStr(node.GetAttr("disabled", resolved.Get("disabled", "false")), false);
+  UIButtonComponent btn;
+  btn.isActive = !isDisabled;
+  ApplyButtonInputAttrs(node, btn);
+  ApplyButtonSounds(node, resolved, btn);
+  ApplyButtonFocusAttr(view, node, btn, scope, lua);
+  reg->AddComponent(entity, btn);
+  ConfigureInteractiveFocus(reg, entity, node, resolved);
+  SetEntityDisabled(reg, entity, isDisabled);
+
+  if (!bindPath.empty()) {
+    std::weak_ptr<UIViewInstance> weakView = view;
+    std::unordered_set<std::string> deps;
+    ExtractExprIdentifiers(bindPath, deps);
+    view->AddRefreshFn(
+        [weakView, entity, bindPath]() {
+          auto v = LockActiveView(weakView);
+          if (!v || !v->context.valid()) return;
+          Registry* r = v->runtime->GetRegistry();
+          if (!r->IsAlive(entity) || !r->HasComponent<UITextInputComponent>(entity)) return;
+          ApplyTextInputValue(r, entity, r->GetComponent<UITextInputComponent>(entity),
+                              ObjectToString(GetPathValue(v->context, bindPath)));
+        },
+        std::move(deps));
+  }
+}
+
 bool IsEntityVisible(Registry* r, Entity entity) {
   if (!r->IsAlive(entity) || !r->HasComponent<UIRectComponent>(entity)) return false;
   return r->GetComponent<UIRectComponent>(entity).visible;
@@ -2130,31 +2771,52 @@ void AttachRefTextMethods(sol::table& h, const std::weak_ptr<UIViewInstance>& we
   });
 }
 
+void SetRefEntityValue(const std::shared_ptr<UIViewInstance>& v, const Entity entity, const sol::object& valObj) {
+  Registry* r = v->runtime->GetRegistry();
+  if (r->IsAlive(entity) && r->HasComponent<UIDropdownComponent>(entity)) {
+    SyncDropdownValueFromString(r, entity, ObjectToString(valObj));
+    return;
+  }
+  if (r->IsAlive(entity) && r->HasComponent<UITextInputComponent>(entity)) {
+    ApplyTextInputValue(r, entity, r->GetComponent<UITextInputComponent>(entity), ObjectToString(valObj));
+    return;
+  }
+  const float val = ObjectToFloat(valObj, 0.0f);
+  if (const auto sIt = v->sliders.find(entity.id); sIt != v->sliders.end()) {
+    SetSliderValue(v, sIt->second, val, false);
+    return;
+  }
+  if (r->IsAlive(entity) && r->HasComponent<SquarePrimitiveComponent>(entity)) {
+    r->GetComponent<SquarePrimitiveComponent>(entity).fillRatio = std::clamp(val, 0.0f, 1.0f);
+  }
+}
+
+sol::object GetRefEntityValue(const std::shared_ptr<UIViewInstance>& v, const Entity entity) {
+  sol::state& lua = *v->runtime->GetLua();
+  Registry* r = v->runtime->GetRegistry();
+  if (r->IsAlive(entity) && r->HasComponent<UIDropdownComponent>(entity)) {
+    return sol::make_object(lua, r->GetComponent<UIDropdownComponent>(entity).SelectedValue());
+  }
+  if (r->IsAlive(entity) && r->HasComponent<UITextInputComponent>(entity)) {
+    return sol::make_object(lua, r->GetComponent<UITextInputComponent>(entity).value);
+  }
+  if (const auto sIt = v->sliders.find(entity.id); sIt != v->sliders.end()) {
+    return sol::make_object(lua, sIt->second->value);
+  }
+  if (r->IsAlive(entity) && r->HasComponent<SquarePrimitiveComponent>(entity)) {
+    return sol::make_object(lua, r->GetComponent<SquarePrimitiveComponent>(entity).fillRatio);
+  }
+  return sol::make_object(lua, 0.0f);
+}
+
 void AttachRefValueMethods(sol::table& h, const std::weak_ptr<UIViewInstance>& weakView, Entity entity) {
-  h.set_function("set_value", [weakView, entity](const sol::table&, const float val) {
-    auto v = weakView.lock();
-    if (!v) return;
-    if (const auto sIt = v->sliders.find(entity.id); sIt != v->sliders.end()) {
-      SetSliderValue(v, sIt->second, val, false);
-      return;
-    }
-    Registry* r = v->runtime->GetRegistry();
-    if (r->IsAlive(entity) && r->HasComponent<SquarePrimitiveComponent>(entity)) {
-      r->GetComponent<SquarePrimitiveComponent>(entity).fillRatio = std::clamp(val, 0.0f, 1.0f);
-    }
+  h.set_function("set_value", [weakView, entity](const sol::table&, const sol::object& valObj) {
+    if (auto v = weakView.lock()) SetRefEntityValue(v, entity, valObj);
   });
 
-  h.set_function("get_value", [weakView, entity](const sol::table&) -> float {
-    auto v = weakView.lock();
-    if (!v) return 0.0f;
-    if (const auto sIt = v->sliders.find(entity.id); sIt != v->sliders.end()) {
-      return sIt->second->value;
-    }
-    Registry* r = v->runtime->GetRegistry();
-    if (r->IsAlive(entity) && r->HasComponent<SquarePrimitiveComponent>(entity)) {
-      return r->GetComponent<SquarePrimitiveComponent>(entity).fillRatio;
-    }
-    return 0.0f;
+  h.set_function("get_value", [weakView, entity](const sol::table&) -> sol::object {
+    if (auto v = weakView.lock()) return GetRefEntityValue(v, entity);
+    return sol::lua_nil;
   });
 }
 
@@ -2222,6 +2884,8 @@ void RegisterRefEventHandler(const std::shared_ptr<UIViewInstance>& v, Entity en
     } else {
       v->changeCallbacks[entity.id].push_back(fn);
     }
+  } else if (eventName == "submit") {
+    v->submitCallbacks[entity.id].push_back(fn);
   }
 }
 
@@ -2652,9 +3316,9 @@ void ConfigureContainerEntity(const std::shared_ptr<UIViewInstance>& view, Entit
   }
 }
 
-void ConfigureWidgetByTag(const std::shared_ptr<UIViewInstance>& view, Entity entity, const OxmlNode& node,
-                          const OssResolvedStyle& resolved, const sol::table& scope,
-                          std::shared_ptr<RadioGroupState>& currentRadioGroup) {
+void ConfigureWidgetByTag(const std::shared_ptr<UIViewInstance>& view, Entity entity,
+                          const std::optional<Entity>& parent, const OxmlNode& node, const OssResolvedStyle& resolved,
+                          const sol::table& scope, std::shared_ptr<RadioGroupState>& currentRadioGroup) {
   Registry* reg = view->runtime->GetRegistry();
   sol::state& lua = *view->runtime->GetLua();
   if (IsContainerTag(node.tag)) {
@@ -2676,6 +3340,12 @@ void ConfigureWidgetByTag(const std::shared_ptr<UIViewInstance>& view, Entity en
     ConfigureRadioButtonEntity(view, entity, node, resolved, scope, currentRadioGroup);
   } else if (node.tag == "Slider") {
     ConfigureSliderEntity(view, entity, node, resolved, scope);
+  } else if (node.tag == "Tooltip") {
+    ConfigureTooltipEntity(view, entity, parent, node, resolved, scope);
+  } else if (node.tag == "Dropdown" || node.tag == "Select") {
+    ConfigureDropdownEntity(view, entity, node, resolved, scope);
+  } else if (node.tag == "TextInput") {
+    ConfigureTextInputEntity(view, entity, node, resolved, scope);
   }
 }
 
@@ -2718,6 +3388,33 @@ void InstantiateSlotProjection(const std::shared_ptr<UIViewInstance>& view, cons
   }
 }
 
+void AttachCanvasIfRoot(Registry* reg, const Entity entity, const OxmlNode& node, const bool hasParent) {
+  if (node.tag != "Canvas" && hasParent) return;
+  UICanvasComponent canvas(true, 0.0f, 0.0f, 0);
+  if (node.HasAttr("base-layer")) {
+    float bl = 0.0f;
+    if (OssParser::ParseFloat(node.GetAttr("base-layer"), bl)) canvas.baseLayer = static_cast<int>(bl);
+  }
+  reg->AddComponent(entity, canvas);
+}
+
+// NOLINTNEXTLINE(misc-no-recursion)
+void InstantiateChildNodes(const std::shared_ptr<UIViewInstance>& view, const OxmlNode& node, const Entity entity,
+                           const sol::table& scope, const SlotProjection* slotProjection,
+                           const std::shared_ptr<RadioGroupState>& currentRadioGroup) {
+  const bool isDropdown = (node.tag == "Dropdown" || node.tag == "Select");
+  for (const auto& child : node.children) {
+    if (isDropdown && child.tag == "Option") {
+      continue;
+    }
+    if (child.tag == "Slot") {
+      InstantiateSlotProjection(view, child, entity, scope, slotProjection, currentRadioGroup);
+      continue;
+    }
+    InstantiateSingleOrRepeater(view, child, entity, scope, slotProjection, currentRadioGroup);
+  }
+}
+
 // Recursively instantiates an OXML element and its child hierarchy into ECS entities.
 // NOLINTNEXTLINE(misc-no-recursion)
 Entity InstantiateNode(const std::shared_ptr<UIViewInstance>& view, const OxmlNode& node, std::optional<Entity> parent,
@@ -2742,19 +3439,14 @@ Entity InstantiateNode(const std::shared_ptr<UIViewInstance>& view, const OxmlNo
   const auto inlineProps = CollectInlineStyleProps(node, scope, lua);
   const OssResolvedStyle resolved = view->stylesheet.Resolve(node.tag, classes, node.GetAttr("id"), inlineProps);
 
-  if (node.tag == "Canvas" || !parent.has_value()) {
-    UICanvasComponent canvas(true, 0.0f, 0.0f, 0);
-    if (node.HasAttr("base-layer")) {
-      float bl = 0.0f;
-      if (OssParser::ParseFloat(node.GetAttr("base-layer"), bl)) canvas.baseLayer = static_cast<int>(bl);
-    }
-    reg->AddComponent(entity, canvas);
-  }
-
+  AttachCanvasIfRoot(reg, entity, node, parent.has_value());
   AttachCommonComponents(reg, entity, node, resolved);
 
   std::shared_ptr<RadioGroupState> currentRadioGroup = activeRadioGroup;
-  ConfigureWidgetByTag(view, entity, node, resolved, scope, currentRadioGroup);
+  ConfigureWidgetByTag(view, entity, parent, node, resolved, scope, currentRadioGroup);
+  if (node.tag != "Tooltip" && node.HasAttr("tooltip")) {
+    AttachTooltipAttribute(view, entity, node, scope);
+  }
   ApplyResolvedMaterialId(reg, entity, node, resolved);
 
   if (node.HasAttr("ref")) {
@@ -2762,14 +3454,7 @@ Entity InstantiateNode(const std::shared_ptr<UIViewInstance>& view, const OxmlNo
   }
 
   RegisterAttributeBindings(view, entity, node, scope);
-
-  for (const auto& child : node.children) {
-    if (child.tag == "Slot") {
-      InstantiateSlotProjection(view, child, entity, scope, slotProjection, currentRadioGroup);
-      continue;
-    }
-    InstantiateSingleOrRepeater(view, child, entity, scope, slotProjection, currentRadioGroup);
-  }
+  InstantiateChildNodes(view, node, entity, scope, slotProjection, currentRadioGroup);
 
   return entity;
 }

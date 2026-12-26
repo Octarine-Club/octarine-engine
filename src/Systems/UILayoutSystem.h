@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "Components/UIOverlayPortalComponent.h"
 #include "Systems/UILayoutMetrics.h"
 
 class UILayoutSystem {
@@ -41,14 +42,21 @@ class UILayoutSystem {
         ResolveChildren(registry, canvasEntity, canvasRect);
       }
     }
+
+    ResolveOverlayPortals(registry, gameConfig);
   }
 
  private:
   using CanvasQuery = ComponentQuery<UICanvasComponent>;
+  using PortalQuery = ComponentQuery<UIOverlayPortalComponent>;
 
   void EnsureInitialized(Registry* registry) {
-    if (canvasQuery_) return;
-    canvasQuery_ = registry->CreateQuery<UICanvasComponent>();
+    if (!canvasQuery_) {
+      canvasQuery_ = registry->CreateQuery<UICanvasComponent>();
+    }
+    if (!portalQuery_) {
+      portalQuery_ = registry->CreateQuery<UIOverlayPortalComponent>();
+    }
   }
 
   static UILayoutBoxComponent ScaledBox(UILayoutBoxComponent box, const float uiScale) {
@@ -91,7 +99,12 @@ class UILayoutSystem {
            registry->HasComponent<UIFlexComponent>(entity) || registry->HasComponent<TextLabelComponent>(entity) ||
            registry->HasComponent<SquarePrimitiveComponent>(entity) ||
            registry->HasComponent<SpriteComponent>(entity) || registry->HasComponent<UIButtonComponent>(entity) ||
-           registry->HasComponent<UICanvasComponent>(entity);
+           registry->HasComponent<UICanvasComponent>(entity) ||
+           registry->HasComponent<UIOverlayPortalComponent>(entity);
+  }
+
+  static bool IsOverlayPortal(Registry* registry, const Entity entity) {
+    return registry->HasComponent<UIOverlayPortalComponent>(entity);
   }
 
   static bool IsEntityVisible(Registry* registry, const Entity entity) {
@@ -272,7 +285,7 @@ class UILayoutSystem {
     size_t lines = 0;
     outVisCount = 0;
     registry->ForEachChild(entity, [&](const Entity child) {
-      if (!IsEntityVisible(registry, child)) return;
+      if (!IsEntityVisible(registry, child) || IsOverlayPortal(registry, child)) return;
       ++outVisCount;
       const float cCross = MeasureNodeNaturalAxis(registry, child, !isRow) + MarginCross(registry, child, isRow);
       lineMax = std::max(lineMax, cCross);
@@ -308,7 +321,7 @@ class UILayoutSystem {
     size_t lines = 0;
     outVisCount = 0;
     registry->ForEachChild(entity, [&](const Entity child) {
-      if (!IsEntityVisible(registry, child)) return;
+      if (!IsEntityVisible(registry, child) || IsOverlayPortal(registry, child)) return;
       ++outVisCount;
       const float cMain = MeasureNodeNaturalAxis(registry, child, isRow) + MarginMain(registry, child, isRow);
       const float cCross = MeasureNodeNaturalAxis(registry, child, !isRow) + MarginCross(registry, child, isRow);
@@ -344,7 +357,7 @@ class UILayoutSystem {
     outVisCount = 0;
     float accum = 0.0f;
     registry->ForEachChild(entity, [&](const Entity child) {
-      if (!IsEntityVisible(registry, child)) return;
+      if (!IsEntityVisible(registry, child) || IsOverlayPortal(registry, child)) return;
       ++outVisCount;
       const float childSize =
           MeasureNodeNaturalAxis(registry, child, isHorizontal) + MarginMain(registry, child, isHorizontal);
@@ -720,6 +733,7 @@ class UILayoutSystem {
 
   void CollectVisibleFlexChildren(Registry* registry, const Entity parent, std::vector<Entity>& outChildren) const {
     registry->ForEachChild(parent, [&](const Entity child) {
+      if (IsOverlayPortal(registry, child)) return;
       if (IsEntityVisible(registry, child)) {
         outChildren.push_back(child);
       } else {
@@ -859,6 +873,7 @@ class UILayoutSystem {
         continue;
       }
       registry->ForEachChild(parent, [&](const Entity child) {
+        if (IsOverlayPortal(registry, child)) return;
         if (!IsEntityVisible(registry, child)) {
           MarkSubtreeHidden(registry, child);
           return;
@@ -870,11 +885,147 @@ class UILayoutSystem {
     }
   }
 
+  [[nodiscard]] bool IsPortalAnchorValidAndVisible(Registry* registry, const UIOverlayPortalComponent& portal,
+                                                   UIRectComponent& outAnchorRect) const {
+    if (portal.anchorEntity.GetId() == static_cast<std::uint32_t>(-1)) {
+      return false;
+    }
+    if (!registry->IsAlive(portal.anchorEntity) || !registry->HasComponent<UIRectComponent>(portal.anchorEntity)) {
+      return false;
+    }
+    outAnchorRect = registry->GetComponent<UIRectComponent>(portal.anchorEntity);
+    return outAnchorRect.visible;
+  }
+
+  void ComputePortalSize(Registry* registry, const Entity portalEntity, const UIOverlayPortalComponent& portal,
+                         const bool hasAnchor, const UIRectComponent& anchorRect, const float maxW, const float maxH,
+                         float& outW, float& outH) const {
+    float w = MeasureNodeNaturalAxis(registry, portalEntity, true);
+    if (portal.matchAnchorWidth && hasAnchor) {
+      w = std::max(w, anchorRect.Width());
+    }
+    if (w <= 0.0f) {
+      w = hasAnchor ? std::max(80.0f * ui_scale_, anchorRect.Width()) : (120.0f * ui_scale_);
+    }
+    w = ClampBoxAxis(registry, portalEntity, true, w, maxW);
+    outW = std::clamp(w, 1.0f, maxW);
+
+    float h = MeasureNodeNaturalAxis(registry, portalEntity, false);
+    if (h <= 0.0f) {
+      h = 32.0f * ui_scale_;
+    }
+    h = ClampBoxAxis(registry, portalEntity, false, h, maxH);
+    outH = std::clamp(h, 1.0f, maxH);
+  }
+
+  void ComputePortalPosition(const UIOverlayPortalComponent& portal, const bool hasAnchor,
+                             const UIRectComponent& anchorRect, const float w, const float h, const float vpW,
+                             const float vpH, float& outX, float& outY) const {
+    const float margin = std::max(0.0f, portal.viewportMargin * ui_scale_);
+    const float ox = portal.offsetX * ui_scale_;
+    const float oy = portal.offsetY * ui_scale_;
+    float x = ox;
+    float y = oy;
+
+    if (portal.anchorMode == UIOverlayAnchorMode::BelowOrAbove && hasAnchor) {
+      x = anchorRect.left + ox;
+      y = anchorRect.bottom + oy;
+      if (y + h > vpH - margin && (anchorRect.top - oy - h) >= margin) {
+        y = anchorRect.top - oy - h;
+      }
+    } else if (portal.anchorMode == UIOverlayAnchorMode::NearPointerOrAnchor) {
+      if (portal.usePointerAnchor) {
+        x = portal.pointerX + ox;
+        y = portal.pointerY + oy;
+      } else if (hasAnchor) {
+        x = anchorRect.left + ox;
+        y = anchorRect.bottom + oy;
+        if (y + h > vpH - margin && (anchorRect.top - oy - h) >= margin) {
+          y = anchorRect.top - oy - h;
+        }
+      }
+    }
+
+    const float maxX = std::max(margin, vpW - margin - w);
+    const float maxY = std::max(margin, vpH - margin - h);
+    outX = std::clamp(x, margin, maxX);
+    outY = std::clamp(y, margin, maxY);
+  }
+
+  void ResolveSingleOverlayPortal(Registry* registry, const Entity portalEntity, const UIOverlayPortalComponent& portal,
+                                  const float vpW, const float vpH) const {
+    if (!portal.active || !IsEntityVisible(registry, portalEntity)) {
+      MarkSubtreeHidden(registry, portalEntity);
+      return;
+    }
+
+    UIRectComponent anchorRect{};
+    const bool hasAnchor = IsPortalAnchorValidAndVisible(registry, portal, anchorRect);
+    if (portal.anchorEntity.GetId() != static_cast<std::uint32_t>(-1) && !hasAnchor) {
+      MarkSubtreeHidden(registry, portalEntity);
+      return;
+    }
+
+    const float margin = std::max(0.0f, portal.viewportMargin * ui_scale_);
+    const float maxW = std::max(1.0f, vpW - 2.0f * margin);
+    const float maxH = std::max(1.0f, vpH - 2.0f * margin);
+    float w = 0.0f;
+    float h = 0.0f;
+    ComputePortalSize(registry, portalEntity, portal, hasAnchor, anchorRect, maxW, maxH, w, h);
+
+    float x = 0.0f;
+    float y = 0.0f;
+    ComputePortalPosition(portal, hasAnchor, anchorRect, w, h, vpW, vpH, x, y);
+
+    UIRectComponent portalRect{x, y, x + w, y + h, portal.overlayLayer};
+    portalRect.clipId = 0;  // Never inherit ancestor clip rect
+    portalRect.visible = true;
+    if (registry->HasComponent<UIZIndexComponent>(portalEntity)) {
+      portalRect.layer += registry->GetComponent<UIZIndexComponent>(portalEntity).z;
+    }
+    portalRect = SnapRect(portalRect);
+
+    UIRectComponent childParentRect = portalRect;
+    if (registry->HasComponent<UIClipComponent>(portalEntity)) {
+      auto& clip = registry->GetComponent<UIClipComponent>(portalEntity);
+      if (clip.enabled) {
+        SDL_Rect selfRect{static_cast<int>(std::floor(portalRect.left)), static_cast<int>(std::floor(portalRect.top)),
+                          std::max(0, static_cast<int>(std::ceil(portalRect.Width()))),
+                          std::max(0, static_cast<int>(std::ceil(portalRect.Height())))};
+        clip.resolvedClip = selfRect;
+        if (auto* rq = registry->TryGet<RenderQueue>()) {
+          clip.clipId = rq->RegisterClipRect(selfRect);
+          childParentRect.clipId = clip.clipId;
+        }
+        childParentRect.layer += 1;
+      }
+    }
+
+    WriteRect(registry, portalEntity, portalRect);
+    ResolveChildren(registry, portalEntity, childParentRect);
+  }
+
+  void ResolveOverlayPortals(Registry* registry, const GameConfig& gameConfig) const {
+    if (!portalQuery_) return;
+    portalQuery_->Update();
+    const float vpW = static_cast<float>(std::max(1, gameConfig.windowWidth));
+    const float vpH = static_cast<float>(std::max(1, gameConfig.windowHeight));
+    portals_scratch_.clear();
+    portalQuery_->ForEach([&](const Entity entity, const UIOverlayPortalComponent& portal) {
+      portals_scratch_.emplace_back(entity, portal);
+    });
+    for (const auto& [entity, portal] : portals_scratch_) {
+      ResolveSingleOverlayPortal(registry, entity, portal, vpW, vpH);
+    }
+  }
+
   std::unique_ptr<CanvasQuery> canvasQuery_{};
+  std::unique_ptr<PortalQuery> portalQuery_{};
   mutable float ui_scale_ = 1.0f;
   mutable std::uint64_t frame_gen_ = 0;
   mutable std::unordered_map<std::uint64_t, std::uint64_t> resolved_frame_{};
   mutable std::vector<std::pair<Entity, UIRectComponent>> canvases_scratch_{};
+  mutable std::vector<std::pair<Entity, UIOverlayPortalComponent>> portals_scratch_{};
   mutable std::vector<std::pair<Entity, UIRectComponent>> pending_scratch_{};
   mutable std::vector<Entity> hidden_stack_scratch_{};
   mutable std::vector<Entity> flex_children_scratch_{};

@@ -433,7 +433,9 @@
         "BoxColliderComponent",
         "UIFocusComponent",
         "UIRectComponent",
-        "UIScrollComponent"
+        "UIScrollComponent",
+        "UITooltipComponent",
+        "UIDropdownComponent"
       ],
       "emits": [
         "AudioPlayEvent"
@@ -443,6 +445,8 @@
         "KeyInputEvent",
         "MouseInputEvent",
         "MouseWheelEvent",
+        "TextEditingEvent",
+        "TextInputEvent",
         "WindowLifecycleEvent"
       ],
       "lua_surface": false
@@ -463,7 +467,8 @@
       "tier": "bulk",
       "setup_order": 17,
       "queried_components": [
-        "UICanvasComponent"
+        "UICanvasComponent",
+        "UIOverlayPortalComponent"
       ],
       "emits": [],
       "subscribes": [],

@@ -35,7 +35,7 @@
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 413
+          "line": 643
         }
       ],
       "subscribe_sites": [
@@ -114,7 +114,7 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 823
+          "line": 863
         },
         {
           "file": "src/Systems/InputRecorder.cpp",
@@ -133,7 +133,7 @@
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 59,
+          "line": 67,
           "owner": "UIButtonSystem"
         }
       ]
@@ -163,7 +163,7 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 750
+          "line": 767
         },
         {
           "file": "src/Systems/InputRecorder.cpp",
@@ -178,7 +178,7 @@
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 57,
+          "line": 65,
           "owner": "UIButtonSystem"
         }
       ]
@@ -196,11 +196,11 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 762
+          "line": 802
         },
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 777
+          "line": 817
         },
         {
           "file": "src/Systems/InputRecorder.cpp",
@@ -219,7 +219,7 @@
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 55,
+          "line": 63,
           "owner": "UIButtonSystem"
         }
       ]
@@ -241,7 +241,7 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 788
+          "line": 828
         },
         {
           "file": "src/Systems/InputRecorder.cpp",
@@ -256,7 +256,31 @@
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 61,
+          "line": 69,
+          "owner": "UIButtonSystem"
+        }
+      ]
+    },
+    {
+      "name": "TextInputEvent",
+      "kind": "struct",
+      "source": "src/Events/TextInputEvent.h",
+      "fields": [
+        {
+          "type": "std::string",
+          "name": "text"
+        }
+      ],
+      "emit_sites": [
+        {
+          "file": "src/Engine/FrameLoop.cpp",
+          "line": 778
+        }
+      ],
+      "subscribe_sites": [
+        {
+          "file": "src/Systems/UIButtonSystem.h",
+          "line": 73,
           "owner": "UIButtonSystem"
         }
       ]
@@ -290,11 +314,11 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 880
+          "line": 920
         },
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 935
+          "line": 975
         }
       ],
       "subscribe_sites": [
@@ -305,7 +329,7 @@
         },
         {
           "file": "src/Systems/UIButtonSystem.h",
-          "line": 63,
+          "line": 71,
           "owner": "UIButtonSystem"
         }
       ]

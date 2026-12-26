@@ -15,6 +15,7 @@
 #include "AssetManager/AssetHotReload.h"
 #include "AssetManager/AssetManager.h"
 #include "Audio/AudioTrackCache.h"
+#include "Components/UITextInputComponent.h"
 #include "Components/ViewportInfo.h"
 #include "ECS/Registry.h"
 #include "Engine/EngineRuntime.h"
@@ -25,6 +26,7 @@
 #include "Events/KeyInputEvent.h"
 #include "Events/MouseInputEvent.h"
 #include "Events/MouseWheelEvent.h"
+#include "Events/TextInputEvent.h"
 #include "Events/WindowLifecycleEvent.h"
 #include "Game/EngineContext.h"
 #include "Game/Game.h"
@@ -454,6 +456,10 @@ bool FrameLoop::TryToggleDebugGui(const SDL_KeyboardEvent& key) {
   if (!game_->IsDevMode() && !game_->IsUiPreviewMode()) {
     return false;
   }
+  if (const auto* uiButtons = registry_->TryGet<UIButtonSystem>();
+      uiButtons != nullptr && uiButtons->HasActiveTextInput()) {
+    return false;
+  }
   auto& opts = registry_->Get<GameConfig>().GetEngineOptions();
   // Only suppress on WantTextInput while ImGui is visible; NewFrame() is skipped while hidden,
   // so a stale WantTextInput flag must not block re-opening the overlay.
@@ -577,6 +583,12 @@ void FrameLoop::ProcessInput() {
 #endif
       case SDL_EVENT_KEY_UP:
         DispatchKeyInput(event.key);
+        break;
+      case SDL_EVENT_TEXT_INPUT:
+        DispatchTextInput(event.text);
+        break;
+      case SDL_EVENT_TEXT_EDITING:
+        DispatchTextEditing(event.edit);
         break;
       case SDL_EVENT_MOUSE_BUTTON_DOWN:
       case SDL_EVENT_MOUSE_BUTTON_UP:
@@ -747,7 +759,35 @@ void FrameLoop::DispatchKeyInput(const SDL_KeyboardEvent& keyEvent) {
   }
   SDL_KeyboardEvent copy = keyEvent;
   KeyInputEvent keyInputEvent = GetKeyInputEvent(&copy);
+  if (auto* uiButtons = registry_ ? registry_->TryGet<UIButtonSystem>() : nullptr;
+      uiButtons != nullptr && uiButtons->HasActiveTextInput()) {
+    uiButtons->HandleTextInputKey(keyInputEvent);
+    return;
+  }
   event_bus_->EmitEvent<KeyInputEvent>(keyInputEvent);
+}
+
+void FrameLoop::DispatchTextInput(const SDL_TextInputEvent& textEvent) {
+  if (event_bus_ == nullptr || textEvent.text == nullptr || textEvent.text[0] == '\0') {
+    return;
+  }
+  if (const auto* recorder = registry_ ? registry_->TryGet<InputRecorder>() : nullptr;
+      recorder != nullptr && recorder->ShouldSuppressLiveInput()) {
+    return;
+  }
+  event_bus_->EmitEvent<TextInputEvent>(std::string(textEvent.text));
+}
+
+void FrameLoop::DispatchTextEditing(const SDL_TextEditingEvent& editEvent) {
+  if (event_bus_ == nullptr) {
+    return;
+  }
+  if (const auto* recorder = registry_ ? registry_->TryGet<InputRecorder>() : nullptr;
+      recorder != nullptr && recorder->ShouldSuppressLiveInput()) {
+    return;
+  }
+  event_bus_->EmitEvent<TextEditingEvent>(editEvent.text != nullptr ? std::string(editEvent.text) : std::string{},
+                                          editEvent.start, editEvent.length);
 }
 
 void FrameLoop::DispatchMouseButtonInput(const SDL_MouseButtonEvent& buttonEvent) {
@@ -1058,6 +1098,9 @@ bool FrameLoop::CheckSceneSwapReset() {
   if (clearGen != last_clear_generation_) {
     last_clear_generation_ = clearGen;
     ResetAccumulator();
+    if (auto* uiButtons = registry_->TryGet<UIButtonSystem>()) {
+      uiButtons->OnSceneUnload();
+    }
     return true;
   }
   return false;
@@ -1250,6 +1293,7 @@ void FrameLoop::PrepareFrameContext(const EngineOptions& options, const float cl
   }
   if (auto* uiButtons = registry_->TryGet<UIButtonSystem>()) {
     uiButtons->TickAnalogNavigation(clampedFrameDt);
+    uiButtons->TickWidgets(clampedFrameDt);
   }
   if (registry_ != nullptr) {
     game_module::InvokeOnFrameTick(*registry_, clampedFrameDt);

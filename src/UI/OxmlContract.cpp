@@ -58,8 +58,9 @@ bool IsIdentChar(const char c) {
 
 bool IsBuiltInOxmlTag(std::string_view tag) {
   static const std::unordered_set<std::string_view> kBuiltInTags = {
-      "Canvas", "Panel", "Box",    "Row",         "Column", "Grid",        "ScrollView", "RadioGroup",
-      "Label",  "Image", "Button", "ProgressBar", "Toggle", "RadioButton", "Slider",     "Slot",
+      "Canvas",     "Panel", "Box",     "Row",      "Column",      "Grid",   "ScrollView",
+      "RadioGroup", "Label", "Image",   "Button",   "ProgressBar", "Toggle", "RadioButton",
+      "Slider",     "Slot",  "Tooltip", "Dropdown", "Select",      "Option", "TextInput",
   };
   return kBuiltInTags.contains(tag);
 }
@@ -73,18 +74,18 @@ bool IsColorAttrName(std::string_view attr) {
 }
 
 std::string DetectUnsupportedEventAttr(std::string_view attr) {
-  if (attr == "on-click" || attr == "on-change" || attr == "on-focus") {
+  if (attr == "on-click" || attr == "on-change" || attr == "on-focus" || attr == "on-submit") {
     return "";
   }
   if (attr.starts_with("on-")) {
-    return "Use supported event attributes: on-click, on-change, or on-focus";
+    return "Use supported event attributes: on-click, on-change, on-focus, or on-submit";
   }
   static const std::unordered_set<std::string_view> kTypoEvents = {
       "onclick", "onchange", "onfocus", "onblur", "onsubmit", "onhover",
       "onClick", "onChange", "onFocus", "onBlur", "onSubmit", "onHover",
   };
   if (kTypoEvents.contains(attr)) {
-    return "Use hyphenated event attributes: on-click, on-change, or on-focus";
+    return "Use hyphenated event attributes: on-click, on-change, on-focus, or on-submit";
   }
   return "";
 }
@@ -489,6 +490,38 @@ std::vector<std::string> CollectRadioOptions(const OxmlNode& radioGroupNode) {
   return opts;
 }
 
+void AppendUniqueDropdownOption(std::vector<std::string>& opts, std::string item) {
+  if (!item.empty() && std::ranges::find(opts, item) == opts.end()) {
+    opts.push_back(std::move(item));
+  }
+}
+
+void AppendCommaSeparatedDropdownOptions(std::vector<std::string>& opts, const std::string& rawOpts) {
+  if (OxmlParser::ContainsBinding(rawOpts)) return;
+  std::size_t start = 0;
+  while (start < rawOpts.size()) {
+    std::size_t comma = rawOpts.find(',', start);
+    if (comma == std::string::npos) comma = rawOpts.size();
+    AppendUniqueDropdownOption(opts, TrimCopy(std::string_view(rawOpts).substr(start, comma - start)));
+    start = comma + 1;
+  }
+}
+
+std::vector<std::string> CollectDropdownOptions(const OxmlNode& dropdownNode) {
+  std::vector<std::string> opts;
+  for (const auto& child : dropdownNode.children) {
+    if (child.tag != "Option") continue;
+    const std::string opt = child.GetAttr("value", child.GetAttr("text", TrimCopy(child.innerText)));
+    if (!OxmlParser::ContainsBinding(opt)) {
+      AppendUniqueDropdownOption(opts, opt);
+    }
+  }
+  if (opts.empty() && dropdownNode.HasAttr("options")) {
+    AppendCommaSeparatedDropdownOptions(opts, dropdownNode.GetAttr("options"));
+  }
+  return opts;
+}
+
 void PopulateSliderRangeMeta(const OxmlNode& node, ExprFieldMeta& meta) {
   meta.type = ContractFieldType::Number;
   meta.sampleHint = "slider";
@@ -516,6 +549,13 @@ void InspectBindValueAttr(ContractBuilder& builder, const OxmlNode& node, const 
     meta.type = ContractFieldType::String;
     meta.sampleHint = "radio";
     meta.radioOptions = CollectRadioOptions(node);
+  } else if (node.tag == "Dropdown" || node.tag == "Select") {
+    meta.type = ContractFieldType::String;
+    meta.sampleHint = "dropdown";
+    meta.radioOptions = CollectDropdownOptions(node);
+  } else if (node.tag == "TextInput") {
+    meta.type = ContractFieldType::String;
+    meta.sampleHint = "text_input";
   } else {
     meta.type = ContractFieldType::String;
   }
@@ -573,6 +613,31 @@ std::string InferBuiltInAttrHint(const OxmlNode& node, const std::string& attr) 
   return "";
 }
 
+bool TryInspectBoundWidgetAttr(ContractBuilder& builder, const OxmlNode& node, const std::string& attr,
+                               const std::string& val, const InspectScope& scope) {
+  if (attr == "style") {
+    RecordInlineStyleBindings(builder, val, scope, node.line);
+    return true;
+  }
+  if ((node.tag == "Dropdown" || node.tag == "Select") && attr == "options") {
+    RecordInterpolatedBindings(builder, val, scope, ContractFieldType::Array, "dropdown_options", false, node.line);
+    return true;
+  }
+  if (node.tag == "ProgressBar" && attr == "value") {
+    RecordInterpolatedBindings(builder, val, scope, ContractFieldType::Number, "progress", false, node.line);
+    return true;
+  }
+  if (node.tag == "Slider" && attr == "value") {
+    InspectSliderValueAttr(builder, node, val, scope);
+    return true;
+  }
+  if (attr == "material-id" || attr == "material" || attr == "text-material-id") {
+    RecordInterpolatedBindings(builder, val, scope, ContractFieldType::Number, "material", false, node.line);
+    return true;
+  }
+  return false;
+}
+
 void InspectSingleBuiltInAttr(ContractBuilder& builder, const OxmlNode& node, const std::string& attr,
                               const std::string& val, const InspectScope& scope) {
   if (attr == "each" || attr == "item-key" || attr == "id" || attr == "slot" || attr == "name") return;
@@ -581,7 +646,7 @@ void InspectSingleBuiltInAttr(ContractBuilder& builder, const OxmlNode& node, co
     builder.out.unsupportedAttrs.push_back(UnsupportedAttrRef{node.tag, attr, sug, node.line});
     return;
   }
-  if (attr == "on-click" || attr == "on-change" || attr == "on-focus") {
+  if (attr == "on-click" || attr == "on-change" || attr == "on-focus" || attr == "on-submit") {
     builder.AddCallback(attr, val, node.line);
     return;
   }
@@ -590,22 +655,7 @@ void InspectSingleBuiltInAttr(ContractBuilder& builder, const OxmlNode& node, co
     return;
   }
   if (!OxmlParser::ContainsBinding(val)) return;
-  if (attr == "style") {
-    RecordInlineStyleBindings(builder, val, scope, node.line);
-    return;
-  }
-  if (node.tag == "ProgressBar" && attr == "value") {
-    RecordInterpolatedBindings(builder, val, scope, ContractFieldType::Number, "progress", false, node.line);
-    return;
-  }
-  if (node.tag == "Slider" && attr == "value") {
-    InspectSliderValueAttr(builder, node, val, scope);
-    return;
-  }
-  if (attr == "material-id" || attr == "material" || attr == "text-material-id") {
-    RecordInterpolatedBindings(builder, val, scope, ContractFieldType::Number, "material", false, node.line);
-    return;
-  }
+  if (TryInspectBoundWidgetAttr(builder, node, attr, val, scope)) return;
   RecordInterpolatedBindings(builder, val, scope, ContractFieldType::String, InferBuiltInAttrHint(node, attr), false,
                              node.line);
 }

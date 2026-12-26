@@ -219,6 +219,7 @@ set(OCTARINE_ENGINE_TEST_FILES
         ShaderPipelineTest.cpp
         TilemapSystemTest.cpp
         UILayoutTest.cpp
+        UIWidgetsTest.cpp
         DebugMenuRegistryTest.cpp
         DebugThemeTest.cpp
         EngineIconTest.cpp
