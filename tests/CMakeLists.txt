@@ -265,11 +265,18 @@ set(_octarine_shipped_test_sources
         "${PROJECT_SOURCE_DIR}/src/AssetManager/FontStore.cpp"
         "${PROJECT_SOURCE_DIR}/src/AssetManager/GlyphAtlas.cpp"
         "${PROJECT_SOURCE_DIR}/src/AssetManager/TextureStore.cpp"
+        "${PROJECT_SOURCE_DIR}/src/ECS/Registry.cpp"
         "${PROJECT_SOURCE_DIR}/src/Engine/EngineRuntime.cpp"
         "${PROJECT_SOURCE_DIR}/src/Game/GameConfig.cpp"
+        "${PROJECT_SOURCE_DIR}/src/General/FileSandbox.cpp"
         "${PROJECT_SOURCE_DIR}/src/General/IniParser.cpp"
         "${PROJECT_SOURCE_DIR}/src/General/Logger.cpp"
         "${PROJECT_SOURCE_DIR}/src/General/LuaEscape.cpp"
+        "${PROJECT_SOURCE_DIR}/src/Lua/Particles/ParticlePresetLoader.cpp"
+        "${PROJECT_SOURCE_DIR}/src/Renderer/MaterialRegistry.cpp"
+        "${PROJECT_SOURCE_DIR}/src/Renderer/ShaderReflection.cpp"
+        "${PROJECT_SOURCE_DIR}/src/Systems/Particles/ParticleEffectDef.cpp"
+        "${PROJECT_SOURCE_DIR}/src/Systems/Particles/ParticleWorld.cpp"
 )
 if (UNIX AND NOT APPLE AND NOT ANDROID)
     list(APPEND _octarine_shipped_test_sources "${PROJECT_SOURCE_DIR}/src/General/SDL3_Linux_Stubs.cpp")
@@ -308,7 +315,7 @@ target_link_libraries(octarine_assets_shipped_test PUBLIC
         $<IF:$<TARGET_EXISTS:SDL3_mixer::SDL3_mixer>,SDL3_mixer::SDL3_mixer,SDL3_mixer::SDL3_mixer-static>
         $<IF:$<TARGET_EXISTS:SDL3_image::SDL3_image-shared>,SDL3_image::SDL3_image-shared,SDL3_image::SDL3_image-static>
 )
-target_link_libraries(octarine_assets_shipped_test PRIVATE spdlog::spdlog)
+target_link_libraries(octarine_assets_shipped_test PRIVATE spdlog::spdlog nlohmann_json::nlohmann_json)
 
 octarine_add_test(OctarineShippedPakSmokeTest ShippedPakSmokeTest
         SOURCES ShippedPakSmokeTest.cpp
