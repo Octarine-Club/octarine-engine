@@ -702,6 +702,19 @@ bool ApplyProjectWindowIcon(Registry& registry, const GameConfig& gameConfig, En
 #endif
   return false;
 }
+
+void ApplyPostWindowCreationSettings(Registry& registry, const GameConfig& gameConfig, EngineRuntime& runtime,
+                                     const bool headless, const bool hasProjectIcon) {
+  if (headless) {
+    return;
+  }
+  if (runtime.SdlRenderer() != nullptr) {
+    Renderer::ApplyVSync(runtime.SdlRenderer(), gameConfig.GetEngineOptions().vsync);
+  }
+  if (hasProjectIcon && !ApplyProjectWindowIcon(registry, gameConfig, runtime, headless)) {
+    runtime.ApplyDefaultWindowIcon();
+  }
+}
 }  // namespace
 
 bool Game::CreateWindowAndScene(bool projectLoaded) {
@@ -739,12 +752,7 @@ bool Game::CreateWindowAndScene(bool projectLoaded) {
     return false;
   }
 
-  if (!headless_ && runtime_.SdlRenderer() != nullptr) {
-    Renderer::ApplyVSync(runtime_.SdlRenderer(), gameConfig.GetEngineOptions().vsync);
-  }
-  if (hasProjectIcon && !ApplyProjectWindowIcon(*registry_, gameConfig, runtime_, headless_) && !headless_) {
-    runtime_.ApplyDefaultWindowIcon();
-  }
+  ApplyPostWindowCreationSettings(*registry_, gameConfig, runtime_, headless_, hasProjectIcon);
 
   if (!renderer_->CreateScene(runtime_.SdlRenderer(), gameConfig.windowWidth, gameConfig.windowHeight)) {
     SetFatalErrorMessage("Graphics Initialization Error",
