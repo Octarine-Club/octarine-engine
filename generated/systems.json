@@ -189,9 +189,7 @@
       "source": "src/Systems/ParticleSimulationSystem.h",
       "tier": "bulk",
       "setup_order": 15,
-      "queried_components": [
-        "ParticleEmitterComponent"
-      ],
+      "queried_components": [],
       "emits": [],
       "subscribes": [],
       "lua_surface": false

@@ -240,7 +240,9 @@ set(OCTARINE_LUA_SOURCES
         Lua/Bindings/RegisterRenderBindings.cpp
         Lua/Bindings/RegisterPhysicsAudioScriptBindings.cpp
         Lua/Bindings/RegisterUIBindings.cpp
+        Lua/HotReload/ParticleEffectHotReload.cpp
         Lua/HotReload/ScriptHotReload.cpp
+        Lua/Particles/ParticlePresetLoader.cpp
         Lua/Modules/AssetsModuleLuaBinding.cpp
         Lua/Modules/AudioModuleLuaBinding.cpp
         Lua/Modules/DevModuleLuaBinding.cpp

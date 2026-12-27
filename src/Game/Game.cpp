@@ -66,6 +66,7 @@
 #include "Engine/GameModuleHooks.h"
 #include "Lua/Bindings/InputSystemLuaBinding.h"
 #include "Lua/Bindings/LuaSystemRegistry.h"
+#include "Lua/HotReload/ParticleEffectHotReload.h"
 #include "Lua/HotReload/ScriptHotReload.h"
 #include "Lua/LuaApiManifest.h"
 #include "Lua/LuaEntityLoader.h"
@@ -81,6 +82,7 @@
 #include "Systems/LifetimeSystem.h"
 #include "Systems/OffScreenDespawnSystem.h"
 #include "Systems/ParticleSimulationSystem.h"
+#include "Systems/Particles/ParticleWorld.h"
 #include "Systems/RenderCapsulePrimitiveSystem.h"
 #include "Systems/RenderCirclePrimitiveSystem.h"
 #include "Systems/RenderColorGridSystem.h"
@@ -838,9 +840,16 @@ void ReleaseRegistryLuaOwnedState(Registry& registry) {
   if (auto* inputSystem = registry.TryGet<InputSystem>()) {
     inputSystem->ResetLuaState();
   }
-  if (auto* particlePool = registry.TryGet<ParticlePool>()) {
-    particlePool->ClearAll();
+  if (auto* particleWorld = registry.TryGet<octarine::particles::ParticleWorld>()) {
+    particleWorld->ClearActive();
+    particleWorld->ClearAttractors();
+    particleWorld->Effects().ClearSceneScoped();
   }
+#ifndef OCTARINE_SHIPPED
+  if (auto* particleHotReload = registry.TryGet<octarine::particles::ParticleEffectHotReload>()) {
+    particleHotReload->Clear();
+  }
+#endif
   if (auto* cameraShake = registry.TryGet<CameraShakeState>()) {
     cameraShake->Reset();
   }
@@ -1070,6 +1079,9 @@ void RegisterEventAndHotReloadSingletons(Registry& registry, const std::unique_p
   registry.Set<ScriptHotReload>(ScriptHotReload());
   registry.Set<AssetHotReload>(AssetHotReload());
   registry.Set<ShaderHotReload>(ShaderHotReload());
+#ifndef OCTARINE_SHIPPED
+  registry.Set<octarine::particles::ParticleEffectHotReload>(octarine::particles::ParticleEffectHotReload());
+#endif
 }
 
 #ifndef OCTARINE_SHIPPED
@@ -1344,7 +1356,7 @@ void Game::RegisterRenderAndAudioSystems(const SystemId scriptSystemId) {
       registry_->RegisterSystem<GlobalTransformComponent, RigidBodyComponent, AudioSourceComponent, AudioSinkComponent>(
           DopplerSystem());
   CameraShakeState::Ensure(*registry_);
-  ParticlePool::Ensure(*registry_);
+  octarine::particles::ParticleWorld::Ensure(*registry_);
   InputRecorder::Ensure(*registry_);
 
   auto cameraFollow = registry_->RegisterSystem<PositionComponent, CameraFollowComponent>(CameraFollowSystem());

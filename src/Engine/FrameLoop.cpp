@@ -37,6 +37,7 @@
 #include "General/Logger.h"
 #include "General/PerfUtils.h"
 #include "General/Utf8Path.h"
+#include "Lua/HotReload/ParticleEffectHotReload.h"
 #include "Lua/HotReload/ScriptHotReload.h"
 #include "Renderer/MaterialRegistry.h"
 #include "Renderer/RenderQueue.h"
@@ -47,6 +48,7 @@
 #include "Systems/InputRecorder.h"
 #include "Systems/InputSystem.h"
 #include "Systems/KDTreeCollisionSystem.h"
+#include "Systems/Particles/ParticleWorld.h"
 #include "Systems/TilemapSystem.h"
 #include "Systems/UIButtonSystem.h"
 #include "UI/UIRuntime.h"
@@ -1023,6 +1025,29 @@ void FrameLoop::SyncAudioGain(const EngineOptions& options) {
   }
 }
 
+#ifndef OCTARINE_SHIPPED
+namespace {
+
+void PollParticleAndShaderHotReload(Registry& registry, const float deltaTime, const float pollSeconds) {
+  if (auto* shaderReload = registry.TryGet<ShaderHotReload>()) {
+    if (auto* materials = registry.TryGet<MaterialRegistry>()) {
+      shaderReload->Tick(*materials, registry.TryGet<AssetManager>(), deltaTime, pollSeconds);
+    }
+  }
+  auto* particleReload = registry.TryGet<octarine::particles::ParticleEffectHotReload>();
+  auto* particleWorld = registry.TryGet<octarine::particles::ParticleWorld>();
+  if (particleReload != nullptr && particleWorld != nullptr) {
+    auto* assets = registry.TryGet<AssetManager>();
+    if (particleReload->Tick(*particleWorld, assets, deltaTime, pollSeconds) > 0U) {
+      particleWorld->RefreshTextures(assets);
+      particleWorld->RefreshMaterials(registry.TryGet<MaterialRegistry>());
+    }
+  }
+}
+
+}  // namespace
+#endif
+
 void FrameLoop::PollHotReload([[maybe_unused]] const EngineOptions& options, [[maybe_unused]] const float deltaTime) {
 #ifndef OCTARINE_SHIPPED
   // Run hot reload even when paused - authors iterate code with the game paused all the time,
@@ -1039,11 +1064,7 @@ void FrameLoop::PollHotReload([[maybe_unused]] const EngineOptions& options, [[m
     assetReload->Tick(registry_->Get<AssetManager>(), ctx.sdlRenderer, ctx.mixer, deltaTime,
                       options.hotReloadPollSeconds);
   }
-  if (auto* shaderReload = registry_->TryGet<ShaderHotReload>()) {
-    if (auto* materials = registry_->TryGet<MaterialRegistry>()) {
-      shaderReload->Tick(*materials, registry_->TryGet<AssetManager>(), deltaTime, options.hotReloadPollSeconds);
-    }
-  }
+  PollParticleAndShaderHotReload(*registry_, deltaTime, options.hotReloadPollSeconds);
   if (auto* uiRuntime = registry_->TryGet<UIRuntime>()) {
     uiRuntime->PollHotReload(deltaTime, options.hotReloadPollSeconds);
   }
@@ -1203,6 +1224,21 @@ int FrameLoop::ComputePlannedFixedSteps(const float clampedFrameDt, const float 
   return plannedSteps;
 }
 
+namespace {
+
+[[nodiscard]] float ComputeFixedSimClockDt(const EngineOptions& options, const float clampedFrameDt,
+                                           const float fixedDt, const float clampedTimeScale) noexcept {
+  if (options.isPaused && !options.stepFrame) {
+    return 0.0F;
+  }
+  if (options.stepFrame) {
+    return (clampedTimeScale > 0.0F) ? fixedDt : 0.0F;
+  }
+  return clampedFrameDt * clampedTimeScale;
+}
+
+}  // namespace
+
 int FrameLoop::RunFixedTimestepSteps(const float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem) {
   const float fixedDt = options.fixedStepDt;
   const float clampedTimeScale = std::clamp(options.timeScale, 0.0F, kMaxTimeScale);
@@ -1235,10 +1271,7 @@ int FrameLoop::RunFixedTimestepSteps(const float clampedFrameDt, EngineOptions& 
 
   last_sim_dt_ = stepsExecuted > 0 ? fixedDt : 0.0F;
   last_sim_alpha_ = std::clamp(accumulator_ / fixedDt, 0.0F, 1.0F);
-  const float stepClockDt = (clampedTimeScale > 0.0F) ? fixedDt : 0.0F;
-  last_sim_clock_dt_ = (options.isPaused && !options.stepFrame)
-                           ? 0.0F
-                           : (options.stepFrame ? stepClockDt : (clampedFrameDt * clampedTimeScale));
+  last_sim_clock_dt_ = ComputeFixedSimClockDt(options, clampedFrameDt, fixedDt, clampedTimeScale);
   PublishTimingState();
   RunPresentationPass(clampedFrameDt);
   options.stepFrame = false;

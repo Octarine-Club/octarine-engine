@@ -114,7 +114,7 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 863
+          "line": 865
         },
         {
           "file": "src/Systems/InputRecorder.cpp",
@@ -163,7 +163,7 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 767
+          "line": 769
         },
         {
           "file": "src/Systems/InputRecorder.cpp",
@@ -196,11 +196,11 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 802
+          "line": 804
         },
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 817
+          "line": 819
         },
         {
           "file": "src/Systems/InputRecorder.cpp",
@@ -241,7 +241,7 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 828
+          "line": 830
         },
         {
           "file": "src/Systems/InputRecorder.cpp",
@@ -274,7 +274,7 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 778
+          "line": 780
         }
       ],
       "subscribe_sites": [
@@ -314,11 +314,11 @@
       "emit_sites": [
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 920
+          "line": 922
         },
         {
           "file": "src/Engine/FrameLoop.cpp",
-          "line": 975
+          "line": 977
         }
       ],
       "subscribe_sites": [

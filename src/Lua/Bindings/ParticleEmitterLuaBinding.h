@@ -2,16 +2,16 @@
 
 #include <sol/sol.hpp>
 
-#include "Components/ParticleEmitterComponent.h"
+#include "Components/ParticleEmitterAttachment.h"
 #include "Lua/Bindings/LuaBinding.h"
 #include "Lua/Modules/LuaModule.h"
 
 template <>
-struct LuaBinding<ParticleEmitterComponent> {
+struct LuaBinding<octarine::particles::ParticleEmitterAttachment> {
   static constexpr const char* kLuaKey = "particle_emitter";
-  static constexpr const char* kUsertypeName = "particle_emitter_component";
+  static constexpr const char* kUsertypeName = "particle_emitter_attachment";
 
-  static ParticleEmitterComponent fromLua(const sol::object& data);
+  static octarine::particles::ParticleEmitterAttachment fromLua(const sol::object& data);
   static void bindUsertype(sol::state& lua);
 };
 
