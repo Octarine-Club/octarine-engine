@@ -210,6 +210,17 @@ class RenderQueue {
     return key.payload.tileChunk;
   }
 
+  ParticleBatchCommand& EmplaceParticleBatch(unsigned int layer, float depth, const void* batchKey = nullptr,
+                                             octarine::BlendMode blendMode = octarine::BlendMode::Blend,
+                                             std::uint8_t clipId = 0, std::uint8_t materialId = 0) {
+    auto& key = ClaimSlot();
+    InitKeyHeader(key, layer, depth, PARTICLE_BATCH, batchKey, static_cast<std::uint8_t>(blendMode), clipId,
+                  materialId);
+    key.payload.particleBatch = ParticleBatchCommand{};
+    key.payload.particleBatch.blendMode = octarine::ToSdlBlendMode(blendMode);
+    return key.payload.particleBatch;
+  }
+
   std::uint8_t RegisterClipRect(const SDL_Rect& rect) {
     std::lock_guard<std::mutex> lock(clip_mutex_);
     const size_t currentCount = clip_count_.load(std::memory_order_relaxed);

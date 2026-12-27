@@ -39,6 +39,7 @@ struct RenderKey {
     TriangleCommand triangle;
     CapsuleCommand capsule;
     TileChunkCommand tileChunk;
+    ParticleBatchCommand particleBatch;
 
     // Leaves union storage uninitialized - the producing system always overwrites the
     // active member chosen by `type`. Skipping zero-init saves ~56 bytes of writes per

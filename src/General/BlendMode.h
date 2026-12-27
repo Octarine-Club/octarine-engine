@@ -7,11 +7,12 @@ namespace octarine {
 
 // Blend modes for sprite and primitive rendering. Decoupled from SDL_BlendMode constants.
 enum class BlendMode : std::uint8_t {
-  None = 0,  // No blending: dst = src
-  Blend,     // Alpha blending: dst = src*srcA + dst*(1-srcA)
-  Add,       // Additive: dst = src*srcA + dst
-  Mod,       // Color modulate: dst = src*dst
-  Mul,       // Color multiply: dst = src*dst + dst*(1-srcA)
+  None = 0,                // No blending: dst = src
+  Blend,                   // Alpha blending: dst = src*srcA + dst*(1-srcA)
+  Add,                     // Additive: dst = src*srcA + dst
+  Mod,                     // Color modulate: dst = src*dst
+  Mul,                     // Color multiply: dst = src*dst + dst*(1-srcA)
+  BlendPremultiplied = 5,  // Premultiplied alpha: dst = src + dst*(1-srcA)
 };
 
 constexpr const char* ToString(const BlendMode mode) {
@@ -24,6 +25,8 @@ constexpr const char* ToString(const BlendMode mode) {
       return "mod";
     case BlendMode::Mul:
       return "mul";
+    case BlendMode::BlendPremultiplied:
+      return "blend_premultiplied";
     case BlendMode::Blend:
     default:
       return "blend";
@@ -36,6 +39,7 @@ constexpr BlendMode BlendModeFromString(const std::string_view name, const Blend
   if (name == "add") return BlendMode::Add;
   if (name == "mod") return BlendMode::Mod;
   if (name == "mul") return BlendMode::Mul;
+  if (name == "blend_premultiplied" || name == "premultiplied") return BlendMode::BlendPremultiplied;
   return fallback;
 }
 

@@ -10,6 +10,7 @@
 namespace {
 
 constexpr float kHairlineScaleThreshold = 1.05F;
+constexpr std::size_t kMaxParticleBatchVertsCount = static_cast<std::size_t>(kMaxParticleBatchVerts);
 
 enum class Topology : uint8_t { Triangles, Lines, None };
 
@@ -20,6 +21,7 @@ struct CommandGeometry {
   std::size_t vertexCount = 0;
   std::size_t indexCount = 0;
   bool valid = false;
+  std::size_t directDrawCalls = 0;
 };
 
 CommandGeometry ClassifySprite(const SpriteCommand& cmd) noexcept {
@@ -135,6 +137,22 @@ CommandGeometry ClassifyTileChunk(const TileChunkCommand& cmd) noexcept {
                          true};
 }
 
+CommandGeometry ClassifyParticleBatch(const ParticleBatchCommand& cmd) noexcept {
+  if (cmd.vertices == nullptr || cmd.indices == nullptr || cmd.vertexCount <= 0 || cmd.indexCount <= 0) {
+    return CommandGeometry{};
+  }
+  const auto vCount = static_cast<std::size_t>(cmd.vertexCount);
+  const auto iCount = static_cast<std::size_t>(cmd.indexCount);
+  std::size_t chunks = 1;
+  if (vCount > kMaxParticleBatchVertsCount) {
+    if ((vCount % 4U) != 0U || iCount != (vCount / 4U) * 6U) {
+      return CommandGeometry{};
+    }
+    chunks = (vCount + kMaxParticleBatchVertsCount - 1U) / kMaxParticleBatchVertsCount;
+  }
+  return CommandGeometry{Topology::Triangles, cmd.texture, cmd.blendMode, vCount, iCount, true, chunks};
+}
+
 CommandGeometry ClassifyCommand(const RenderKey& key, const float renderScale) noexcept {
   const bool hasCustomMaterial = (key.materialId != 0);
   switch (key.type) {
@@ -154,6 +172,8 @@ CommandGeometry ClassifyCommand(const RenderKey& key, const float renderScale) n
       return ClassifyCapsule(key.payload.capsule, renderScale, hasCustomMaterial);
     case TILE_CHUNK:
       return ClassifyTileChunk(key.payload.tileChunk);
+    case PARTICLE_BATCH:
+      return ClassifyParticleBatch(key.payload.particleBatch);
     default:
       return CommandGeometry{};
   }
@@ -166,6 +186,43 @@ struct BatchTracker {
   uint8_t materialId = 0;
   Topology topology = Topology::None;
   bool isFirst = true;
+  bool prevWasDirectDraw = false;
+
+  void UpdateState(const CommandGeometry& geom, const uint8_t nextClipId, const uint8_t nextMaterialId,
+                   const bool isDirectDraw) noexcept {
+    clipId = nextClipId;
+    materialId = nextMaterialId;
+    texture = geom.texture;
+    blendMode = geom.blendMode;
+    topology = geom.topology;
+    prevWasDirectDraw = isDirectDraw;
+  }
+
+  bool RecordStateSwitches(const CommandGeometry& geom, const uint8_t nextClipId, const uint8_t nextMaterialId,
+                           RenderQueueStats& stats) const noexcept {
+    bool isSwitch = false;
+    if (nextClipId != clipId) {
+      ++stats.clipSwitches;
+      isSwitch = true;
+    }
+    if (nextMaterialId != materialId) {
+      ++stats.materialSwitches;
+      isSwitch = true;
+    }
+    if (geom.texture != texture) {
+      ++stats.textureSwitches;
+      isSwitch = true;
+    }
+    if (geom.blendMode != blendMode) {
+      ++stats.blendSwitches;
+      isSwitch = true;
+    }
+    if (geom.topology != topology) {
+      ++stats.topologySwitches;
+      isSwitch = true;
+    }
+    return isSwitch;
+  }
 
   void ProcessCommand(const CommandGeometry& geom, const uint8_t nextClipId, const uint8_t nextMaterialId,
                       RenderQueueStats& stats) noexcept {
@@ -174,35 +231,18 @@ struct BatchTracker {
       isSwitch = true;
       isFirst = false;
     } else {
-      if (nextClipId != clipId) {
-        ++stats.clipSwitches;
-        isSwitch = true;
-      }
-      if (nextMaterialId != materialId) {
-        ++stats.materialSwitches;
-        isSwitch = true;
-      }
-      if (geom.texture != texture) {
-        ++stats.textureSwitches;
-        isSwitch = true;
-      }
-      if (geom.blendMode != blendMode) {
-        ++stats.blendSwitches;
-        isSwitch = true;
-      }
-      if (geom.topology != topology) {
-        ++stats.topologySwitches;
-        isSwitch = true;
-      }
+      isSwitch = RecordStateSwitches(geom, nextClipId, nextMaterialId, stats);
     }
 
-    if (isSwitch) {
+    if (geom.directDrawCalls > 0) {
+      stats.drawBatches += geom.directDrawCalls;
+      UpdateState(geom, nextClipId, nextMaterialId, true);
+      return;
+    }
+
+    if (isSwitch || prevWasDirectDraw) {
       ++stats.drawBatches;
-      clipId = nextClipId;
-      materialId = nextMaterialId;
-      texture = geom.texture;
-      blendMode = geom.blendMode;
-      topology = geom.topology;
+      UpdateState(geom, nextClipId, nextMaterialId, false);
     }
   }
 };

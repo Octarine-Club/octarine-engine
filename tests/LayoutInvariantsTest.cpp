@@ -1,5 +1,6 @@
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 #include <type_traits>
 
 #include "Components/AudioActiveTag.h"
@@ -135,6 +136,12 @@ static_assert(kUsableSpace == kChunkSize, "kUsableSpace must equal kChunkSize");
 // ============================================================================
 static_assert(sizeof(decltype(RenderKey::sortKey)) == 8, "RenderKey::sortKey must be exactly 64 bits");
 static_assert(sizeof(RenderKey) == 80, "RenderKey must be exactly 80 bytes for contiguous radix sorting");
+static_assert(sizeof(ParticleBatchCommand) <= sizeof(RenderKey::Payload),
+              "ParticleBatchCommand must fit inside RenderKey::Payload without growing RenderKey");
+static_assert(static_cast<std::uint8_t>(octarine::BlendMode::BlendPremultiplied) == 5,
+              "BlendMode::BlendPremultiplied must be 5 to fit in 3-bit RenderKey sortKey blend field");
+static_assert(static_cast<std::uint8_t>(RenderableType::PARTICLE_BATCH) == 8,
+              "RenderableType::PARTICLE_BATCH must be 8 to fit in 4-bit RenderKey sortKey type field");
 
 OCTARINE_TEST_SUITE(LayoutInvariantsTest) {
   // 1. Field Offsets in GlobalTransformComponent
@@ -174,6 +181,27 @@ OCTARINE_TEST_SUITE(LayoutInvariantsTest) {
   const auto keySquare1 = RenderKey::ComputeSortKey(1, 0.0f, RenderableType::SQUARE_PRIMITIVE, nullptr, 1);
   const auto keySquare2 = RenderKey::ComputeSortKey(1, 0.0f, RenderableType::SQUARE_PRIMITIVE, nullptr, 1);
   Check(keySquare1 == keySquare2, "Identical layer, depth, type, blend and null batchKey produce identical sortKey");
+
+  // 5. BlendMode::BlendPremultiplied & RenderableType::PARTICLE_BATCH sortKey bit-packing round-trips
+  const auto premulBlendBits = static_cast<std::uint8_t>(octarine::BlendMode::BlendPremultiplied);
+  const auto particleKey =
+      RenderKey::ComputeSortKey(7, 32.0f, RenderableType::PARTICLE_BATCH, nullptr, premulBlendBits, 12);
+  Check(((particleKey >> 48) & 0xFFFFu) == 7u, "PARTICLE_BATCH sortKey round-trips layer 7");
+  Check(((particleKey >> 23) & 0xFFu) == 12u, "PARTICLE_BATCH sortKey round-trips materialId 12");
+  Check(((particleKey >> 19) & 0xFu) == static_cast<std::uint64_t>(RenderableType::PARTICLE_BATCH),
+        "PARTICLE_BATCH sortKey round-trips 4-bit type == 8");
+  Check(((particleKey >> 16) & 0x7u) == static_cast<std::uint64_t>(octarine::BlendMode::BlendPremultiplied),
+        "BlendPremultiplied sortKey round-trips 3-bit blend == 5");
+
+  // 6. BlendMode::BlendPremultiplied string & SDL conversions
+  Check(std::string_view(octarine::ToString(octarine::BlendMode::BlendPremultiplied)) == "blend_premultiplied",
+        "ToString(BlendPremultiplied) returns blend_premultiplied");
+  Check(octarine::BlendModeFromString("blend_premultiplied") == octarine::BlendMode::BlendPremultiplied,
+        "BlendModeFromString accepts blend_premultiplied");
+  Check(octarine::BlendModeFromString("premultiplied") == octarine::BlendMode::BlendPremultiplied,
+        "BlendModeFromString accepts premultiplied");
+  Check(octarine::ToSdlBlendMode(octarine::BlendMode::BlendPremultiplied) == SDL_BLENDMODE_BLEND_PREMULTIPLIED,
+        "ToSdlBlendMode(BlendPremultiplied) returns SDL_BLENDMODE_BLEND_PREMULTIPLIED");
 
   return octarine::test::ReportSummary("LayoutInvariantsTest");
 }

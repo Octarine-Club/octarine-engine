@@ -921,6 +921,234 @@ void TestExtremeDepthAndNegativeLayerClamp() {
   }
 }
 
+void AppendTestQuad(std::vector<SDL_Vertex>& verts, const float x, const float y, const float w, const float h,
+                    const SDL_FColor& col) {
+  verts.push_back({{x, y}, col, {0.0f, 0.0f}});
+  verts.push_back({{x + w, y}, col, {1.0f, 0.0f}});
+  verts.push_back({{x + w, y + h}, col, {1.0f, 1.0f}});
+  verts.push_back({{x, y + h}, col, {0.0f, 1.0f}});
+}
+
+void TestParticleBatchSortAndBlendPremultiplied() {
+  std::cout << "[particle_batch] BlendPremultiplied & EmplaceParticleBatch sort order\n";
+  CheckEq(std::string(octarine::ToString(BlendMode::BlendPremultiplied)), std::string("blend_premultiplied"),
+          "ToString(BlendPremultiplied) == blend_premultiplied");
+  Check(octarine::BlendModeFromString("blend_premultiplied") == BlendMode::BlendPremultiplied,
+        "BlendModeFromString(blend_premultiplied)");
+  Check(octarine::BlendModeFromString("premultiplied") == BlendMode::BlendPremultiplied,
+        "BlendModeFromString(premultiplied)");
+  CheckEq(octarine::ToSdlBlendMode(BlendMode::BlendPremultiplied), SDL_BLENDMODE_BLEND_PREMULTIPLIED,
+          "ToSdlBlendMode(BlendPremultiplied) == SDL_BLENDMODE_BLEND_PREMULTIPLIED");
+
+  const void* texA = g_texMemA;
+  const void* texB = g_texMemB;
+  Check(Key(0, 0.0f, TILE_CHUNK, texA, BlendMode::Blend) < Key(0, 0.0f, PARTICLE_BATCH, texA, BlendMode::Blend),
+        "PARTICLE_BATCH (8) sorts after TILE_CHUNK (7) within same band/material");
+  Check(Key(0, 0.0f, PARTICLE_BATCH, texB, BlendMode::Add) <
+            Key(0, 0.0f, PARTICLE_BATCH, texA, BlendMode::BlendPremultiplied),
+        "BlendPremultiplied (5) outranks texture hash and sorts after Add (2)");
+
+  RenderQueue rq(32);
+  auto& pHighLayer = rq.EmplaceParticleBatch(5, 0.0f, texA, BlendMode::Blend);
+  pHighLayer.vertexCount = 100;
+  auto& pPremul = rq.EmplaceParticleBatch(2, 0.0f, texA, BlendMode::BlendPremultiplied);
+  pPremul.vertexCount = 200;
+  auto& pAdd = rq.EmplaceParticleBatch(2, 0.0f, texB, BlendMode::Add);
+  pAdd.vertexCount = 300;
+  CheckEq(pPremul.blendMode, SDL_BLENDMODE_BLEND_PREMULTIPLIED,
+          "EmplaceParticleBatch auto-sets SDL_BLENDMODE_BLEND_PREMULTIPLIED");
+  CheckEq(pAdd.blendMode, SDL_BLENDMODE_ADD, "EmplaceParticleBatch auto-sets SDL_BLENDMODE_ADD");
+
+  rq.Sort();
+  auto it = rq.begin();
+  CheckEq(it->type, PARTICLE_BATCH, "first sorted key is PARTICLE_BATCH");
+  CheckEq(it->payload.particleBatch.vertexCount, 300, "layer 2 Add sorts before layer 2 BlendPremultiplied");
+  ++it;
+  CheckEq(it->payload.particleBatch.vertexCount, 200, "layer 2 BlendPremultiplied sorts before layer 5");
+  ++it;
+  CheckEq(it->payload.particleBatch.vertexCount, 100, "layer 5 sorts last");
+}
+
+void TestParticleBatchMultiChunkSoftwareRendering(SDL_Renderer* sdlRenderer, Renderer& renderer,
+                                                  SDL_Texture* whiteTex) {
+  // 16000 quads = 64000 verts with a strictly 15000-quad (90000-int) relative index buffer (0..59999).
+  constexpr int kMaxChunkQuads = 15000;
+  constexpr int kTotalQuads = 16000;
+  std::vector<int> sharedQuadIndices(static_cast<size_t>(kMaxChunkQuads) * 6u);
+  for (int q = 0; q < kMaxChunkQuads; ++q) {
+    const int baseV = q * 4;
+    const size_t baseI = static_cast<size_t>(q) * 6u;
+    sharedQuadIndices[baseI + 0] = baseV + 0;
+    sharedQuadIndices[baseI + 1] = baseV + 1;
+    sharedQuadIndices[baseI + 2] = baseV + 2;
+    sharedQuadIndices[baseI + 3] = baseV + 0;
+    sharedQuadIndices[baseI + 4] = baseV + 2;
+    sharedQuadIndices[baseI + 5] = baseV + 3;
+  }
+
+  std::vector<SDL_Vertex> multiChunkVerts;
+  multiChunkVerts.reserve(static_cast<size_t>(kTotalQuads) * 4u);
+  // Quad 0 (slice 1, vertOffset=0): cyan at (64, 4)
+  AppendTestQuad(multiChunkVerts, 64.0f, 4.0f, 16.0f, 16.0f, {0.0f, 1.0f, 1.0f, 1.0f});
+  // Quads 1..15998: degenerate off-screen quads so software rasterizer finishes fast
+  for (int q = 1; q < kTotalQuads - 1; ++q) {
+    AppendTestQuad(multiChunkVerts, -10.0f, -10.0f, 0.0f, 0.0f, {0.0f, 0.0f, 0.0f, 0.0f});
+  }
+  // Quad 15999 (slice 2, vertOffset=60000): yellow at (84, 4)
+  AppendTestQuad(multiChunkVerts, 84.0f, 4.0f, 16.0f, 16.0f, {1.0f, 1.0f, 0.0f, 1.0f});
+
+  RenderQueue rq(16);
+  // Misaligned >60000-vert guard must skip safely without reading out of bounds
+  auto& pbMisaligned = rq.EmplaceParticleBatch(0, 0.0f, whiteTex, BlendMode::Blend);
+  pbMisaligned.vertices = multiChunkVerts.data();
+  pbMisaligned.indices = sharedQuadIndices.data();
+  pbMisaligned.vertexCount = 60002;
+  pbMisaligned.indexCount = 90003;
+
+  // Valid >60000-vert multi-chunk batch (64000 verts = 16000 quads, 96000 logical indices, 90000-int buffer)
+  auto& pbMulti = rq.EmplaceParticleBatch(1, 0.0f, whiteTex, BlendMode::Blend);
+  pbMulti.texture = whiteTex;
+  pbMulti.vertices = multiChunkVerts.data();
+  pbMulti.indices = sharedQuadIndices.data();
+  pbMulti.vertexCount = kTotalQuads * 4;
+  pbMulti.indexCount = kTotalQuads * 6;
+
+  rq.Sort();
+  renderer.BeginScene(sdlRenderer);
+  renderer.DrawQueue(rq, sdlRenderer);
+  renderer.EndScene(sdlRenderer, false);
+
+  SDL_SetRenderTarget(sdlRenderer, renderer.GetSceneTexture());
+  SDL_Surface* readback = SDL_RenderReadPixels(sdlRenderer, nullptr);
+  SDL_SetRenderTarget(sdlRenderer, nullptr);
+  Check(readback != nullptr, "readback scene target for multi-chunk DrawParticleBatch");
+  if (readback != nullptr) {
+    Uint8 r = 0, g = 0, b = 0, a = 0;
+    SDL_ReadSurfacePixel(readback, 72, 12, &r, &g, &b, &a);
+    Check(r < 30 && g > 220 && b > 220, "Multi-chunk >60000-vert PARTICLE_BATCH slice 1 (quad 0) rendered cyan");
+
+    SDL_ReadSurfacePixel(readback, 92, 12, &r, &g, &b, &a);
+    Check(r > 220 && g > 220 && b < 30, "Multi-chunk >60000-vert PARTICLE_BATCH slice 2 (quad 15999) rendered yellow");
+    SDL_DestroySurface(readback);
+  }
+}
+
+void TestParticleBatchSoftwareRendering() {
+  std::cout << "[particle_batch] DrawParticleBatch software rendering (textured, untextured, premul, guards, >60k)\n";
+  SDL_Surface* surf = SDL_CreateSurface(128, 64, SDL_PIXELFORMAT_RGBA32);
+  SDL_Renderer* sdlRenderer = surf != nullptr ? SDL_CreateSoftwareRenderer(surf) : nullptr;
+  Check(sdlRenderer != nullptr, "software renderer created for DrawParticleBatch test");
+  if (sdlRenderer == nullptr) {
+    SDL_DestroySurface(surf);
+    return;
+  }
+
+  Renderer renderer;
+  Check(renderer.CreateScene(sdlRenderer, 128, 64), "CreateScene 128x64 for DrawParticleBatch");
+
+  SDL_Surface* whiteSurf = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_RGBA32);
+  SDL_FillSurfaceRect(whiteSurf, nullptr, SDL_MapSurfaceRGBA(whiteSurf, 255, 255, 255, 255));
+  SDL_Texture* whiteTex = SDL_CreateTextureFromSurface(sdlRenderer, whiteSurf);
+  SDL_DestroySurface(whiteSurf);
+  Check(whiteTex != nullptr, "whiteTex created for DrawParticleBatch test");
+
+  static constexpr int kQuadIndices[6] = {0, 1, 2, 0, 2, 3};
+  std::vector<SDL_Vertex> texturedQuad;
+  AppendTestQuad(texturedQuad, 4.0f, 4.0f, 16.0f, 16.0f, {1.0f, 0.0f, 0.0f, 1.0f});  // Red
+
+  std::vector<SDL_Vertex> untexturedQuad;
+  AppendTestQuad(untexturedQuad, 24.0f, 4.0f, 16.0f, 16.0f, {0.0f, 1.0f, 0.0f, 1.0f});  // Green
+
+  // Premultiplied blue quad (0, 0, 0.5, 0.5) over opaque red background -> r ~= 100, b ~= 128
+  std::vector<SDL_Vertex> premulQuad;
+  AppendTestQuad(premulQuad, 44.0f, 4.0f, 16.0f, 16.0f, {0.0f, 0.0f, 0.5f, 0.5f});
+
+  RenderQueue rq(32);
+
+  auto& leadSprite = rq.EmplaceSprite(0, 0.0f, whiteTex, BlendMode::None);
+  leadSprite.texture = whiteTex;
+  leadSprite.destX = 4.0f;
+  leadSprite.destY = 32.0f;
+  leadSprite.destW = 16.0f;
+  leadSprite.destH = 16.0f;
+  leadSprite.colorMod = {255, 0, 255, 255};
+  leadSprite.blendMode = SDL_BLENDMODE_NONE;
+
+  auto& bgSq = rq.EmplaceSquare(0, 0.0f, nullptr, BlendMode::None);
+  bgSq.destRect = {44.0f, 4.0f, 16.0f, 16.0f};
+  bgSq.color = {200, 0, 0, 255};
+  bgSq.blendMode = SDL_BLENDMODE_NONE;
+
+  auto& pbTex = rq.EmplaceParticleBatch(1, 0.0f, whiteTex, BlendMode::Blend);
+  pbTex.texture = whiteTex;
+  pbTex.vertices = texturedQuad.data();
+  pbTex.indices = kQuadIndices;
+  pbTex.vertexCount = 4;
+  pbTex.indexCount = 6;
+
+  auto& pbUntex = rq.EmplaceParticleBatch(1, 1.0f, nullptr, BlendMode::Blend);
+  pbUntex.texture = nullptr;
+  pbUntex.vertices = untexturedQuad.data();
+  pbUntex.indices = kQuadIndices;
+  pbUntex.vertexCount = 4;
+  pbUntex.indexCount = 6;
+
+  auto& pbPremul = rq.EmplaceParticleBatch(1, 2.0f, whiteTex, BlendMode::BlendPremultiplied);
+  pbPremul.texture = whiteTex;
+  pbPremul.vertices = premulQuad.data();
+  pbPremul.indices = kQuadIndices;
+  pbPremul.vertexCount = 4;
+  pbPremul.indexCount = 6;
+
+  // Null and empty guards (must safely no-op)
+  auto& pbNullV = rq.EmplaceParticleBatch(1, 3.0f, whiteTex, BlendMode::Blend);
+  pbNullV.indices = kQuadIndices;
+  pbNullV.vertexCount = 4;
+  pbNullV.indexCount = 6;
+
+  auto& pbNullI = rq.EmplaceParticleBatch(1, 4.0f, whiteTex, BlendMode::Blend);
+  pbNullI.vertices = texturedQuad.data();
+  pbNullI.vertexCount = 4;
+  pbNullI.indexCount = 6;
+
+  auto& pbZero = rq.EmplaceParticleBatch(1, 5.0f, whiteTex, BlendMode::Blend);
+  pbZero.vertices = texturedQuad.data();
+  pbZero.indices = kQuadIndices;
+
+  rq.Sort();
+  renderer.BeginScene(sdlRenderer);
+  renderer.DrawQueue(rq, sdlRenderer);
+  renderer.EndScene(sdlRenderer, false);
+
+  SDL_SetRenderTarget(sdlRenderer, renderer.GetSceneTexture());
+  SDL_Surface* readback = SDL_RenderReadPixels(sdlRenderer, nullptr);
+  SDL_SetRenderTarget(sdlRenderer, nullptr);
+  Check(readback != nullptr, "readback scene target for DrawParticleBatch verification");
+  if (readback != nullptr) {
+    Uint8 r = 0, g = 0, b = 0, a = 0;
+    SDL_ReadSurfacePixel(readback, 12, 40, &r, &g, &b, &a);
+    Check(r > 220 && g < 30 && b > 220, "Preceding sprite flushed before DrawParticleBatch");
+
+    SDL_ReadSurfacePixel(readback, 12, 12, &r, &g, &b, &a);
+    Check(r > 220 && g < 30 && b < 30, "Textured PARTICLE_BATCH rendered red quad");
+
+    SDL_ReadSurfacePixel(readback, 32, 12, &r, &g, &b, &a);
+    Check(r < 30 && g > 220 && b < 30, "Untextured PARTICLE_BATCH (texture == nullptr) rendered green quad");
+
+    SDL_ReadSurfacePixel(readback, 52, 12, &r, &g, &b, &a);
+    Check(r > 70 && r < 130 && b > 100 && b < 155,
+          "BlendPremultiplied PARTICLE_BATCH blended dst = src + dst*(1 - srcA)");
+    SDL_DestroySurface(readback);
+  }
+
+  TestParticleBatchMultiChunkSoftwareRendering(sdlRenderer, renderer, whiteTex);
+
+  SDL_DestroyTexture(whiteTex);
+  renderer.DestroyScene();
+  SDL_DestroyRenderer(sdlRenderer);
+  SDL_DestroySurface(surf);
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(RenderQueueTest) {
@@ -1311,6 +1539,8 @@ OCTARINE_TEST_SUITE(RenderQueueTest) {
   TestWorldPrimitiveDepthAndRotatedNegativeScaleCulling();
   TestGradientsBatchedTextAndPostScenePass();
   TestExtremeDepthAndNegativeLayerClamp();
+  TestParticleBatchSortAndBlendPremultiplied();
+  TestParticleBatchSoftwareRendering();
 
   std::cout << "[render_queue] ClearGeneration increments on Clear and survives move\n";
   {

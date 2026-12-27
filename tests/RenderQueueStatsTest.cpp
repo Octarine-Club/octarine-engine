@@ -52,6 +52,135 @@ void TestCustomMaterialHairlineTopology() {
   CheckEq(stats.topologySwitches, size_t{0}, "Custom-material hairlines produce 0 topology switches");
   Check(stats.totalIndices > 6, "Custom-material hairlines emit indexed triangle geometry");
 }
+
+void TestParticleBatchStats() {
+  const SDL_Vertex dummyVerts[4]{};
+  const int dummyIndices[6]{0, 1, 2, 0, 2, 3};
+  auto* tex = reinterpret_cast<SDL_Texture*>(0x6000);
+
+  // Single-chunk quad + non-quad ribbon mesh
+  {
+    RenderQueue queue(16);
+    auto& pb1 = queue.EmplaceParticleBatch(0, 0.0f, tex, octarine::BlendMode::BlendPremultiplied);
+    pb1.texture = tex;
+    pb1.vertices = dummyVerts;
+    pb1.indices = dummyIndices;
+    pb1.vertexCount = 400;
+    pb1.indexCount = 600;
+
+    auto& pb2 = queue.EmplaceParticleBatch(0, 1.0f, nullptr, octarine::BlendMode::Add);
+    pb2.texture = nullptr;
+    pb2.vertices = dummyVerts;
+    pb2.indices = dummyIndices;
+    pb2.vertexCount = 6;  // Non-quad ribbon strip (<= 60000 allowed)
+    pb2.indexCount = 12;
+
+    queue.Sort();
+    const auto stats = AnalyzeRenderQueue(queue, 1.0f);
+    CheckEq(stats.commandCount, size_t{2}, "2 valid PARTICLE_BATCH commands analyzed");
+    CheckEq(stats.drawBatches, size_t{2}, "Each PARTICLE_BATCH issues its own zero-copy draw call");
+    CheckEq(stats.totalVertices, size_t{406}, "Exact vertex count summed across quad and ribbon batches");
+    CheckEq(stats.totalIndices, size_t{612}, "Exact index count summed across quad and ribbon batches");
+    CheckEq(stats.textureSwitches, size_t{1}, "Texture switch tracked between textured and untextured particle batch");
+    CheckEq(stats.blendSwitches, size_t{1}, "Blend switch tracked between BlendPremultiplied and Add");
+  }
+
+  // Exact boundary (60000 verts = 1 chunk) vs multi-chunk splits (64000 = 2 chunks, 120004 = 3 chunks)
+  {
+    RenderQueue queue(16);
+    auto& exact = queue.EmplaceParticleBatch(0, 0.0f, tex, octarine::BlendMode::Blend);
+    exact.texture = tex;
+    exact.vertices = dummyVerts;
+    exact.indices = dummyIndices;
+    exact.vertexCount = 60000;
+    exact.indexCount = 90000;
+    queue.Sort();
+    const auto s1 = AnalyzeRenderQueue(queue);
+    CheckEq(s1.drawBatches, size_t{1}, "60000-vert PARTICLE_BATCH fits in 1 draw call");
+    CheckEq(s1.totalVertices, size_t{60000}, "60000-vert count preserved");
+    CheckEq(s1.totalIndices, size_t{90000}, "90000-index count preserved");
+
+    queue.Clear();
+    auto& split2 = queue.EmplaceParticleBatch(0, 0.0f, tex, octarine::BlendMode::BlendPremultiplied);
+    split2.texture = tex;
+    split2.vertices = dummyVerts;
+    split2.indices = dummyIndices;
+    split2.vertexCount = 64000;  // 16000 quads -> 2 chunks (60000 + 4000)
+    split2.indexCount = 96000;
+    queue.Sort();
+    const auto s2 = AnalyzeRenderQueue(queue);
+    CheckEq(s2.commandCount, size_t{1}, "1 multi-chunk PARTICLE_BATCH command");
+    CheckEq(s2.drawBatches, size_t{2}, "64000-vert PARTICLE_BATCH counts as 2 draw calls");
+    CheckEq(s2.totalVertices, size_t{64000}, "64000 total vertices counted");
+    CheckEq(s2.totalIndices, size_t{96000}, "96000 total indices counted");
+
+    queue.Clear();
+    auto& split3 = queue.EmplaceParticleBatch(0, 0.0f, tex, octarine::BlendMode::Blend);
+    split3.texture = tex;
+    split3.vertices = dummyVerts;
+    split3.indices = dummyIndices;
+    split3.vertexCount = 120004;  // 30001 quads -> 3 chunks (60000 + 60000 + 4)
+    split3.indexCount = 180006;
+    queue.Sort();
+    const auto s3 = AnalyzeRenderQueue(queue);
+    CheckEq(s3.drawBatches, size_t{3}, "120004-vert PARTICLE_BATCH counts as 3 draw calls");
+  }
+
+  // Invalid / unaligned oversized PARTICLE_BATCH commands are skipped cleanly
+  {
+    RenderQueue queue(16);
+    auto& nullVerts = queue.EmplaceParticleBatch(0, 0.0f, tex, octarine::BlendMode::Blend);
+    nullVerts.indices = dummyIndices;
+    nullVerts.vertexCount = 4;
+    nullVerts.indexCount = 6;
+
+    auto& nullIndices = queue.EmplaceParticleBatch(0, 1.0f, tex, octarine::BlendMode::Blend);
+    nullIndices.vertices = dummyVerts;
+    nullIndices.vertexCount = 4;
+    nullIndices.indexCount = 6;
+
+    auto& badAlign = queue.EmplaceParticleBatch(0, 2.0f, tex, octarine::BlendMode::Blend);
+    badAlign.vertices = dummyVerts;
+    badAlign.indices = dummyIndices;
+    badAlign.vertexCount = 60002;  // > 60000 and not divisible by 4
+    badAlign.indexCount = 90003;
+
+    auto& badIdxRatio = queue.EmplaceParticleBatch(0, 3.0f, tex, octarine::BlendMode::Blend);
+    badIdxRatio.vertices = dummyVerts;
+    badIdxRatio.indices = dummyIndices;
+    badIdxRatio.vertexCount = 64000;
+    badIdxRatio.indexCount = 90000;  // Mismatches (64000/4)*6 == 96000
+
+    queue.Sort();
+    const auto stats = AnalyzeRenderQueue(queue);
+    CheckEq(stats.commandCount, size_t{0}, "Invalid and misaligned oversized PARTICLE_BATCH commands skipped");
+    CheckEq(stats.drawBatches, size_t{0}, "Skipped PARTICLE_BATCH commands produce 0 draw calls");
+  }
+
+  // Zero-copy PARTICLE_BATCH flushes preceding sprites and starts a fresh batch for following sprites
+  {
+    RenderQueue queue(16);
+    auto& sp1 = queue.EmplaceSprite(0, 0.0f, tex, octarine::BlendMode::Blend);
+    sp1.texture = tex;
+    sp1.blendMode = SDL_BLENDMODE_BLEND;
+    auto& pb = queue.EmplaceParticleBatch(1, 0.0f, tex, octarine::BlendMode::Blend);
+    pb.texture = tex;
+    pb.vertices = dummyVerts;
+    pb.indices = dummyIndices;
+    pb.vertexCount = 4;
+    pb.indexCount = 6;
+    auto& sp2 = queue.EmplaceSprite(2, 0.0f, tex, octarine::BlendMode::Blend);
+    sp2.texture = tex;
+    sp2.blendMode = SDL_BLENDMODE_BLEND;
+
+    queue.Sort();
+    const auto stats = AnalyzeRenderQueue(queue);
+    CheckEq(stats.commandCount, size_t{3}, "Sprite + ParticleBatch + Sprite = 3 commands");
+    CheckEq(stats.drawBatches, size_t{3}, "Zero-copy ParticleBatch splits surrounding identical sprites into 3 draws");
+    CheckEq(stats.textureSwitches, size_t{0}, "Same texture across all 3 draws has 0 texture switches");
+    CheckEq(stats.blendSwitches, size_t{0}, "Same blend across all 3 draws has 0 blend switches");
+  }
+}
 }  // namespace
 
 OCTARINE_TEST_SUITE(RenderQueueStatsTest) {
@@ -383,5 +512,6 @@ OCTARINE_TEST_SUITE(RenderQueueStatsTest) {
   }
 
   TestCustomMaterialHairlineTopology();
+  TestParticleBatchStats();
   return octarine::test::ReportSummary("RenderQueueStatsTest");
 }
