@@ -1869,6 +1869,11 @@ function dev.load_ui_mock(arg1) end
 ---@return boolean
 function dev.preview_inline_ui(arg1, arg2) end
 
+---@param arg1 any
+---@param arg2? table
+---@return table
+function dev.preview_particle(arg1, arg2) end
+
 ---@param arg1 string
 ---@param arg2? table
 ---@return boolean

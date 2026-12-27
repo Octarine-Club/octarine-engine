@@ -61,6 +61,9 @@
 #ifdef OCTARINE_WITH_IMGUI
 #include "Debug/DebugMenuRegistry.h"
 #include "Debug/DebugShortcut.h"
+#ifndef OCTARINE_SHIPPED
+#include "Debug/Panels/DebugParticleInspectorPanel.h"
+#endif
 #include "Engine/SceneLoader.h"
 #include "Systems/RenderDebugGUISystem.h"
 #include "imgui.h"
@@ -1316,6 +1319,9 @@ int FrameLoop::ExecuteSimulationSteps(const float clampedFrameDt, EngineOptions&
     last_sim_clock_dt_ = 0.0F;
     PublishTimingState();
     MaybeRenderPausedUiPreview(registry_);
+#if defined(OCTARINE_WITH_IMGUI) && !defined(OCTARINE_SHIPPED)
+    static_cast<void>(octarine::debug::TickPausedParticleStudioPreview(*registry_, clampedFrameDt));
+#endif
     return 0;
   }
 

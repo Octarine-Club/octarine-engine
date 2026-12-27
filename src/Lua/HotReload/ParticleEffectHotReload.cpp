@@ -7,16 +7,25 @@
 #include <utility>
 
 #include "General/Logger.h"
+#include "General/Utf8Path.h"
 #include "Lua/Particles/ParticlePresetLoader.h"
 
 namespace octarine::particles {
 
 namespace {
 
-[[nodiscard]] std::string CanonicalOrRaw(const std::string_view path) {
+[[nodiscard]] std::filesystem::path CanonicalOrNormalizedPath(const std::filesystem::path& inputPath) {
+  if (inputPath.empty()) {
+    return {};
+  }
   std::error_code ec;
-  const auto canon = std::filesystem::weakly_canonical(std::filesystem::path(path), ec);
-  return ec ? std::string(path) : canon.string();
+  const std::filesystem::path canon = std::filesystem::weakly_canonical(inputPath, ec);
+  return (ec ? inputPath : canon).lexically_normal();
+}
+
+[[nodiscard]] std::string NormalizePathKey(const std::filesystem::path& inputPath) {
+  const std::filesystem::path norm = CanonicalOrNormalizedPath(inputPath);
+  return norm.empty() ? std::string{} : octarine::PathToGenericUtf8(norm);
 }
 
 }  // namespace
@@ -25,25 +34,30 @@ void ParticleEffectHotReload::WatchFile(std::string resolvedPath, const bool sce
   if (resolvedPath.empty()) {
     return;
   }
-  const std::string canon = CanonicalOrRaw(resolvedPath);
-  std::error_code ec;
-  if (!std::filesystem::exists(std::filesystem::path(canon), ec)) {
+  const std::filesystem::path normPath = CanonicalOrNormalizedPath(octarine::Utf8Path(resolvedPath));
+  const std::string key = octarine::PathToGenericUtf8(normPath);
+  if (key.empty()) {
     return;
   }
-  if (const auto it = watched_.find(canon); it != watched_.end()) {
+  std::error_code ec;
+  if (!std::filesystem::exists(normPath, ec)) {
+    return;
+  }
+  if (const auto it = watched_.find(key); it != watched_.end()) {
     if (!sceneScoped) {
       it->second.sceneScoped = false;
     }
     return;
   }
-  watcher_.Track(canon);
-  watched_.emplace(canon, WatchedEntry{std::move(resolvedPath), sceneScoped});
+  std::string watchPath = octarine::PathToUtf8(normPath);
+  watcher_.Track(watchPath);
+  watched_.emplace(key, WatchedEntry{std::move(resolvedPath), std::move(watchPath), sceneScoped});
 }
 
 void ParticleEffectHotReload::UnwatchSceneScoped() {
   for (auto it = watched_.begin(); it != watched_.end();) {
     if (it->second.sceneScoped) {
-      watcher_.Untrack(it->first);
+      watcher_.Untrack(it->second.watchPath);
       suppressNext_.erase(it->first);
       it = watched_.erase(it);
     } else {
@@ -53,9 +67,9 @@ void ParticleEffectHotReload::UnwatchSceneScoped() {
 }
 
 void ParticleEffectHotReload::Clear() {
-  for (const auto& [canon, entry] : watched_) {
-    static_cast<void>(entry);
-    watcher_.Untrack(canon);
+  for (const auto& [key, entry] : watched_) {
+    static_cast<void>(key);
+    watcher_.Untrack(entry.watchPath);
   }
   watched_.clear();
   suppressNext_.clear();
@@ -66,7 +80,17 @@ void ParticleEffectHotReload::SuppressNextReload(const std::string_view resolved
   if (resolvedPath.empty()) {
     return;
   }
-  suppressNext_.insert(CanonicalOrRaw(resolvedPath));
+  SuppressNextReload(octarine::Utf8Path(resolvedPath));
+}
+
+void ParticleEffectHotReload::SuppressNextReload(const std::filesystem::path& path) {
+  if (path.empty()) {
+    return;
+  }
+  const std::string key = NormalizePathKey(path);
+  if (!key.empty()) {
+    suppressNext_.insert(key);
+  }
 }
 
 std::uint32_t ParticleEffectHotReload::Tick(ParticleWorld& world, const AssetManager* assets, const float deltaTime,
@@ -92,11 +116,12 @@ std::uint32_t ParticleEffectHotReload::PollNow(ParticleWorld& world, const Asset
   }
 
   std::uint32_t reloaded = 0U;
-  for (const std::string& canon : changed) {
-    if (suppressNext_.erase(canon) > 0U) {
+  for (const std::string& rawChanged : changed) {
+    const std::string key = NormalizePathKey(octarine::Utf8Path(rawChanged));
+    if (suppressNext_.erase(key) > 0U) {
       continue;
     }
-    const auto it = watched_.find(canon);
+    const auto it = watched_.find(key);
     if (it == watched_.end()) {
       continue;
     }
@@ -104,7 +129,7 @@ std::uint32_t ParticleEffectHotReload::PollNow(ParticleWorld& world, const Asset
     if (res.ok) {
       ++reloaded;
       ++reloadCount_;
-      Logger::Info("Particle hot reload: " + canon + " (" + std::to_string(res.loadedCount) + " effects)");
+      Logger::Info("Particle hot reload: " + key + " (" + std::to_string(res.loadedCount) + " effects)");
     }
   }
   return reloaded;

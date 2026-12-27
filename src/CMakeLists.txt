@@ -312,7 +312,11 @@ endif ()
 # DevListenServer: TCP listener for the dev iterate loop. Available in dev player
 # presets; compile-stripped from ship-release (OCTARINE_SHIPPED).
 if (NOT OCTARINE_SHIPPED)
-    list(APPEND OCTARINE_ENGINE_SOURCES Dev/DevListenServer.cpp Dev/DevListenDispatch.cpp)
+    list(APPEND OCTARINE_ENGINE_SOURCES
+            Debug/Panels/ParticleStudioStorage.cpp
+            Dev/DevListenServer.cpp
+            Dev/DevListenDispatch.cpp
+    )
 endif ()
 if (OCTARINE_WITH_IMGUI)
     list(APPEND OCTARINE_ENGINE_SOURCES
@@ -330,7 +334,11 @@ if (OCTARINE_WITH_IMGUI)
             Systems/TilemapDebugPanel.cpp
     )
     if (NOT OCTARINE_SHIPPED)
-        list(APPEND OCTARINE_ENGINE_SOURCES Debug/Panels/DebugUIPreviewerPanel.cpp)
+        list(APPEND OCTARINE_ENGINE_SOURCES
+                Debug/Panels/DebugParticleInspectorPanel.cpp
+                Debug/Panels/DebugUIPreviewerPanel.cpp
+                Debug/Panels/ParticleStudioWidgets.cpp
+        )
     endif ()
 endif ()
 octarine_library(octarine_engine ${OCTARINE_ENGINE_SOURCES})

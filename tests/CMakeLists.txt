@@ -227,7 +227,10 @@ set(OCTARINE_ENGINE_TEST_FILES
         EngineIconTest.cpp
 )
 if (NOT OCTARINE_SHIPPED)
-    list(APPEND OCTARINE_ENGINE_TEST_FILES DevListenServerTest.cpp)
+    list(APPEND OCTARINE_ENGINE_TEST_FILES
+            DevListenServerTest.cpp
+            ParticleStudioTest.cpp
+    )
 endif ()
 
 add_executable(OctarineEngineTests TestRunnerMain.cpp ${OCTARINE_ENGINE_TEST_FILES})

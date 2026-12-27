@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -25,6 +26,13 @@ class ParticleEffectHotReload {
   void UnwatchSceneScoped();
   void Clear();
   void SuppressNextReload(std::string_view resolvedPath);
+  void SuppressNextReload(const std::string& resolvedPath) { SuppressNextReload(std::string_view(resolvedPath)); }
+  void SuppressNextReload(const char* resolvedPath) {
+    if (resolvedPath != nullptr) {
+      SuppressNextReload(std::string_view(resolvedPath));
+    }
+  }
+  void SuppressNextReload(const std::filesystem::path& path);
 
   std::uint32_t Tick(ParticleWorld& world, const AssetManager* assets, float deltaTime, float pollSeconds);
   std::uint32_t PollNow(ParticleWorld& world, const AssetManager* assets);
@@ -34,6 +42,7 @@ class ParticleEffectHotReload {
  private:
   struct WatchedEntry {
     std::string rawPath{};
+    std::string watchPath{};
     bool sceneScoped = false;
   };
 
@@ -52,6 +61,9 @@ class ParticleEffectHotReload {
   void UnwatchSceneScoped() {}
   void Clear() {}
   void SuppressNextReload(std::string_view) {}
+  void SuppressNextReload(const std::string&) {}
+  void SuppressNextReload(const char*) {}
+  void SuppressNextReload(const std::filesystem::path&) {}
 
   std::uint32_t Tick(ParticleWorld&, const AssetManager*, float, float) { return 0U; }
   std::uint32_t PollNow(ParticleWorld&, const AssetManager*) { return 0U; }
