@@ -1,8 +1,16 @@
 #include "Lua/Modules/DevModuleLuaBinding.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <limits>
+#include <optional>
 #include <sol/sol.hpp>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <system_error>
 
 #include "Debug/DebugMenuRegistry.h"
 #include "ECS/Registry.h"
@@ -10,6 +18,19 @@
 #include "Lua/LuaBindingContext.h"
 #include "Lua/LuaSchemaRegistry.h"
 #ifndef OCTARINE_SHIPPED
+#include "AssetManager/AssetManager.h"
+#include "Components/CameraComponents.h"
+#include "Game/EngineContext.h"
+#include "Game/GameConfig.h"
+#include "General/Color.h"
+#include "General/FileSandbox.h"
+#include "General/Utf8Path.h"
+#include "Renderer/MaterialRegistry.h"
+#include "Renderer/RenderQueue.h"
+#include "Renderer/Renderer.h"
+#include "Systems/Particles/ParticleWorld.h"
+#include "Systems/Particles/ParticleWorldRender.h"
+#include "Systems/Particles/ParticleWorldSim.h"
 #include "UI/UIPreviewer.h"
 #include "UI/UIRuntime.h"
 #endif
@@ -535,6 +556,540 @@ void BindUIPreviewFunctions(sol::table& dev, LuaBindingContext& ctx) {
   BindUIPreviewViewportFunctions(dev, ctx);
   BindUIPreviewPresetFunctions(dev, ctx);
 }
+
+constexpr int kDefaultPreviewFrames = 30;
+constexpr int kMaxPreviewFrames = 36000;
+constexpr float kDefaultPreviewDt = 1.0F / 60.0F;
+constexpr float kMinPreviewDt = 1e-4F;
+constexpr float kDefaultPreviewCenterX = 640.0F;
+constexpr float kDefaultPreviewCenterY = 360.0F;
+constexpr std::uint32_t kPreviewWorldBlocks = 64U;
+constexpr std::uint32_t kPreviewWorldHeightBlocks = 16U;
+constexpr std::size_t kPreviewQueueCapacity = 1024U;
+
+struct ParticlePreviewOptions {
+  std::string outputPath{};
+  octarine::particles::AttractorDesc attractor{};
+  SDL_FColor tint{1.0F, 1.0F, 1.0F, 1.0F};
+  std::optional<std::uint32_t> seed{};
+  std::optional<float> budgetScale{};
+  float x = kDefaultPreviewCenterX;
+  float y = kDefaultPreviewCenterY;
+  float dt = kDefaultPreviewDt;
+  float radiusOverride = -1.0F;
+  float intensity = 1.0F;
+  float scale = 1.0F;
+  float speedScale = 1.0F;
+  float dirRad = 0.0F;
+  int frames = kDefaultPreviewFrames;
+  std::optional<std::uint8_t> qualityTier{};
+  std::optional<bool> reducedFlash{};
+  std::optional<std::uint8_t> layerMask{};
+  bool hasAttractor = false;
+};
+
+struct ParticlePreviewResult {
+  std::string outputPath{};
+  std::string error{};
+  std::uint32_t peakActive = 0U;
+  std::uint32_t batches = 0U;
+  std::uint32_t vertices = 0U;
+  int framesStepped = 0;
+  bool ok = false;
+};
+
+[[nodiscard]] AssetManager* TryGetPreviewAssets(Registry& reg) noexcept {
+  if (auto* assets = reg.TryGet<AssetManager>()) {
+    return assets;
+  }
+  if (const auto* ectx = reg.TryGet<EngineContext>()) {
+    return ectx->assets;
+  }
+  return nullptr;
+}
+
+[[nodiscard]] MaterialRegistry* TryGetPreviewMaterials(Registry& reg) noexcept {
+  if (auto* materials = reg.TryGet<MaterialRegistry>()) {
+    return materials;
+  }
+  if (const auto* ectx = reg.TryGet<EngineContext>()) {
+    return ectx->materials;
+  }
+  return nullptr;
+}
+
+void ResolveDefaultPreviewCenter(const Registry& reg, float& outX, float& outY) noexcept {
+  outX = kDefaultPreviewCenterX;
+  outY = kDefaultPreviewCenterY;
+  if (const auto* cam = reg.TryGet<CameraComponent>()) {
+    if (cam->viewport.w > 0.0F && cam->viewport.h > 0.0F) {
+      outX = cam->viewport.x + (cam->viewport.w * 0.5F);
+      outY = cam->viewport.y + (cam->viewport.h * 0.5F);
+      return;
+    }
+  }
+  if (const auto* cfg = reg.TryGet<GameConfig>()) {
+    if (cfg->windowWidth > 0 && cfg->windowHeight > 0) {
+      outX = static_cast<float>(cfg->windowWidth) * 0.5F;
+      outY = static_cast<float>(cfg->windowHeight) * 0.5F;
+    }
+  }
+}
+
+[[nodiscard]] octarine::particles::EffectId ResolvePreviewEffectId(const octarine::particles::ParticleWorld& world,
+                                                                   const sol::object& nameOrId) noexcept {
+  if (nameOrId.get_type() == sol::type::string) {
+    return world.Effects().FindEffect(nameOrId.as<std::string_view>());
+  }
+  if (nameOrId.get_type() == sol::type::number) {
+    const double v = nameOrId.as<double>();
+    if (std::isfinite(v) && v >= 1.0 && v <= static_cast<double>(std::numeric_limits<std::uint32_t>::max())) {
+      return octarine::particles::EffectId{static_cast<std::uint32_t>(v)};
+    }
+  }
+  return octarine::particles::EffectId{};
+}
+
+[[nodiscard]] SDL_FColor ParsePreviewTint(const sol::object& obj, const SDL_FColor fallback) noexcept {
+  if (obj.is<octarine::Color>()) {
+    const auto c = obj.as<octarine::Color>();
+    constexpr float kInv255 = 1.0F / 255.0F;
+    return SDL_FColor{static_cast<float>(c.r) * kInv255, static_cast<float>(c.g) * kInv255,
+                      static_cast<float>(c.b) * kInv255, static_cast<float>(c.a) * kInv255};
+  }
+  if (obj.get_type() != sol::type::table) {
+    return fallback;
+  }
+  const sol::table t = obj.as<sol::table>();
+  const bool isArray = t[1].valid() && t[2].valid() && t[3].valid();
+  float r = isArray ? t[1].get_or(fallback.r) : t["r"].get_or(fallback.r);
+  float g = isArray ? t[2].get_or(fallback.g) : t["g"].get_or(fallback.g);
+  float b = isArray ? t[3].get_or(fallback.b) : t["b"].get_or(fallback.b);
+  float a = isArray ? t[4].get_or(1.0F) : t["a"].get_or(1.0F);
+  if (r > 1.0F || g > 1.0F || b > 1.0F || a > 1.0F) {
+    constexpr float kInv255 = 1.0F / 255.0F;
+    r *= kInv255;
+    g *= kInv255;
+    b *= kInv255;
+    a *= kInv255;
+  }
+  return SDL_FColor{std::clamp(r, 0.0F, 1.0F), std::clamp(g, 0.0F, 1.0F), std::clamp(b, 0.0F, 1.0F),
+                    std::clamp(a, 0.0F, 1.0F)};
+}
+
+[[nodiscard]] float ParsePreviewDir(const sol::object& obj, const float fallback) noexcept {
+  if (obj.get_type() == sol::type::number) {
+    const float v = obj.as<float>();
+    return std::isfinite(v) ? v : fallback;
+  }
+  if (obj.get_type() == sol::type::table) {
+    const sol::table t = obj.as<sol::table>();
+    const float dx = t["x"].valid() ? t["x"].get_or(0.0F) : t[1].get_or(0.0F);
+    const float dy = t["y"].valid() ? t["y"].get_or(0.0F) : t[2].get_or(0.0F);
+    if (std::isfinite(dx) && std::isfinite(dy) && (dx != 0.0F || dy != 0.0F)) {
+      return std::atan2(dy, dx);
+    }
+  }
+  return fallback;
+}
+
+[[nodiscard]] float SanitizePreviewFloat(const float v, const float fallback) noexcept {
+  return std::isfinite(v) ? v : fallback;
+}
+
+[[nodiscard]] octarine::particles::AttractorDesc ParsePreviewAttractor(const sol::table& tbl, const float defaultX,
+                                                                       const float defaultY) {
+  octarine::particles::AttractorDesc desc{};
+  desc.x = SanitizePreviewFloat(tbl["x"].get_or(defaultX), defaultX);
+  desc.y = SanitizePreviewFloat(tbl["y"].get_or(defaultY), defaultY);
+  desc.strength = SanitizePreviewFloat(tbl["strength"].get_or(200.0F), 200.0F);
+  desc.radius = SanitizePreviewFloat(tbl["radius"].get_or(200.0F), 200.0F);
+  desc.tangentStrength = SanitizePreviewFloat(tbl["tangent_strength"].get_or(0.0F), 0.0F);
+  desc.killRadius = std::max(0.0F, SanitizePreviewFloat(tbl["kill_radius"].get_or(0.0F), 0.0F));
+  desc.channelMask = tbl["channel_mask"].get_or(0xFFFFFFFFU);
+  desc.enabled = tbl["enabled"].get_or(true);
+  return desc;
+}
+
+void ParsePreviewBurstOpts(const sol::table& burstTbl, ParticlePreviewOptions& out) {
+  if (const sol::optional<float> rad = burstTbl["radius"]; rad.has_value() && std::isfinite(*rad)) {
+    out.radiusOverride = *rad;
+  } else if (const sol::optional<float> radOv = burstTbl["radius_override"];
+             radOv.has_value() && std::isfinite(*radOv)) {
+    out.radiusOverride = *radOv;
+  }
+  out.intensity = std::max(0.0F, SanitizePreviewFloat(burstTbl["intensity"].get_or(out.intensity), out.intensity));
+  out.scale = std::max(0.01F, SanitizePreviewFloat(burstTbl["scale"].get_or(out.scale), out.scale));
+  out.speedScale = std::max(0.0F, SanitizePreviewFloat(burstTbl["speed_scale"].get_or(out.speedScale), out.speedScale));
+
+  if (const sol::object dirObj = burstTbl.get<sol::object>("dir");
+      dirObj.valid() && dirObj.get_type() != sol::type::lua_nil) {
+    out.dirRad = ParsePreviewDir(dirObj, out.dirRad);
+  } else if (const sol::optional<float> ang = burstTbl["angle"]; ang.has_value() && std::isfinite(*ang)) {
+    out.dirRad = *ang;
+  }
+  if (const sol::object tintObj = burstTbl.get<sol::object>("tint");
+      tintObj.valid() && tintObj.get_type() != sol::type::lua_nil) {
+    out.tint = ParsePreviewTint(tintObj, out.tint);
+  }
+  if (const sol::optional<int> mask = burstTbl["layer_mask"]; mask.has_value()) {
+    out.layerMask = static_cast<std::uint8_t>(std::clamp(*mask, 0, 255));
+  }
+  if (const sol::optional<sol::table> attrTbl = burstTbl["attractor"]; attrTbl.has_value()) {
+    out.attractor = ParsePreviewAttractor(*attrTbl, out.x, out.y);
+    out.hasAttractor = true;
+  }
+}
+
+void ParsePreviewTimingAndPolicies(const sol::table& opts, ParticlePreviewOptions& out) {
+  if (const sol::optional<float> dtOpt = opts["dt"]; dtOpt.has_value() && std::isfinite(*dtOpt) && *dtOpt > 0.0F) {
+    out.dt = std::max(kMinPreviewDt, *dtOpt);
+  }
+  if (const sol::optional<int> framesOpt = opts["frames"]; framesOpt.has_value()) {
+    out.frames = std::clamp(*framesOpt, 0, kMaxPreviewFrames);
+  } else if (const sol::optional<float> durOpt = opts["duration"];
+             durOpt.has_value() && std::isfinite(*durOpt) && *durOpt >= 0.0F) {
+    const long computed = std::lround(static_cast<double>(*durOpt) / static_cast<double>(out.dt));
+    out.frames = static_cast<int>(std::clamp<long>(computed, 0L, static_cast<long>(kMaxPreviewFrames)));
+  }
+  if (const sol::optional<double> seedOpt = opts["seed"];
+      seedOpt.has_value() && std::isfinite(*seedOpt) && *seedOpt >= 0.0) {
+    const double clamped = std::min(*seedOpt, static_cast<double>(std::numeric_limits<std::uint32_t>::max()));
+    out.seed = static_cast<std::uint32_t>(clamped);
+  }
+  if (const sol::optional<bool> rfOpt = opts["reduced_flash"]; rfOpt.has_value()) {
+    out.reducedFlash = *rfOpt;
+  }
+  if (const sol::optional<int> qtOpt = opts["quality_tier"]; qtOpt.has_value()) {
+    out.qualityTier = static_cast<std::uint8_t>(std::clamp(*qtOpt, 0, 3));
+  }
+  if (const sol::optional<float> bsOpt = opts["budget_scale"]; bsOpt.has_value() && std::isfinite(*bsOpt)) {
+    out.budgetScale = *bsOpt;
+  }
+}
+
+[[nodiscard]] ParticlePreviewOptions ParseParticlePreviewOptions(const Registry& reg,
+                                                                 const sol::optional<sol::table>& optsOpt) {
+  ParticlePreviewOptions out{};
+  ResolveDefaultPreviewCenter(reg, out.x, out.y);
+  if (!optsOpt.has_value()) {
+    return out;
+  }
+  const sol::table& opts = *optsOpt;
+  out.x = SanitizePreviewFloat(opts["x"].get_or(out.x), out.x);
+  out.y = SanitizePreviewFloat(opts["y"].get_or(out.y), out.y);
+  out.outputPath = opts["output_path"].get_or(std::string{});
+  ParsePreviewTimingAndPolicies(opts, out);
+  if (const sol::optional<sol::table> burstTbl = opts["burst_opts"]; burstTbl.has_value()) {
+    ParsePreviewBurstOpts(*burstTbl, out);
+  }
+  return out;
+}
+
+void ApplyPreviewEffectOverrides(octarine::particles::ParticleEffectDef& def, const ParticlePreviewOptions& opts) {
+  for (std::uint32_t i = 0U; i < def.layerCount; ++i) {
+    auto& layer = def.layers[i];
+    if (opts.layerMask.has_value() && (((*opts.layerMask >> i) & 1U) == 0U)) {
+      layer.enabled = false;
+    }
+    if (opts.speedScale != 1.0F) {
+      layer.speed.min *= opts.speedScale;
+      layer.speed.max *= opts.speedScale;
+    }
+  }
+}
+
+[[nodiscard]] bool CapturePreviewQueueToFile(SDL_Renderer* sdlRenderer, Registry& reg, RenderQueue& queue,
+                                             const std::string& outputPath, std::string& outError) {
+  int width = static_cast<int>(kDefaultPreviewCenterX * 2.0F);
+  int height = static_cast<int>(kDefaultPreviewCenterY * 2.0F);
+  if (const auto* cfg = reg.TryGet<GameConfig>()) {
+    if (cfg->windowWidth > 0 && cfg->windowHeight > 0) {
+      width = cfg->windowWidth;
+      height = cfg->windowHeight;
+    }
+  }
+
+  std::error_code ec;
+  const std::filesystem::path targetPath = octarine::Utf8Path(outputPath);
+  if (targetPath.has_parent_path()) {
+    std::filesystem::create_directories(targetPath.parent_path(), ec);
+  }
+
+  SDL_Texture* prevTarget = SDL_GetRenderTarget(sdlRenderer);
+  float prevScaleX = 1.0F;
+  float prevScaleY = 1.0F;
+  SDL_GetRenderScale(sdlRenderer, &prevScaleX, &prevScaleY);
+
+  Renderer previewRenderer;
+  previewRenderer.SetMaterialRegistry(TryGetPreviewMaterials(reg));
+  const bool sceneCreated = previewRenderer.CreateScene(sdlRenderer, width, height);
+  bool saved = false;
+  if (sceneCreated) {
+    previewRenderer.BeginScene(sdlRenderer);
+    queue.Sort();
+    previewRenderer.DrawQueue(queue, sdlRenderer);
+    saved = previewRenderer.CaptureScene(sdlRenderer, outputPath);
+    previewRenderer.DestroyScene();
+  } else {
+    outError = "failed to allocate preview render target";
+  }
+
+  SDL_SetRenderTarget(sdlRenderer, prevTarget);
+  SDL_SetRenderScale(sdlRenderer, prevScaleX, prevScaleY);
+  if (sceneCreated && !saved) {
+    outError = "failed to capture preview image";
+  }
+  return saved;
+}
+
+[[nodiscard]] bool HasPreviewPathTraversal(const std::filesystem::path& p) {
+  return std::ranges::any_of(p, [](const std::filesystem::path& part) { return part == ".."; });
+}
+
+[[nodiscard]] std::string ResolvePreviewSandboxRoot(LuaBindingContext& ctx, Registry& reg) {
+  if (const auto* assets = TryGetPreviewAssets(reg); assets != nullptr && !assets->GetBasePath().empty()) {
+    return assets->GetBasePath();
+  }
+  if (const auto* cfg = reg.TryGet<GameConfig>();
+      cfg != nullptr && cfg->HasLoadedConfig() && !cfg->GetAssetPath().empty()) {
+    return cfg->GetAssetPath();
+  }
+  if (const std::string proj = ctx.GetProjectPath(); !proj.empty()) {
+    return proj;
+  }
+  return ctx.GetSaveDataPath();
+}
+
+[[nodiscard]] std::string ResolveSafePreviewOutputPath(LuaBindingContext& ctx, Registry& reg,
+                                                       const std::string& rawOutputPath, std::string& outError) {
+  if (rawOutputPath.find('\0') != std::string::npos) {
+    outError = "invalid output_path";
+    return {};
+  }
+  const std::filesystem::path inputPath = octarine::Utf8Path(rawOutputPath);
+  const std::string root = ResolvePreviewSandboxRoot(ctx, reg);
+  if (root.empty()) {
+    if (inputPath.is_absolute() || inputPath.has_root_path() || inputPath.has_root_name() ||
+        HasPreviewPathTraversal(inputPath)) {
+      outError = "output_path rejected: absolute or traversal path outside sandbox";
+      return {};
+    }
+    return octarine::PathToUtf8(inputPath.lexically_normal());
+  }
+  if (inputPath.is_absolute()) {
+    const std::filesystem::path normRoot = octarine::Utf8Path(root).lexically_normal();
+    const std::filesystem::path normTarget = inputPath.lexically_normal();
+    const std::filesystem::path rel = normTarget.lexically_relative(normRoot);
+    if (rel.empty() || HasPreviewPathTraversal(rel)) {
+      outError = "output_path rejected: path escapes project sandbox";
+      return {};
+    }
+    return octarine::PathToUtf8(normTarget);
+  }
+  const std::string resolved = file_sandbox::Resolve(root, rawOutputPath);
+  if (resolved.empty()) {
+    outError = "output_path rejected: path traversal outside sandbox";
+  }
+  return resolved;
+}
+
+struct ScopedPreviewMaterials {
+  MaterialRegistry* registry = nullptr;
+  std::vector<MaterialRegistry::MaterialId> created{};
+
+  ScopedPreviewMaterials() = default;
+  ScopedPreviewMaterials(const ScopedPreviewMaterials&) = delete;
+  ScopedPreviewMaterials& operator=(const ScopedPreviewMaterials&) = delete;
+  ScopedPreviewMaterials(ScopedPreviewMaterials&&) = delete;
+  ScopedPreviewMaterials& operator=(ScopedPreviewMaterials&&) = delete;
+
+  ~ScopedPreviewMaterials() {
+    if (registry == nullptr) {
+      return;
+    }
+    for (const auto id : created) {
+      static_cast<void>(registry->DestroyMaterial(id));
+    }
+  }
+};
+
+void ResolvePreviewLayerMaterials(octarine::particles::ParticleEffectDef& def,
+                                  const octarine::particles::EffectAuthoringData* auth, MaterialRegistry* materials,
+                                  ScopedPreviewMaterials& tempMaterials) {
+  if (materials == nullptr) {
+    return;
+  }
+  tempMaterials.registry = materials;
+  for (std::uint32_t i = 0U; i < def.layerCount; ++i) {
+    auto& layer = def.layers[i];
+    // Preserve already-valid live MaterialId (and its configured uniforms) without allocating a slot.
+    if (layer.materialId != 0U && materials->IsValidMaterial(layer.materialId)) {
+      continue;
+    }
+    layer.materialId = 0U;
+    if (auth == nullptr || i >= auth->layers.size() || auth->layers[i].materialName.empty()) {
+      continue;
+    }
+    const auto shader = materials->FindShader(auth->layers[i].materialName);
+    if (shader == 0U) {
+      continue;
+    }
+    const MaterialRegistry::MaterialId tmpId = materials->CreateMaterial(shader);
+    if (tmpId != 0U) {
+      layer.materialId = tmpId;
+      tempMaterials.created.push_back(tmpId);
+    }
+  }
+}
+
+[[nodiscard]] octarine::particles::EffectId SeedPreviewWorld(octarine::particles::ParticleWorld& previewWorld,
+                                                             const octarine::particles::ParticleWorld& liveWorld,
+                                                             const octarine::particles::EffectId srcId,
+                                                             const octarine::particles::ParticleEffectDef& srcDef,
+                                                             const ParticlePreviewOptions& opts, Registry& reg,
+                                                             ScopedPreviewMaterials& tempMaterials) {
+  previewWorld.SetReducedFlash(opts.reducedFlash.value_or(liveWorld.ReducedFlash()));
+  previewWorld.SetQualityTier(opts.qualityTier.value_or(liveWorld.QualityTier()));
+  previewWorld.SetBudgetScale(opts.budgetScale.value_or(liveWorld.BudgetScale()));
+  previewWorld.SetSeed(opts.seed.value_or(liveWorld.RngState()));
+
+  octarine::particles::ParticleEffectDef copiedDef = srcDef;
+  for (std::uint32_t i = 0U; i < copiedDef.layerCount; ++i) {
+    copiedDef.layers[i].textureSlot = 0U;
+  }
+
+  const auto* srcAuth = liveWorld.Effects().GetAuthoring(srcId);
+  const octarine::particles::EffectId previewId =
+      (srcAuth != nullptr) ? previewWorld.Effects().UpsertEffect(srcAuth->name, copiedDef, *srcAuth)
+                           : previewWorld.Effects().UpsertEffect("preview_effect", copiedDef);
+
+  previewWorld.RefreshTextures(TryGetPreviewAssets(reg));
+
+  if (auto* mutableDef = previewWorld.Effects().GetEffectMutable(previewId)) {
+    ResolvePreviewLayerMaterials(*mutableDef, srcAuth, TryGetPreviewMaterials(reg), tempMaterials);
+    ApplyPreviewEffectOverrides(*mutableDef, opts);
+  }
+  return previewId;
+}
+
+void RenderAndCountPreviewBatches(octarine::particles::ParticleWorld& previewWorld, Registry& reg,
+                                  RenderQueue& previewQueue, ParticlePreviewResult& result) {
+  const MaterialRegistry* materials = TryGetPreviewMaterials(reg);
+  const bool rendererIsGpu = (materials != nullptr) && materials->IsGpuSupported();
+  octarine::particles::RenderParticleWorld(previewWorld, reg, previewQueue, rendererIsGpu);
+
+  std::uint32_t batches = 0U;
+  std::uint32_t vertices = 0U;
+  for (const RenderKey& key : previewQueue) {
+    if (key.type == PARTICLE_BATCH) {
+      ++batches;
+      vertices += static_cast<std::uint32_t>(std::max(0, key.payload.particleBatch.vertexCount));
+    }
+  }
+  result.batches = batches;
+  result.vertices = vertices;
+}
+
+void MaybeCapturePreviewImage(LuaBindingContext& ctx, Registry& reg, RenderQueue& previewQueue,
+                              const std::string& outputPath, ParticlePreviewResult& result) {
+  if (outputPath.empty()) {
+    return;
+  }
+  const std::string safeOutputPath = ResolveSafePreviewOutputPath(ctx, reg, outputPath, result.error);
+  if (safeOutputPath.empty()) {
+    result.ok = false;
+    return;
+  }
+  SDL_Renderer* sdlRenderer = ctx.GetRenderer();
+  if (sdlRenderer == nullptr) {
+    return;
+  }
+  if (CapturePreviewQueueToFile(sdlRenderer, reg, previewQueue, safeOutputPath, result.error)) {
+    result.outputPath = safeOutputPath;
+  } else {
+    result.ok = false;
+  }
+}
+
+[[nodiscard]] ParticlePreviewResult ExecuteParticlePreview(LuaBindingContext& ctx, const sol::object& nameOrId,
+                                                           const sol::optional<sol::table>& optsOpt) {
+  ParticlePreviewResult result{};
+  Registry* reg = ctx.GetRegistry();
+  if (reg == nullptr) {
+    result.error = "registry unavailable";
+    return result;
+  }
+  const auto* liveWorld = reg->TryGet<octarine::particles::ParticleWorld>();
+  if (liveWorld == nullptr) {
+    result.error = "particle world unavailable";
+    return result;
+  }
+  const octarine::particles::EffectId srcId = ResolvePreviewEffectId(*liveWorld, nameOrId);
+  const octarine::particles::ParticleEffectDef* srcDef = liveWorld->Effects().GetEffect(srcId);
+  if (srcDef == nullptr) {
+    result.error = "particle effect not found";
+    return result;
+  }
+
+  const ParticlePreviewOptions opts = ParseParticlePreviewOptions(*reg, optsOpt);
+  octarine::particles::ParticleWorld previewWorld(kPreviewWorldBlocks, kPreviewWorldHeightBlocks);
+  ScopedPreviewMaterials tempMaterials{};
+  const octarine::particles::EffectId previewId =
+      SeedPreviewWorld(previewWorld, *liveWorld, srcId, *srcDef, opts, *reg, tempMaterials);
+
+  octarine::particles::SpawnParams sp{};
+  sp.x = opts.x;
+  sp.y = opts.y;
+  sp.rotation = opts.dirRad;
+  sp.scale = opts.scale;
+  sp.intensity = opts.intensity;
+  sp.radiusOverride = opts.radiusOverride;
+  sp.tint = opts.tint;
+  sp.autoBurst = true;
+  sp.studioPreview = true;
+  const octarine::particles::ParticleHandle handle = previewWorld.Spawn(previewId, sp);
+  if (opts.hasAttractor) {
+    const octarine::particles::AttractorHandle attr = previewWorld.AddAttractor(opts.attractor);
+    previewWorld.SetAttractor(handle, attr);
+  }
+
+  std::uint32_t peakActive = previewWorld.ActiveParticleCount();
+  for (int frame = 0; frame < opts.frames; ++frame) {
+    octarine::particles::StepWithClocks(previewWorld, opts.dt, opts.dt, nullptr);
+    peakActive = std::max(peakActive, previewWorld.ActiveParticleCount());
+  }
+
+  RenderQueue previewQueue(kPreviewQueueCapacity);
+  RenderAndCountPreviewBatches(previewWorld, *reg, previewQueue, result);
+
+  result.framesStepped = opts.frames;
+  result.peakActive = peakActive;
+  result.ok = true;
+  MaybeCapturePreviewImage(ctx, *reg, previewQueue, opts.outputPath, result);
+  return result;
+}
+
+[[nodiscard]] sol::table MakeParticlePreviewResultTable(sol::state_view lua, const ParticlePreviewResult& res) {
+  sol::table tbl = lua.create_table();
+  tbl.set("ok", res.ok);
+  tbl.set("frames_stepped", res.framesStepped);
+  tbl.set("peak_active", res.peakActive);
+  tbl.set("batches", res.batches);
+  tbl.set("vertices", res.vertices);
+  tbl.set("output_path", res.outputPath);
+  tbl.set("error", res.error);
+  return tbl;
+}
+
+void BindParticlePreviewFunctions(sol::table& dev, LuaBindingContext& ctx) {
+  LuaSchemaRegistry::SetFunction(dev, "dev", "preview_particle",
+                                 [&ctx](const sol::object& nameOrId, const sol::optional<sol::table>& opts,
+                                        const sol::this_state s) -> sol::table {
+                                   return MakeParticlePreviewResultTable(sol::state_view(s),
+                                                                         ExecuteParticlePreview(ctx, nameOrId, opts));
+                                 });
+}
 #endif
 
 }  // namespace
@@ -547,5 +1102,6 @@ void LuaModuleBinding<DevModule>::install(sol::state& lua, LuaBindingContext& ct
   BindEntitySelectionFunctions(dev, ctx);
 #ifndef OCTARINE_SHIPPED
   BindUIPreviewFunctions(dev, ctx);
+  BindParticlePreviewFunctions(dev, ctx);
 #endif
 }

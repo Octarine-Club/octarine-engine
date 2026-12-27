@@ -10,5 +10,6 @@ enum RenderableType : std::uint8_t {
   TRIANGLE_PRIMITIVE = 4,
   CAPSULE_PRIMITIVE = 5,
   TEXT = 6,
-  TILE_CHUNK = 7
+  TILE_CHUNK = 7,
+  PARTICLE_BATCH = 8
 };

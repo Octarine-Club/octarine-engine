@@ -1547,6 +1547,12 @@ function animation_component.new(...) end
 ---@return boolean
 function are_colliding(arg1, arg2) end
 
+---@class attractor_handle
+attractor_handle = {}
+
+---@return boolean
+function attractor_handle:is_valid() end
+
 ---@class audio
 audio = {}
 
@@ -1862,6 +1868,11 @@ function dev.load_ui_mock(arg1) end
 ---@param arg2? string
 ---@return boolean
 function dev.preview_inline_ui(arg1, arg2) end
+
+---@param arg1 any
+---@param arg2? table
+---@return table
+function dev.preview_particle(arg1, arg2) end
 
 ---@param arg1 string
 ---@param arg2? table
@@ -2675,36 +2686,73 @@ function on_window_focus_changed(arg1) end
 ---@return boolean
 function open_external_url(arg1) end
 
----@class particle_emitter_component
----@field blend_mode string
----@field burst_count integer
----@field drag number
----@field emission_rate number
+---@class particle_emitter_attachment
+---@field auto_play boolean
+---@field effect string
+---@field effect_id integer
 ---@field enabled boolean
----@field end_size number
----@field fixed boolean
----@field gravity_x number
----@field gravity_y number
----@field layer integer
----@field material_id integer
----@field max_angle_rad number
----@field max_lifetime number
----@field max_particles integer
----@field max_speed number
----@field min_angle_rad number
----@field min_lifetime number
----@field min_speed number
+---@field handle any
 ---@field offset_x number
 ---@field offset_y number
----@field one_shot boolean
----@field spawn_radius number
----@field start_size number
----@field texture_asset_id string
-particle_emitter_component = {}
+---@field stop_on_destroy boolean
+particle_emitter_attachment = {}
 
 ---@param ... any
----@return particle_emitter_component
-function particle_emitter_component.new(...) end
+---@return particle_emitter_attachment
+function particle_emitter_attachment.new(...) end
+
+---@class particle_handle
+particle_handle = {}
+
+---@param count_scale? number
+---@return integer
+function particle_handle:burst(count_scale) end
+
+---@return boolean
+function particle_handle:is_alive() end
+
+---@return boolean
+function particle_handle:is_valid() end
+
+function particle_handle:kill() end
+
+function particle_handle:pause() end
+
+function particle_handle:resume() end
+
+---@param attractor any
+function particle_handle:set_attractor(attractor) end
+
+---@param entity any
+function particle_handle:set_attractor_entity(entity) end
+
+---@param intensity number
+function particle_handle:set_intensity(intensity) end
+
+---@param offset_x number
+---@param offset_y number
+function particle_handle:set_offset(offset_x, offset_y) end
+
+---@param x number
+---@param y number
+function particle_handle:set_pos(x, y) end
+
+---@param rate_scale number
+function particle_handle:set_rate_scale(rate_scale) end
+
+---@param rotation_rad number
+function particle_handle:set_rotation(rotation_rad) end
+
+---@param scale number
+function particle_handle:set_scale(scale) end
+
+---@param r_or_color any
+---@param g? number
+---@param b? number
+---@param a? number
+function particle_handle:set_tint(r_or_color, g, b, a) end
+
+function particle_handle:stop() end
 
 ---@class particles
 particles = {}
@@ -2712,25 +2760,94 @@ particles = {}
 ---@return integer
 function particles.active_count() end
 
+---@param x number
+---@param y number
+---@param opts? table
+---@return attractor_handle
+function particles.add_attractor(x, y, opts) end
+
+---@param entity entity
+---@param id_or_name any
+---@param offset_x? number
+---@param offset_y? number
+---@return particle_handle
+function particles.attach(entity, id_or_name, offset_x, offset_y) end
+
+---@param id_or_name any
+---@param x number
+---@param y number
+---@param opts? table
+---@return integer
+function particles.burst(id_or_name, x, y, opts) end
+
+---@param id integer
+---@param x number
+---@param y number
+---@param count_scale? number
+---@param scale? number
+---@return integer
+function particles.burst_simple(id, x, y, count_scale, scale) end
+
 ---@return integer
 function particles.capacity() end
 
 function particles.clear() end
 
----@param arg1 entity
----@param arg2 integer
+---@param name string
+---@param def_table table
+---@param scene_scoped? boolean
 ---@return integer
-function particles.emit_burst(arg1, arg2) end
+function particles.define(name, def_table, scene_scoped) end
 
----@param arg1 number
----@param arg2 number
----@param arg3? table
----@param arg4 integer
 ---@return integer
-function particles.emit_burst_at(arg1, arg2, arg3, arg4) end
+function particles.emitter_count() end
 
----@param arg1 integer
-function particles.set_seed(arg1) end
+---@param name string
+---@return integer
+function particles.id(name) end
+
+---@param dir_path string
+---@param scene_scoped? boolean
+---@return boolean, integer, string
+function particles.load_dir(dir_path, scene_scoped) end
+
+---@param path string
+---@param scene_scoped? boolean
+---@return boolean, integer, string
+function particles.load_effects(path, scene_scoped) end
+
+---@param handle any
+---@return boolean
+function particles.remove_attractor(handle) end
+
+---@param scale number
+function particles.set_budget_scale(scale) end
+
+---@param max_particles integer
+function particles.set_max_active(max_particles) end
+
+---@param tier integer
+function particles.set_quality_tier(tier) end
+
+---@param enabled boolean
+function particles.set_reduced_flash(enabled) end
+
+---@param seed integer
+function particles.set_seed(seed) end
+
+---@param id_or_name any
+---@param x number
+---@param y number
+---@param opts? table
+---@return particle_handle
+function particles.spawn(id_or_name, x, y, opts) end
+
+---@param handle any
+---@param x number
+---@param y number
+---@param opts? table
+---@return boolean
+function particles.update_attractor(handle, x, y, opts) end
 
 
 ---@class pivot_component
@@ -2845,7 +2962,7 @@ function registry.add_name(arg1, arg2) end
 
 ---@param arg1 entity
 ---@param arg2? any
----@return particle_emitter_component?
+---@return particle_emitter_attachment?
 function registry.add_particle_emitter(arg1, arg2) end
 
 ---@param arg1 entity
@@ -3037,7 +3154,7 @@ function registry.get_name(arg1) end
 function registry.get_parent(arg1) end
 
 ---@param arg1 entity
----@return particle_emitter_component
+---@return particle_emitter_attachment
 function registry.get_particle_emitter(arg1) end
 
 ---@param arg1 entity
@@ -3541,7 +3658,7 @@ function registry.try_get_line_collider(arg1) end
 function registry.try_get_name(arg1) end
 
 ---@param arg1? entity
----@return particle_emitter_component?
+---@return particle_emitter_attachment?
 function registry.try_get_particle_emitter(arg1) end
 
 ---@param arg1? entity

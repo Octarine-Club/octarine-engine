@@ -5,6 +5,7 @@
 #include <cctype>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -40,6 +41,7 @@ constexpr const char* kAtlasPngSuffix = ".atlas.png";
 constexpr const char* kAtlasLuaSuffix = ".atlas.lua";
 constexpr const char* kLuaExtension = ".lua";
 constexpr const char* kPreviewLuaSuffix = ".preview.lua";
+constexpr const char* kParticlesLuaSuffix = ".particles.lua";
 constexpr const char* kOctStubSuffix = "octarine_api.lua";
 
 struct ScopedDirCleanup {
@@ -603,24 +605,59 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
 
     // If an external scripts directory is provided (e.g. pre-compiled bytecode staged by CMake),
     // map the project-relative script paths to their compiled override locations.
+    // Skip *.particles.lua so sandboxed particle presets remain plain text inside the encrypted pak.
     if (!scriptsOverrideDir.empty()) {
       const std::filesystem::path overrideRoot = octarine::Utf8Path(scriptsOverrideDir);
       for (const auto& file : extraFiles) {
         const std::filesystem::path filePath = octarine::Utf8Path(file);
-        if (filePath.extension() == kLuaExtension) {
-          const std::filesystem::path rel = std::filesystem::relative(filePath, projectRoot, ec);
-          if (!ec && !rel.empty()) {
-            const std::filesystem::path staged = overrideRoot / rel;
-            if (std::filesystem::exists(staged, ec)) {
-              pakOverrides[octarine::PathToGenericUtf8(rel)] = octarine::PathToUtf8(staged);
-            }
+        const std::string filename = octarine::PathToUtf8(filePath.filename());
+        if (!AssetPak::ShouldCompileLuaScript(filename)) {
+          continue;
+        }
+        const std::filesystem::path rel = std::filesystem::relative(filePath, projectRoot, ec);
+        if (!ec && !rel.empty()) {
+          const std::filesystem::path staged = overrideRoot / rel;
+          if (std::filesystem::exists(staged, ec)) {
+            pakOverrides[octarine::PathToGenericUtf8(rel)] = octarine::PathToUtf8(staged);
           }
         }
       }
     }
 
+    // Write a sorted index of baked *.particles.lua relative paths so particles.load_dir()
+    // can enumerate presets inside encrypted AssetPak builds where loose files are disabled.
+    std::vector<std::string> particlePresetRelPaths;
+    for (const auto& file : extraFiles) {
+      const std::filesystem::path filePath = octarine::Utf8Path(file);
+      if (octarine::PathToUtf8(filePath.filename()).ends_with(kParticlesLuaSuffix)) {
+        const std::filesystem::path rel = std::filesystem::relative(filePath, projectRoot, ec);
+        if (!ec && !rel.empty()) {
+          particlePresetRelPaths.push_back(octarine::PathToGenericUtf8(rel));
+        }
+      }
+    }
+    std::filesystem::path particleIndexFile;
+    if (!particlePresetRelPaths.empty()) {
+      std::sort(particlePresetRelPaths.begin(), particlePresetRelPaths.end());
+      particleIndexFile = projectRoot / "particle_presets.index";
+      std::ofstream idxOut(particleIndexFile, std::ios::binary | std::ios::trunc);
+      if (idxOut.is_open()) {
+        for (const std::string& rel : particlePresetRelPaths) {
+          idxOut << rel << '\n';
+        }
+        idxOut.close();
+        AppendUniqueFile(extraFiles, seenExtraFiles, particleIndexFile);
+      } else {
+        particleIndexFile.clear();
+      }
+    }
+
     const std::string pakPath = octarine::PathToUtf8(projectRoot / AssetPak::kDefaultFilename);
-    if (!AssetPak::Pack(assetManager.GetCatalog(), pakPath, assetPath, extraFiles, pakOverrides)) {
+    const bool packedOk = AssetPak::Pack(assetManager.GetCatalog(), pakPath, assetPath, extraFiles, pakOverrides);
+    if (!particleIndexFile.empty()) {
+      std::filesystem::remove(particleIndexFile, ec);
+    }
+    if (!packedOk) {
       Logger::Error("Bake: AssetPak::Pack failed for " + pakPath);
       return false;
     }

@@ -18,6 +18,7 @@
 #include "Debug/Panels/DebugSystemProfilerPanel.h"
 #include "Debug/Panels/DebugUIPanel.h"
 #ifndef OCTARINE_SHIPPED
+#include "Debug/Panels/DebugParticleInspectorPanel.h"
 #include "Debug/Panels/DebugUIPreviewerPanel.h"
 #endif
 #include "Debug/Panels/DebugViewportGizmos.h"
@@ -188,6 +189,18 @@ void InstallBuiltInDebugPanels(octarine::debug::DebugMenuRegistry& debugReg) {
             }
           },
   });
+
+#ifndef OCTARINE_SHIPPED
+  debugReg.RegisterPanel({
+      .id = "engine.particle_inspector",
+      .category = "World",
+      .title = "Particle Studio",
+      .shortcut = "Ctrl+Shift+P",
+      .isOpen = false,
+      .autoWindow = true,
+      .drawCallback = [](Registry& reg) { octarine::debug::DrawParticleInspectorPanel(reg); },
+  });
+#endif
 }
 
 void DrawSinglePanel(Registry& registry, octarine::debug::DebugPanelDescriptor& panel) {
@@ -265,6 +278,9 @@ void RenderDebugGUISystem::DrawDebugOverlays(Registry* registry, const EngineOpt
   }
 
   octarine::debug::DrawDebugViewportGizmos(*registry);
+#ifndef OCTARINE_SHIPPED
+  octarine::debug::DrawParticleStudioGizmos(*registry);
+#endif
 
   if (hasCustomBg) {
     ImGui::PopStyleColor();
@@ -286,6 +302,9 @@ void RenderDebugGUISystem::Render(Registry* registry, SDL_Renderer* renderer, co
 
   if (justClosedOverlays) {
     ReturnFocusToGame(registry);
+#ifndef OCTARINE_SHIPPED
+    octarine::debug::CleanupParticleStudioPreview(*registry);
+#endif
   }
 
   if (!showGameOverlays && !toastActive && !justClosedOverlays) {

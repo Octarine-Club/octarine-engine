@@ -223,4 +223,5 @@ struct FrameTimingState {
   float frameDt = 0.0F;
   float simDt = 0.0F;
   float simAlpha = 0.0F;
+  float simClockDt = 0.0F;
 };

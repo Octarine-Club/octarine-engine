@@ -263,7 +263,7 @@ function(_octarine_setup_desktop_install TARGET PROJECT_DIR RUNTIME_DEST DATA_DE
             if (\"/\${_rel_lua}\" MATCHES \"/(build|cmake-build-[^/]+|vcpkg_installed|atlases|_atlases|normalized|backups|types|generated|node_modules|\\\\.[^/]+)/\")
                 continue()
             endif ()
-            if (\"\${_rel_lua}\" MATCHES \"(asset_manifest\\\\.lua|octarine_api\\\\.lua|\\\\.preview\\\\.lua|\\\\.atlas\\\\.lua)$\")
+            if (\"\${_rel_lua}\" MATCHES \"(asset_manifest\\\\.lua|octarine_api\\\\.lua|\\\\.preview\\\\.lua|\\\\.atlas\\\\.lua|\\\\.particles\\\\.lua)$\")
                 continue()
             endif ()
             get_filename_component(_rel_dir \"\${_rel_lua}\" DIRECTORY)

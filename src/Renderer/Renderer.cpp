@@ -888,6 +888,52 @@ class GeometryBatcher {
     AppendIndexedGeometry(cmd.vertices, cmd.vertexCount, cmd.indices, cmd.indexCount);
   }
 
+  void DrawParticleBatch(SDL_Renderer* renderer, const ParticleBatchCommand& cmd) {
+    if (cmd.vertices == nullptr || cmd.indices == nullptr || cmd.vertexCount <= 0 || cmd.indexCount <= 0) {
+      return;
+    }
+    constexpr int kMaxChunkVerts = kMaxParticleBatchVerts;
+    static_assert(kMaxChunkVerts % 4 == 0);
+    if (cmd.vertexCount > kMaxChunkVerts) {
+      const bool isQuadAligned = (cmd.vertexCount % 4 == 0) && (static_cast<std::int64_t>(cmd.indexCount) ==
+                                                                (static_cast<std::int64_t>(cmd.vertexCount / 4) * 6));
+      if (!isQuadAligned) {
+        if (!warned_malformed_particle_batch_) {
+          warned_malformed_particle_batch_ = true;
+          Logger::Warn("DrawParticleBatch: vertexCount (" + std::to_string(cmd.vertexCount) +
+                       ") exceeds kMaxParticleBatchVerts (" + std::to_string(kMaxChunkVerts) +
+                       ") without quad-aligned layout (indexCount=" + std::to_string(cmd.indexCount) +
+                       "); skipping draw.");
+        }
+        return;
+      }
+    }
+
+    Flush(renderer);
+    BindActiveMaterial(renderer);
+
+    SDL_Texture* activeTex = cmd.texture;
+    if (activeTex == nullptr && batch_material_ != 0 && white_tex_ != nullptr) {
+      activeTex = white_tex_;
+    }
+    if (activeTex != nullptr) {
+      state_.ApplyTextureState(renderer, activeTex, SDL_Color{255, 255, 255, 255}, cmd.blendMode);
+    } else {
+      state_.ApplyDrawBlend(renderer, cmd.blendMode);
+    }
+
+    if (cmd.vertexCount <= kMaxChunkVerts) {
+      SDL_RenderGeometry(renderer, activeTex, cmd.vertices, cmd.vertexCount, cmd.indices, cmd.indexCount);
+      return;
+    }
+
+    for (int vertOffset = 0; vertOffset < cmd.vertexCount; vertOffset += kMaxChunkVerts) {
+      const int sliceVertCount = std::min(kMaxChunkVerts, cmd.vertexCount - vertOffset);
+      const int sliceIndexCount = (sliceVertCount / 4) * 6;
+      SDL_RenderGeometry(renderer, activeTex, cmd.vertices + vertOffset, sliceVertCount, cmd.indices, sliceIndexCount);
+    }
+  }
+
   void Flush(SDL_Renderer* renderer) {
     if (verts_.empty()) return;
     BindActiveMaterial(renderer);
@@ -914,7 +960,8 @@ class GeometryBatcher {
   }
 
  private:
-  static constexpr size_t kMaxBatchVerts = 60000;
+  static constexpr size_t kMaxBatchVerts = static_cast<size_t>(kMaxParticleBatchVerts);
+  bool warned_malformed_particle_batch_{false};
   static constexpr int kMaxCircleSegments = 64;
   static constexpr int kCapsuleArcSegs = 16;
   static constexpr int kMaxCapsuleVerts = (kCapsuleArcSegs + 1) * 2;
@@ -1192,6 +1239,9 @@ void DispatchRenderCommand(SDL_Renderer* renderer, const RenderQueue& renderQueu
       break;
     case TILE_CHUNK:
       batcher.PushTileChunk(renderer, key.payload.tileChunk);
+      break;
+    case PARTICLE_BATCH:
+      batcher.DrawParticleBatch(renderer, key.payload.particleBatch);
       break;
     default:
       batcher.Flush(renderer);

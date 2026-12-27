@@ -20,6 +20,8 @@ inline SDL_BlendMode ToSdlBlendMode(const BlendMode mode) {
       return SDL_BLENDMODE_MOD;
     case BlendMode::Mul:
       return SDL_BLENDMODE_MUL;
+    case BlendMode::BlendPremultiplied:
+      return SDL_BLENDMODE_BLEND_PREMULTIPLIED;
     case BlendMode::Blend:
     default:
       return SDL_BLENDMODE_BLEND;
@@ -129,6 +131,26 @@ struct TileChunkCommand {
   const SDL_Vertex* vertices{nullptr};
   const int* indices{nullptr};
   SDL_Texture* texture{nullptr};
+  int vertexCount{0};
+  int indexCount{0};
+  SDL_BlendMode blendMode{SDL_BLENDMODE_BLEND};
+};
+
+// Maximum vertices per single SDL_RenderGeometry submission for PARTICLE_BATCH.
+// Quad-aligned batches exceeding this limit are sliced into <= kMaxParticleBatchVerts chunks
+// reusing indices[0..((sliceVerts/4)*6)-1] (a 0-based sequential quad index buffer).
+inline constexpr int kMaxParticleBatchVerts = 60000;
+
+// Non-owning zero-copy geometry batch submitted to RenderQueue.
+// Callers must guarantee vertices and indices remain valid until Renderer::DrawQueue completes
+// (including across paused presentation frames that re-draw the cached RenderQueue).
+// When vertexCount > kMaxParticleBatchVerts, vertexCount must be a multiple of 4,
+// indexCount must equal (vertexCount / 4) * 6, and indices must hold a 0-based sequential
+// quad index buffer covering at least kMaxParticleBatchVerts vertices.
+struct ParticleBatchCommand {
+  const SDL_Vertex* vertices{nullptr};
+  const int* indices{nullptr};
+  SDL_Texture* texture{nullptr};  // nullptr -> untextured (uses 1x1 white_tex_ if materialId != 0)
   int vertexCount{0};
   int indexCount{0};
   SDL_BlendMode blendMode{SDL_BLENDMODE_BLEND};

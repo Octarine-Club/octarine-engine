@@ -19,5 +19,5 @@ void RegisterRenderBindings() {
   LuaComponentRegistry::registerComponent<CapsulePrimitiveComponent>();
   LuaComponentRegistry::registerComponent<ColorGridComponent>();
   LuaComponentRegistry::registerComponent<AnimationComponent>();
-  LuaComponentRegistry::registerComponent<ParticleEmitterComponent>();
+  LuaComponentRegistry::registerComponent<octarine::particles::ParticleEmitterAttachment>();
 }

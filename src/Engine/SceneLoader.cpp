@@ -21,6 +21,7 @@
 #include "Game/EngineContext.h"
 #include "Game/GameConfig.h"
 #include "General/Logger.h"
+#include "Lua/HotReload/ParticleEffectHotReload.h"
 #include "Lua/HotReload/ScriptHotReload.h"
 #include "Lua/LuaEntityLoader.h"
 #include "Renderer/MaterialRegistry.h"
@@ -30,6 +31,7 @@
 #include "Systems/CameraFollowSystem.h"
 #include "Systems/InputSystem.h"
 #include "Systems/ParticleSimulationSystem.h"
+#include "Systems/Particles/ParticleWorld.h"
 #include "Systems/RenderTextSystem.h"
 #include "Systems/TilemapSystem.h"
 #include "UI/UIRuntime.h"
@@ -334,6 +336,57 @@ void SceneLoader::ReloadScene() {
   Logger::Warn("ReloadScene called but no scene is currently loaded.");
 }
 
+namespace {
+
+void ClearSceneRenderAndWorldCaches(Registry& registry) {
+  if (auto* renderQueue = registry.TryGet<RenderQueue>()) {
+    renderQueue->Clear();
+    renderQueue->ResetLayerYSort();
+    renderQueue->ResetLayerMaterials();
+  }
+  if (auto* materialRegistry = registry.TryGet<MaterialRegistry>()) {
+    materialRegistry->ClearMaterials();
+  }
+  // Drop cached SDL_Texture* lookups for entities that were just cleared; the next sprite-emit
+  // pass repopulates as entities are recreated.
+  if (auto* spriteCache = registry.TryGet<SpriteRenderCache>()) {
+    spriteCache->Clear();
+  }
+  if (auto* particleWorld = registry.TryGet<octarine::particles::ParticleWorld>()) {
+    particleWorld->ClearActive();
+    particleWorld->ClearAttractors();
+    particleWorld->Effects().ClearSceneScoped();
+  }
+#ifndef OCTARINE_SHIPPED
+  if (auto* particleHotReload = registry.TryGet<octarine::particles::ParticleEffectHotReload>()) {
+    particleHotReload->UnwatchSceneScoped();
+  }
+#endif
+  if (auto* cameraShake = registry.TryGet<CameraShakeState>()) {
+    cameraShake->Reset();
+  }
+  RenderTextSystem::ClearRegistryCache(registry);
+}
+
+void ClearSceneAudioTilemapAndDebugState(Registry& registry) {
+  // Same for cached MIX_Track* handles - emitters were cleared; AudioSystem
+  // re-acquires and caches tracks for newly spawned emitters.
+  if (auto* trackCache = registry.TryGet<AudioTrackCache>()) {
+    trackCache->Clear();
+  }
+  if (auto* tilemap = registry.TryGet<TilemapSystem>()) {
+    tilemap->Unload(registry);
+    tilemap->ClearMaterials();
+    tilemap->ClearPropSpawner();
+    tilemap->ClearOnReload();
+  }
+  if (auto* debugReg = registry.TryGet<octarine::debug::DebugMenuRegistry>()) {
+    debugReg->ClearLuaOwned();
+  }
+}
+
+}  // namespace
+
 void SceneLoader::clearSceneEntities() {
   if (registry_ == nullptr) {
     return;
@@ -356,40 +409,8 @@ void SceneLoader::clearSceneEntities() {
   if (auto* inputSystem = registry_->TryGet<InputSystem>()) {
     inputSystem->ResetLuaState();
   }
-  if (auto* renderQueue = registry_->TryGet<RenderQueue>()) {
-    renderQueue->Clear();
-    renderQueue->ResetLayerYSort();
-    renderQueue->ResetLayerMaterials();
-  }
-  if (auto* materialRegistry = registry_->TryGet<MaterialRegistry>()) {
-    materialRegistry->ClearMaterials();
-  }
-  // Drop cached SDL_Texture* lookups for entities that were just cleared; the next sprite-emit
-  // pass repopulates as entities are recreated.
-  if (auto* spriteCache = registry_->TryGet<SpriteRenderCache>()) {
-    spriteCache->Clear();
-  }
-  if (auto* particlePool = registry_->TryGet<ParticlePool>()) {
-    particlePool->ClearAll();
-  }
-  if (auto* cameraShake = registry_->TryGet<CameraShakeState>()) {
-    cameraShake->Reset();
-  }
-  RenderTextSystem::ClearRegistryCache(*registry_);
-  // Same for cached MIX_Track* handles - emitters were cleared; AudioSystem
-  // re-acquires and caches tracks for newly spawned emitters.
-  if (auto* trackCache = registry_->TryGet<AudioTrackCache>()) {
-    trackCache->Clear();
-  }
-  if (auto* tilemap = registry_->TryGet<TilemapSystem>()) {
-    tilemap->Unload(*registry_);
-    tilemap->ClearMaterials();
-    tilemap->ClearPropSpawner();
-    tilemap->ClearOnReload();
-  }
-  if (auto* debugReg = registry_->TryGet<octarine::debug::DebugMenuRegistry>()) {
-    debugReg->ClearLuaOwned();
-  }
+  ClearSceneRenderAndWorldCaches(*registry_);
+  ClearSceneAudioTilemapAndDebugState(*registry_);
 }
 
 void SceneLoader::TrackSceneAssets(const std::vector<std::string>& assetIds) {

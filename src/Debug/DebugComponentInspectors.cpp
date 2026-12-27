@@ -21,6 +21,7 @@
 #include "Components/LineColliderComponent.h"
 #include "Components/LinePrimitiveComponent.h"
 #include "Components/NameComponent.h"
+#include "Components/ParticleEmitterAttachment.h"
 #include "Components/PivotComponent.h"
 #include "Components/PositionComponent.h"
 #include "Components/RigidBodyComponent.h"
@@ -38,6 +39,10 @@
 #include "Components/UIRectComponent.h"
 #include "Components/UIScrollComponent.h"
 #include "Components/UIZIndexComponent.h"
+#include "Systems/Particles/ParticleWorld.h"
+#ifndef OCTARINE_SHIPPED
+#include "Debug/Panels/DebugParticleInspectorPanel.h"
+#endif
 #include "imgui.h"
 #include "imgui_stdlib.h"
 #endif
@@ -144,6 +149,43 @@ void RegisterPhysicsInspectors() {
       });
 }
 
+void DrawParticleEmitterAttachmentInspector(Registry& registry, Entity entity,
+                                            octarine::particles::ParticleEmitterAttachment& comp) {
+  int effectId = static_cast<int>(comp.effectId.value);
+  if (ImGui::InputInt("Effect ID", &effectId)) {
+    comp.effectId.value = static_cast<std::uint32_t>(std::max(0, effectId));
+  }
+  if (const auto* world = registry.TryGet<octarine::particles::ParticleWorld>()) {
+    const std::string_view name = world->Effects().EffectName(comp.effectId);
+    ImGui::Text("Effect Name: %s", name.empty() ? "<none>" : std::string(name).c_str());
+    const bool alive = comp.handle.IsValid() && world->IsAlive(comp.handle);
+    ImGui::Text("Handle: slot=%u gen=%u (%s)", comp.handle.SlotIndex(), comp.handle.Generation(),
+                alive ? "alive" : "inactive");
+  } else {
+    ImGui::Text("Handle: %llu", static_cast<unsigned long long>(comp.handle.value));
+  }
+  ImGui::DragFloat2("Offset", &comp.offsetX, 1.0f);
+  bool enabled = comp.Enabled();
+  if (ImGui::Checkbox("Enabled", &enabled)) {
+    comp.SetEnabled(enabled);
+  }
+  bool autoPlay = comp.AutoPlay();
+  if (ImGui::Checkbox("Auto Play", &autoPlay)) {
+    comp.SetAutoPlay(autoPlay);
+  }
+  bool stopOnDestroy = comp.StopOnDestroy();
+  if (ImGui::Checkbox("Stop On Destroy", &stopOnDestroy)) {
+    comp.SetStopOnDestroy(stopOnDestroy);
+  }
+#ifndef OCTARINE_SHIPPED
+  if (ImGui::Button("Open in Particle Studio")) {
+    octarine::debug::OpenParticleStudioForEffect(registry, comp.effectId, entity);
+  }
+#else
+  static_cast<void>(entity);
+#endif
+}
+
 void RegisterRenderInspectors() {
   DebugComponentInspectorRegistry::Register<SpriteComponent>("Sprite", [](Registry&, Entity, SpriteComponent& comp) {
     ImGui::InputText("Asset ID", &comp.assetId);
@@ -199,6 +241,11 @@ void RegisterRenderInspectors() {
         ImGui::DragFloat("Thickness", &comp.thickness, 0.5f, 1.0f, 50.0f);
         EditColor("Color", comp.color);
         ImGui::Checkbox("Is Fixed", &comp.isFixed);
+      });
+
+  DebugComponentInspectorRegistry::Register<octarine::particles::ParticleEmitterAttachment>(
+      "Particle Emitter", [](Registry& registry, Entity entity, octarine::particles::ParticleEmitterAttachment& comp) {
+        DrawParticleEmitterAttachmentInspector(registry, entity, comp);
       });
 }
 

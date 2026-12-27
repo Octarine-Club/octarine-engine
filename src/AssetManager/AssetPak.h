@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 class AssetCatalog;
@@ -47,6 +48,12 @@ class AssetPak {
   static bool Pack(const AssetCatalog& catalog, const std::string& outPath, const std::string& basePath,
                    const std::vector<std::string>& extraFiles = {},
                    const std::map<std::string, std::string>& pathOverrides = {});
+
+  // Returns true if a Lua file should be bytecode-compiled when staged into a shipped pak.
+  // Sandboxed *.particles.lua presets remain plain text inside the encrypted pak.
+  [[nodiscard]] static constexpr bool ShouldCompileLuaScript(const std::string_view filename) noexcept {
+    return filename.ends_with(".lua") && !filename.ends_with(".particles.lua");
+  }
 
   // Open a pak file from disk via read-only OS memory mapping. Returns true on success.
   bool Open(const std::string& pakPath);

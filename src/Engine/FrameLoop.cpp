@@ -37,6 +37,7 @@
 #include "General/Logger.h"
 #include "General/PerfUtils.h"
 #include "General/Utf8Path.h"
+#include "Lua/HotReload/ParticleEffectHotReload.h"
 #include "Lua/HotReload/ScriptHotReload.h"
 #include "Renderer/MaterialRegistry.h"
 #include "Renderer/RenderQueue.h"
@@ -47,6 +48,7 @@
 #include "Systems/InputRecorder.h"
 #include "Systems/InputSystem.h"
 #include "Systems/KDTreeCollisionSystem.h"
+#include "Systems/Particles/ParticleWorld.h"
 #include "Systems/TilemapSystem.h"
 #include "Systems/UIButtonSystem.h"
 #include "UI/UIRuntime.h"
@@ -59,6 +61,9 @@
 #ifdef OCTARINE_WITH_IMGUI
 #include "Debug/DebugMenuRegistry.h"
 #include "Debug/DebugShortcut.h"
+#ifndef OCTARINE_SHIPPED
+#include "Debug/Panels/DebugParticleInspectorPanel.h"
+#endif
 #include "Engine/SceneLoader.h"
 #include "Systems/RenderDebugGUISystem.h"
 #include "imgui.h"
@@ -1023,6 +1028,29 @@ void FrameLoop::SyncAudioGain(const EngineOptions& options) {
   }
 }
 
+#ifndef OCTARINE_SHIPPED
+namespace {
+
+void PollParticleAndShaderHotReload(Registry& registry, const float deltaTime, const float pollSeconds) {
+  if (auto* shaderReload = registry.TryGet<ShaderHotReload>()) {
+    if (auto* materials = registry.TryGet<MaterialRegistry>()) {
+      shaderReload->Tick(*materials, registry.TryGet<AssetManager>(), deltaTime, pollSeconds);
+    }
+  }
+  auto* particleReload = registry.TryGet<octarine::particles::ParticleEffectHotReload>();
+  auto* particleWorld = registry.TryGet<octarine::particles::ParticleWorld>();
+  if (particleReload != nullptr && particleWorld != nullptr) {
+    auto* assets = registry.TryGet<AssetManager>();
+    if (particleReload->Tick(*particleWorld, assets, deltaTime, pollSeconds) > 0U) {
+      particleWorld->RefreshTextures(assets);
+      particleWorld->RefreshMaterials(registry.TryGet<MaterialRegistry>());
+    }
+  }
+}
+
+}  // namespace
+#endif
+
 void FrameLoop::PollHotReload([[maybe_unused]] const EngineOptions& options, [[maybe_unused]] const float deltaTime) {
 #ifndef OCTARINE_SHIPPED
   // Run hot reload even when paused - authors iterate code with the game paused all the time,
@@ -1039,11 +1067,7 @@ void FrameLoop::PollHotReload([[maybe_unused]] const EngineOptions& options, [[m
     assetReload->Tick(registry_->Get<AssetManager>(), ctx.sdlRenderer, ctx.mixer, deltaTime,
                       options.hotReloadPollSeconds);
   }
-  if (auto* shaderReload = registry_->TryGet<ShaderHotReload>()) {
-    if (auto* materials = registry_->TryGet<MaterialRegistry>()) {
-      shaderReload->Tick(*materials, registry_->TryGet<AssetManager>(), deltaTime, options.hotReloadPollSeconds);
-    }
-  }
+  PollParticleAndShaderHotReload(*registry_, deltaTime, options.hotReloadPollSeconds);
   if (auto* uiRuntime = registry_->TryGet<UIRuntime>()) {
     uiRuntime->PollHotReload(deltaTime, options.hotReloadPollSeconds);
   }
@@ -1114,8 +1138,10 @@ void FrameLoop::PublishTimingState() {
     timing->frameDt = last_frame_dt_;
     timing->simDt = last_sim_dt_;
     timing->simAlpha = last_sim_alpha_;
+    timing->simClockDt = last_sim_clock_dt_;
   } else {
-    registry_->Set<FrameTimingState>(FrameTimingState{last_frame_dt_, last_sim_dt_, last_sim_alpha_});
+    registry_->Set<FrameTimingState>(
+        FrameTimingState{last_frame_dt_, last_sim_dt_, last_sim_alpha_, last_sim_clock_dt_});
   }
 }
 
@@ -1176,6 +1202,8 @@ int FrameLoop::RunFastForwardSteps(EngineOptions& options, InputSystem* inputSys
   if (inputSystem != nullptr) {
     inputSystem->SetSimEdgePhase(false);
   }
+  last_sim_clock_dt_ = stepDt * static_cast<float>(stepsExecuted);
+  PublishTimingState();
   RunPresentationPass(stepDt);
   options.stepFrame = false;
   return stepsExecuted;
@@ -1198,6 +1226,21 @@ int FrameLoop::ComputePlannedFixedSteps(const float clampedFrameDt, const float 
   }
   return plannedSteps;
 }
+
+namespace {
+
+[[nodiscard]] float ComputeFixedSimClockDt(const EngineOptions& options, const float clampedFrameDt,
+                                           const float fixedDt, const float clampedTimeScale) noexcept {
+  if (options.isPaused && !options.stepFrame) {
+    return 0.0F;
+  }
+  if (options.stepFrame) {
+    return (clampedTimeScale > 0.0F) ? fixedDt : 0.0F;
+  }
+  return clampedFrameDt * clampedTimeScale;
+}
+
+}  // namespace
 
 int FrameLoop::RunFixedTimestepSteps(const float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem) {
   const float fixedDt = options.fixedStepDt;
@@ -1231,6 +1274,8 @@ int FrameLoop::RunFixedTimestepSteps(const float clampedFrameDt, EngineOptions& 
 
   last_sim_dt_ = stepsExecuted > 0 ? fixedDt : 0.0F;
   last_sim_alpha_ = std::clamp(accumulator_ / fixedDt, 0.0F, 1.0F);
+  last_sim_clock_dt_ = ComputeFixedSimClockDt(options, clampedFrameDt, fixedDt, clampedTimeScale);
+  PublishTimingState();
   RunPresentationPass(clampedFrameDt);
   options.stepFrame = false;
   return stepsExecuted;
@@ -1261,6 +1306,8 @@ int FrameLoop::RunVariableStep(const float clampedFrameDt, EngineOptions& option
   }
 
   last_sim_alpha_ = 0.0F;
+  last_sim_clock_dt_ = (options.isPaused && !options.stepFrame) ? 0.0F : (clampedFrameDt * clampedTimeScale);
+  PublishTimingState();
   RunPresentationPass(clampedFrameDt);
   options.stepFrame = false;
   return stepsExecuted;
@@ -1269,7 +1316,12 @@ int FrameLoop::RunVariableStep(const float clampedFrameDt, EngineOptions& option
 int FrameLoop::ExecuteSimulationSteps(const float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem) {
   if (options.isPaused && !options.stepFrame) {
     last_sim_dt_ = 0.0F;
+    last_sim_clock_dt_ = 0.0F;
+    PublishTimingState();
     MaybeRenderPausedUiPreview(registry_);
+#if defined(OCTARINE_WITH_IMGUI) && !defined(OCTARINE_SHIPPED)
+    static_cast<void>(octarine::debug::TickPausedParticleStudioPreview(*registry_, clampedFrameDt));
+#endif
     return 0;
   }
 

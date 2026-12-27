@@ -138,7 +138,7 @@
     },
     {
       "lua_key": "particle_emitter",
-      "usertype": "particle_emitter_component",
+      "usertype": "particle_emitter_attachment",
       "has_accessor": "registry.has_particle_emitter",
       "get_accessor": "registry.get_particle_emitter",
       "try_get_accessor": "registry.try_get_particle_emitter",

@@ -6,6 +6,9 @@
 //      when allowLooseAssets == false, and unscrambled plaintext scripts / loose manifests fail.
 //   3. Opening an OCPK v1 archive or scrambled Lua chunk encrypted with a mismatched package key
 //      fails cleanly without crashing or exposing partial TOC entries.
+//   4. Shipped *.particles.lua presets are exempted from scriptsOverrideDir Lua bytecode overrides,
+//      encrypted at rest inside asset_bundle.pak as plaintext data-only Lua, loaded cleanly via
+//      ParticlePresetLoader without bytecode rejection, and spawn valid particles.
 
 #include <SDL3/SDL.h>
 #include <SDL3_image/SDL_image.h>
@@ -17,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <lua.hpp>
+#include <map>
 #include <sol/sol.hpp>
 #include <string>
 #include <vector>
@@ -32,6 +36,8 @@
 #include "Engine/EngineRuntime.h"
 #include "Game/GameConfig.h"
 #include "General/Logger.h"
+#include "Lua/Particles/ParticlePresetLoader.h"
+#include "Systems/Particles/ParticleWorld.h"
 #include "TestHarness.h"
 
 using octarine::test::Check;
@@ -92,6 +98,13 @@ void WriteTextFile(const std::filesystem::path& path, const std::string& content
   std::filesystem::create_directories(path.parent_path(), ec);
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   out.write(content.data(), static_cast<std::streamsize>(content.size()));
+}
+
+void WriteBinaryFile(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes) {
+  std::error_code ec;
+  std::filesystem::create_directories(path.parent_path(), ec);
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
 }
 
 bool WriteSolidPng(const std::filesystem::path& path, const int w, const int h, const Uint8 r, const Uint8 g,
@@ -265,6 +278,229 @@ void TestShippedPakLoadAndLooseAssetRejection(SDL_Renderer* sdlRenderer) {
 
   am.ClearAssets();
   std::filesystem::remove_all(rootTmp, ec);
+}
+
+const std::string& ShippedPresetFixtureLua() {
+  static const std::string kPresetSource = R"lua(
+return {
+  shipped_raise = {
+    version = 1,
+    clock = "sim",
+    layers = {
+      {
+        name = "wisps",
+        burst_count = 12,
+        lifetime = { 0.4, 0.7 },
+        shape = { type = "ring", radius = 20.0 },
+        speed = { 40.0, 90.0 },
+        drag = 1.8,
+        blend_mode = "add",
+        layer = 6,
+        size = { 4.0, 6.0 },
+        size_curve = { { 0.0, 1.0 }, { 1.0, 0.2 } },
+        color_gradient = {
+          { 0.0, { 0.45, 1.0, 0.8, 0.9 } },
+          { 1.0, { 0.2, 0.7, 0.55, 0.0 } },
+        },
+        reduced_flash = {
+          count_scale = 0.5,
+          alpha_scale = 0.5,
+          blend_mode = "blend",
+        },
+      },
+      {
+        name = "bone_shards",
+        burst_count = 6,
+        lifetime = { 0.5, 0.8 },
+        shape = { type = "circle", radius = 12.0 },
+        speed = { 50.0, 120.0 },
+        height_2_5d = {
+          z = { 4.0, 10.0 },
+          vz = { 90.0, 160.0 },
+          gravity_z = -420.0,
+          restitution = 0.45,
+          ground_friction = 0.75,
+          shadow = true,
+          shadow_alpha = 0.35,
+        },
+        blend_mode = "blend",
+        layer = 3,
+        size = { 3.5, 5.0 },
+      },
+    },
+  },
+}
+)lua";
+  return kPresetSource;
+}
+
+bool PackShippedParticleFixture(const std::filesystem::path& srcDir, const std::filesystem::path& overrideDir,
+                                const std::filesystem::path& pakPath, const std::vector<std::uint8_t>& presetBytecode) {
+  std::error_code ec;
+  WriteTextFile(srcDir / "config.ini",
+                "Title=ShippedParticles\nStartupScript=main.lua\nBaseResolutionWidth=320\nBaseResolutionHeight=240\n");
+  WriteTextFile(srcDir / "main.lua", "return 'ok'\n");
+  WriteTextFile(srcDir / "scripts" / "logic.lua", "return 9001\n");
+  WriteTextFile(srcDir / "vfx" / "shipped_raise.particles.lua", ShippedPresetFixtureLua());
+
+  const auto logicBytecode = CompileLuaBytecode("return 9001", "=@scripts/logic.lua");
+  if (logicBytecode.empty() || presetBytecode.empty()) {
+    return false;
+  }
+  WriteBinaryFile(overrideDir / "scripts" / "logic.lua", logicBytecode);
+  WriteBinaryFile(overrideDir / "vfx" / "shipped_raise.particles.lua", presetBytecode);
+
+  const std::filesystem::path manifestPath = srcDir / AssetCatalog::kManifestFilename;
+  WriteTextFile(manifestPath, "return {}\n");
+  const std::filesystem::path presetsIndexPath =
+      srcDir / std::string(octarine::particles::kParticlePresetsIndexFilename);
+  WriteTextFile(presetsIndexPath, "vfx/shipped_raise.particles.lua\n");
+
+  const std::vector<std::string> extraFiles = {
+      (srcDir / "config.ini").string(),
+      (srcDir / "main.lua").string(),
+      (srcDir / "scripts" / "logic.lua").string(),
+      (srcDir / "vfx" / "shipped_raise.particles.lua").string(),
+      manifestPath.string(),
+      presetsIndexPath.string(),
+  };
+
+  // Exercise the production AssetPak::ShouldCompileLuaScript seam used by GameBake.cpp.
+  std::map<std::string, std::string> pakOverrides;
+  for (const auto& file : extraFiles) {
+    const std::filesystem::path filePath(file);
+    const std::string filename = filePath.filename().string();
+    if (AssetPak::ShouldCompileLuaScript(filename)) {
+      const std::filesystem::path rel = std::filesystem::relative(filePath, srcDir, ec);
+      const std::filesystem::path staged = overrideDir / rel;
+      if (!ec && !rel.empty() && std::filesystem::exists(staged, ec)) {
+        pakOverrides[rel.generic_string()] = staged.string();
+      }
+    }
+  }
+  CheckEq(pakOverrides.count("scripts/logic.lua"), std::size_t{1U},
+          "scriptsOverrideDir maps normal .lua scripts to compiled bytecode");
+  CheckEq(pakOverrides.count("vfx/shipped_raise.particles.lua"), std::size_t{0U},
+          "scriptsOverrideDir exemption skips *.particles.lua bytecode overrides");
+
+  AssetCatalog emptyCatalog;
+  return AssetPak::Pack(emptyCatalog, pakPath.string(), srcDir.string(), extraFiles, pakOverrides);
+}
+
+void VerifyBytecodePresetRejectedFromPak(const std::filesystem::path& rootTmp,
+                                         const std::vector<std::uint8_t>& presetBytecode,
+                                         octarine::particles::ParticleWorld& world) {
+  std::error_code ec;
+  const std::filesystem::path badSrc = rootTmp / "bad_bytecode_src";
+  const std::filesystem::path badRun = rootTmp / "bad_bytecode_run";
+  std::filesystem::create_directories(badRun, ec);
+  WriteBinaryFile(badSrc / "vfx" / "compiled_mistake.particles.lua", presetBytecode);
+  WriteTextFile(badSrc / "config.ini", "Title=BadBytecode\nStartupScript=main.lua\n");
+
+  AssetCatalog emptyCatalog;
+  const std::filesystem::path badPakPath = badRun / AssetPak::kDefaultFilename;
+  const std::vector<std::string> badExtra = {
+      (badSrc / "config.ini").string(),
+      (badSrc / "vfx" / "compiled_mistake.particles.lua").string(),
+  };
+  Check(AssetPak::Pack(emptyCatalog, badPakPath.string(), badSrc.string(), badExtra),
+        "packed regression pak with bytecode-compiled *.particles.lua");
+  std::filesystem::remove_all(badSrc, ec);
+
+  AssetPak badPak;
+  Check(badPak.Open(badPakPath.string()), "opened bytecode-regression pak");
+  GameConfig badCfg;
+  SDL_IOStream* badCfgIo = badPak.OpenIO(GameConfig::kConfigFileName);
+  Check(badCfgIo != nullptr && badCfg.LoadConfigFromStream(badCfgIo, badRun.string()),
+        "loaded config from bytecode-regression pak");
+  AssetManager badAm;
+  badAm.LoadGameConfig(badCfg);
+  badAm.SetAssetPak(&badPak);
+
+  const auto badRes = octarine::particles::LoadPresetsFromFile(world, &badAm, "vfx/compiled_mistake.particles.lua");
+  Check(!badRes.ok && !badRes.error.empty(),
+        "LoadPresetsFromFile cleanly rejects bytecode-compiled *.particles.lua via text-only luaL_loadbufferx");
+}
+
+void TestShippedPakParticlePresets() {
+  std::cout << "[shipped-pak: *.particles.lua plain-text exemption + LoadPresetsFromFile under OCTARINE_SHIPPED]\n";
+
+  struct ScopedDirCleanup {
+    std::filesystem::path dir;
+    ~ScopedDirCleanup() {
+      std::error_code rmEc;
+      std::filesystem::remove_all(dir, rmEc);
+    }
+  };
+
+  const std::filesystem::path rootTmp = std::filesystem::temp_directory_path() / "octarine_shipped_particles_smoke";
+  const ScopedDirCleanup cleanup{rootTmp};
+  const std::filesystem::path srcDir = rootTmp / "authoring_src";
+  const std::filesystem::path overrideDir = rootTmp / "scripts_override_dir";
+  const std::filesystem::path runDir = rootTmp / "shipped_runtime";
+  std::error_code ec;
+  std::filesystem::remove_all(rootTmp, ec);
+  std::filesystem::create_directories(srcDir, ec);
+  std::filesystem::create_directories(overrideDir, ec);
+  std::filesystem::create_directories(runDir, ec);
+
+  const auto presetBytecode = CompileLuaBytecode(ShippedPresetFixtureLua(), "=@vfx/shipped_raise.particles.lua");
+  const std::filesystem::path pakPath = runDir / AssetPak::kDefaultFilename;
+  Check(PackShippedParticleFixture(srcDir, overrideDir, pakPath, presetBytecode),
+        "AssetPak::Pack bundles plaintext *.particles.lua inside encrypted OCPK v1 archive");
+
+  std::filesystem::remove_all(srcDir, ec);
+  std::filesystem::remove_all(overrideDir, ec);
+
+  // Plant a tampered bytecode file beside the pak and an unpacked loose preset to prove shipped isolation.
+  WriteBinaryFile(runDir / "vfx" / "shipped_raise.particles.lua", presetBytecode);
+  WriteTextFile(runDir / "vfx" / "loose_only.particles.lua", ShippedPresetFixtureLua());
+
+  AssetPak pak;
+  Check(pak.Open(pakPath.string()) && pak.IsEncrypted(), "shipped particle AssetPak opens encrypted");
+
+  GameConfig config;
+  SDL_IOStream* cfgIo = pak.OpenIO(GameConfig::kConfigFileName);
+  Check(cfgIo != nullptr && config.LoadConfigFromStream(cfgIo, runDir.string()),
+        "shipped particle GameConfig loads from pak");
+
+  AssetManager am;
+  am.LoadGameConfig(config);
+  am.SetAssetPak(&pak);
+
+  const std::string pakPresetBytes =
+      ReadStreamToString(am.OpenAssetIO(am.GetFullPath("vfx/shipped_raise.particles.lua")));
+  Check(!pakPresetBytes.empty() && pakPresetBytes[0] != '\x1b',
+        "packed *.particles.lua entry decrypts to plaintext data-only Lua (no bytecode header)");
+
+  octarine::particles::ParticleWorld world(16U, 8U);
+  world.SetSeed(555U);
+  const auto loadRes = octarine::particles::LoadPresetsFromFile(world, &am, "vfx/shipped_raise.particles.lua");
+  Check(loadRes.ok && loadRes.error.empty(),
+        "LoadPresetsFromFile loads *.particles.lua from shipped encrypted pak with zero bytecode rejection errors");
+  CheckEq(loadRes.loadedCount, 1U, "LoadPresetsFromFile registers 1 effect from shipped pak");
+
+  const octarine::particles::EffectId fxId = world.Effects().FindEffect("shipped_raise");
+  Check(fxId.IsValid(), "shipped_raise EffectId resolved from ParticleEffectRegistry");
+
+  octarine::particles::BurstParams bp{};
+  bp.x = 160.0F;
+  bp.y = 120.0F;
+  const std::uint32_t spawned = world.Burst(fxId, bp);
+  CheckEq(spawned, 18U, "Burst on shipped-pak preset spawns valid particles (12 wisps + 6 bone shards)");
+  CheckEq(world.ActiveParticleCount(), 18U, "ParticleWorld tracks all 18 spawned particles");
+  CheckEq(world.ActiveHeightBlockCount(), 1U, "Shipped 2.5D preset layer allocates opt-in height block");
+
+  const auto looseRes = octarine::particles::LoadPresetsFromFile(world, &am, "vfx/loose_only.particles.lua");
+  Check(!looseRes.ok,
+        "LoadPresetsFromFile rejects unpacked loose *.particles.lua under OCTARINE_ALLOW_LOOSE_ASSETS=OFF");
+
+  octarine::particles::ParticleWorld dirWorld(16U, 8U);
+  const auto dirRes = octarine::particles::LoadPresetsFromDir(dirWorld, &am, "vfx");
+  Check(dirRes.ok && dirRes.loadedCount == 1U && dirWorld.Effects().FindEffect("shipped_raise").IsValid(),
+        "LoadPresetsFromDir loads *.particles.lua via baked index inside shipped encrypted pak");
+
+  VerifyBytecodePresetRejectedFromPak(rootTmp, presetBytecode, world);
 }
 
 bool WriteWrongKeyOcpk(const std::filesystem::path& pakPath, const std::array<std::uint8_t, 32>& wrongKey) {
@@ -510,6 +746,7 @@ int main() {
 
   if (sdlRenderer != nullptr) {
     TestShippedPakLoadAndLooseAssetRejection(sdlRenderer);
+    TestShippedPakParticlePresets();
     TestWrongPackageKeyRejection();
     TestCorruptAndMissingPakRejection();
     TestCorruptAssetManifestRejection();
