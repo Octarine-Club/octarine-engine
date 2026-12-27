@@ -84,20 +84,34 @@ bool ValidateIoInterface(const SpvReflectShaderModule& mod, const std::string& l
   std::vector<SpvReflectInterfaceVariable*> inputs(inCount);
   spvReflectEnumerateInputVariables(&mod, &inCount, inputs.data());
 
+  bool hasLoc0 = false;
+  bool hasLoc1 = false;
   for (const auto* var : inputs) {
     if (var == nullptr || var->built_in != -1) continue;
     const auto* td = var->type_description;
     const std::uint32_t flags = td ? td->type_flags : 0U;
     const std::uint32_t comps = td ? td->traits.numeric.vector.component_count : 0U;
     const bool isFloat = (flags & SPV_REFLECT_TYPE_FLAG_FLOAT) != 0U;
-    if (var->location == 0U && !(isFloat && comps == 4U)) {
-      errors.push_back(label + ": fragment input location 0 must be float4/vec4 (COLOR0).");
-    } else if (var->location == 1U && !(isFloat && comps == 2U)) {
-      errors.push_back(label + ": fragment input location 1 must be float2/vec2 (TEXCOORD0).");
+    if (var->location == 0U) {
+      hasLoc0 = true;
+      if (!(isFloat && comps == 4U)) {
+        errors.push_back(label + ": fragment input location 0 must be float4/vec4 (COLOR0).");
+      }
+    } else if (var->location == 1U) {
+      hasLoc1 = true;
+      if (!(isFloat && comps == 2U)) {
+        errors.push_back(label + ": fragment input location 1 must be float2/vec2 (TEXCOORD0).");
+      }
     } else if (var->location > 1U) {
       errors.push_back(label + ": unexpected fragment input at location " + std::to_string(var->location) +
                        " (SDL3 2D vertex shader only emits location 0 = color, location 1 = uv).");
     }
+  }
+  if (hasLoc1 && !hasLoc0) {
+    errors.push_back(
+        label +
+        ": fragment shader uses input location 1 (uv) without location 0 (color); D3D12 requires location 0 to stay "
+        "live so DXC does not pack TEXCOORD1 into register 0 (reference input.color in output).");
   }
 
   std::uint32_t outCount = 0;
