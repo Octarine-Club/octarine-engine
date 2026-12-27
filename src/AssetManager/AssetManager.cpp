@@ -377,6 +377,20 @@ MIX_Audio* AssetManager::GetAudioClip(const std::string& assetId) const { return
 
 TTF_Font* AssetManager::GetFont(const std::string& assetId) const { return font_store_.Get(assetId); }
 
+bool AssetManager::AddFallbackFont(const std::string& baseFontId, const std::string& fallbackFontId) {
+  return font_store_.AddFallbackFont(baseFontId, fallbackFontId);
+}
+
+bool AssetManager::RemoveFallbackFont(const std::string& baseFontId, const std::string& fallbackFontId) {
+  return font_store_.RemoveFallbackFont(baseFontId, fallbackFontId);
+}
+
+void AssetManager::ClearFallbackFonts(const std::string& baseFontId) { font_store_.ClearFallbackFonts(baseFontId); }
+
+std::vector<std::string> AssetManager::GetFallbackFontIds(const std::string& baseFontId) const {
+  return font_store_.GetFallbackFontIds(baseFontId);
+}
+
 std::string AssetManager::GetFullPath(const std::string& relativePath) const {
   const std::filesystem::path inputPath = octarine::Utf8Path(relativePath);
   // Absolute paths come from the catalog (already resolved). Only relative paths from

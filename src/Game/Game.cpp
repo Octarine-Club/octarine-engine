@@ -655,16 +655,13 @@ std::pair<int, int> ResolveInitialWindowSize([[maybe_unused]] Registry& registry
   return {initialWidth, initialHeight};
 }
 
-void ApplyInitialWindowSettings(Registry& registry, const GameConfig& gameConfig, EngineRuntime& runtime,
-                                const bool headless) {
-  if (headless) return;
+void ApplyInitialWindowPlacement(Registry& registry, const GameConfig& gameConfig, SDL_Window* window,
+                                 const bool headless) {
+  if (headless || window == nullptr) return;
   if (auto* userSettings = registry.TryGet<octarine::UserSettings>()) {
     const int defW = gameConfig.HasLoadedConfig() ? gameConfig.GetDefaultWidth() : Constants::kDefaultWindowWidth;
     const int defH = gameConfig.HasLoadedConfig() ? gameConfig.GetDefaultHeight() : Constants::kDefaultWindowHeight;
-    userSettings->ApplyToWindow(runtime.Window(), defW, defH);
-  }
-  if (runtime.SdlRenderer() != nullptr) {
-    Renderer::ApplyVSync(runtime.SdlRenderer(), gameConfig.GetEngineOptions().vsync);
+    userSettings->ApplyToWindow(window, defW, defH);
   }
 }
 
@@ -705,6 +702,19 @@ bool ApplyProjectWindowIcon(Registry& registry, const GameConfig& gameConfig, En
 #endif
   return false;
 }
+
+void ApplyPostWindowCreationSettings(Registry& registry, const GameConfig& gameConfig, EngineRuntime& runtime,
+                                     const bool headless, const bool hasProjectIcon) {
+  if (headless) {
+    return;
+  }
+  if (runtime.SdlRenderer() != nullptr) {
+    Renderer::ApplyVSync(runtime.SdlRenderer(), gameConfig.GetEngineOptions().vsync);
+  }
+  if (hasProjectIcon && !ApplyProjectWindowIcon(registry, gameConfig, runtime, headless)) {
+    runtime.ApplyDefaultWindowIcon();
+  }
+}
 }  // namespace
 
 bool Game::CreateWindowAndScene(bool projectLoaded) {
@@ -728,21 +738,21 @@ bool Game::CreateWindowAndScene(bool projectLoaded) {
   const bool resizable = gameConfig.GetEngineOptions().windowResizable;
   const RendererBackend backend = gameConfig.GetEngineOptions().rendererBackend;
   const bool hasProjectIcon = projectLoaded && HasProjectWindowIcon(*registry_, gameConfig);
-  if (!runtime_.CreateWindow(title, initialWidth, initialHeight, headless_, resizable, !hasProjectIcon, backend)) {
+  std::function<void(SDL_Window*)> beforeRendererCreate;
+  if (!skipSavedWindowSize && !headless_) {
+    beforeRendererCreate = [this, &gameConfig](SDL_Window* window) {
+      ApplyInitialWindowPlacement(*registry_, gameConfig, window, headless_);
+    };
+  }
+  if (!runtime_.CreateWindow(title, initialWidth, initialHeight, headless_, resizable, !hasProjectIcon, backend,
+                             beforeRendererCreate)) {
     SetFatalErrorMessage("Graphics Initialization Error",
                          "Failed to create the application window or graphics renderer. Please check your graphics "
                          "drivers and display settings.");
     return false;
   }
 
-  if (!skipSavedWindowSize) {
-    ApplyInitialWindowSettings(*registry_, gameConfig, runtime_, headless_);
-  } else if (!headless_ && runtime_.SdlRenderer() != nullptr) {
-    Renderer::ApplyVSync(runtime_.SdlRenderer(), gameConfig.GetEngineOptions().vsync);
-  }
-  if (hasProjectIcon && !ApplyProjectWindowIcon(*registry_, gameConfig, runtime_, headless_) && !headless_) {
-    runtime_.ApplyDefaultWindowIcon();
-  }
+  ApplyPostWindowCreationSettings(*registry_, gameConfig, runtime_, headless_, hasProjectIcon);
 
   if (!renderer_->CreateScene(runtime_.SdlRenderer(), gameConfig.windowWidth, gameConfig.windowHeight)) {
     SetFatalErrorMessage("Graphics Initialization Error",
@@ -1090,6 +1100,9 @@ void InitializeUiPreviewSession(Registry& registry, GameConfig& gameConfig, Fram
   if (previewOpts.minFontPx > 0.0F) {
     previewer.SetMinFontPx(previewOpts.minFontPx);
   }
+  if (previewOpts.pseudoLoc) {
+    previewer.SetPseudoLoc(true);
+  }
 
   auto& options = gameConfig.GetEngineOptions();
   options.hotReloadEnabled = true;
@@ -1187,6 +1200,10 @@ bool Game::TryConsumeUiPreviewFlag(const std::string& arg, const std::string& ne
                                    UiPreviewCliOptions& out, bool& consumedNext, bool& parseError) {
   consumedNext = false;
   parseError = false;
+  if (arg == "--ui-pseudo-loc") {
+    out.pseudoLoc = true;
+    return true;
+  }
   if (arg.starts_with("--ui-min-font-px=")) {
     const std::string inlineVal = arg.substr(std::string("--ui-min-font-px=").size());
     ApplyUiPreviewOptionValue("--ui-min-font-px", inlineVal, out, parseError);
@@ -1220,6 +1237,7 @@ void Game::SetUiPreviewOptions(const UiPreviewCliOptions& cliOpts) {
   ui_preview_resolutions_csv_ = cliOpts.resolutionsCsv;
   ui_preview_presets_csv_ = cliOpts.presetsCsv;
   ui_preview_min_font_px_ = cliOpts.minFontPx;
+  ui_preview_pseudo_loc_ = cliOpts.pseudoLoc;
 }
 
 void Game::SetUiPreviewOptions(const std::string& file, const std::string& mockScript, const int width,
@@ -1411,6 +1429,7 @@ void Game::Setup() {
     sessionOpts.resolutionsCsv = ui_preview_resolutions_csv_;
     sessionOpts.presetsCsv = ui_preview_presets_csv_;
     sessionOpts.minFontPx = ui_preview_min_font_px_;
+    sessionOpts.pseudoLoc = ui_preview_pseudo_loc_;
     InitializeUiPreviewSession(*registry_, gameConfig, frame_loop_.get(), headless_, sessionOpts);
   }
 #endif

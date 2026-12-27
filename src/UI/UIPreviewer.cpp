@@ -755,7 +755,7 @@ double ComputeDefaultSliderValue(const ContractField& f) {
 sol::object BuildDefaultScalarEmpty(sol::state& lua, const Registry* reg, const ContractField& f) {
   if (f.sampleHint == "color") return sol::make_object(lua, "#4A5568");
   if (f.sampleHint == "sprite") return sol::make_object(lua, FindFirstCatalogTextureId(reg));
-  if (f.sampleHint == "radio") {
+  if (f.sampleHint == "radio" || f.sampleHint == "dropdown") {
     return sol::make_object(lua, f.radioOptions.empty() ? std::string() : f.radioOptions.front());
   }
   if (f.inferredType == ContractFieldType::Number) {
@@ -767,18 +767,25 @@ sol::object BuildDefaultScalarEmpty(sol::state& lua, const Registry* reg, const 
   return sol::make_object(lua, "");
 }
 
+sol::object BuildOverflowNumberDefault(sol::state& lua, const ContractField& f) {
+  if (f.sampleHint == "slider" || f.hasSliderRange) return sol::make_object(lua, static_cast<double>(f.maxVal));
+  if (f.sampleHint == "progress") return sol::make_object(lua, 1.0);
+  if (f.sampleHint == "divided_num" || f.sampleHint == "divided_den") return sol::make_object(lua, 99999.0);
+  return sol::make_object(lua, 999999.0);
+}
+
 sol::object BuildDefaultScalarOverflow(sol::state& lua, const Registry* reg, const ContractField& f,
                                        const int arrayIdx) {
   if (f.sampleHint == "color") return sol::make_object(lua, "#FF00FF");
   if (f.sampleHint == "sprite") return sol::make_object(lua, FindFirstCatalogTextureId(reg));
-  if (f.sampleHint == "radio") {
+  if (f.sampleHint == "radio" || f.sampleHint == "dropdown") {
     return sol::make_object(lua, f.radioOptions.empty() ? std::string("Overflow Option") : f.radioOptions.back());
   }
+  if (f.sampleHint == "text_input") {
+    return sol::make_object(lua, std::string("Long Sample Text Input Overflow Preview"));
+  }
   if (f.inferredType == ContractFieldType::Number) {
-    if (f.sampleHint == "slider" || f.hasSliderRange) return sol::make_object(lua, static_cast<double>(f.maxVal));
-    if (f.sampleHint == "progress") return sol::make_object(lua, 1.0);
-    if (f.sampleHint == "divided_num" || f.sampleHint == "divided_den") return sol::make_object(lua, 99999.0);
-    return sol::make_object(lua, 999999.0);
+    return BuildOverflowNumberDefault(lua, f);
   }
   if (f.inferredType == ContractFieldType::Boolean) return sol::make_object(lua, f.sampleHint != "disabled");
   return sol::make_object(lua, MakeOverflowLabel(f.path, arrayIdx));
@@ -798,9 +805,12 @@ sol::object BuildDefaultScalarCompact(sol::state& lua, const Registry* reg, cons
                                       const int arrayIdx) {
   if (f.sampleHint == "color") return sol::make_object(lua, "#4A5568");
   if (f.sampleHint == "sprite") return sol::make_object(lua, FindFirstCatalogTextureId(reg));
-  if (f.sampleHint == "radio") {
+  if (f.sampleHint == "radio" || f.sampleHint == "dropdown") {
     const std::string opt = f.radioOptions.empty() ? "Option 1" : f.radioOptions.front();
     return sol::make_object(lua, opt);
+  }
+  if (f.sampleHint == "text_input") {
+    return sol::make_object(lua, std::string("Sample"));
   }
   if (f.inferredType == ContractFieldType::Number) {
     return BuildCompactNumberDefault(lua, f);
@@ -1715,6 +1725,7 @@ bool UIPreviewer::MountResolvedPreview(std::string sourceIn, const sol::optional
   if (mock_source_mode_ == MockSourceMode::AutoSeeded) {
     ApplyAutoSeedContextToMountedView(*uiRuntime, registry_, lua, mountedTable, active_contract_);
   }
+  ApplyPseudoLocToTree();
 
   if (wasIsolated) {
     muted_view_states_ = uiRuntime->SetNonPreviewViewsInert(active_view_id_, true);
@@ -2029,11 +2040,30 @@ void UIPreviewer::SyncActivePreview() {
       }
     }
   }
+  ApplyPseudoLocToTree();
   SyncPreviewLayerOrder();
+}
+
+void UIPreviewer::ApplyPseudoLocToTree() const {
+  if (!pseudo_loc_ || registry_ == nullptr || !registry_->IsAlive(active_root_)) return;
+  std::vector<Entity> stack{active_root_};
+  while (!stack.empty()) {
+    const Entity cur = stack.back();
+    stack.pop_back();
+    if (!registry_->IsAlive(cur)) continue;
+    if (registry_->HasComponent<TextLabelComponent>(cur)) {
+      auto& lbl = registry_->GetComponent<TextLabelComponent>(cur);
+      if (!lbl.text.empty() && !lbl.text.starts_with("[!! ")) {
+        lbl.text = octarine::ui::PseudoLocalize(lbl.text);
+      }
+    }
+    registry_->ForEachChild(cur, [&stack](const Entity child) { stack.push_back(child); });
+  }
 }
 
 void UIPreviewer::SetBackdropMode(const PreviewBackdropMode mode) {
   backdrop_mode_ = mode;
+  ApplyPseudoLocToTree();
   SyncPreviewLayerOrder();
 }
 
@@ -2061,6 +2091,7 @@ void UIPreviewer::SetIsolatedMode(const bool isolated, const bool managePauseSta
   } else {
     RestoreBackgroundIsolation();
   }
+  ApplyPseudoLocToTree();
   SyncPreviewLayerOrder();
 }
 

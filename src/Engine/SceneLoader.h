@@ -1,10 +1,24 @@
 #pragma once
 
+#include <cstdint>
 #include <sol/sol.hpp>
 #include <string>
 #include <vector>
 
 class Registry;
+struct SDL_Renderer;
+
+// Per-phase high-resolution wall-clock breakdown captured on every SceneLoader::LoadScene call.
+struct SceneLoadProfile {
+  std::string scenePath;
+  double totalMs{0.0};
+  double manifestMs{0.0};
+  double scriptMs{0.0};
+  double textureMs{0.0};
+  double audioMs{0.0};
+  double tilemapMs{0.0};
+  std::uint64_t entityCount{0};
+};
 
 // Manages the scene lifecycle: parsing scene scripts (table, function, and side-effect forms),
 // acquire-before-release lifecycle for scene assets, entity loading, and scene swapping.
@@ -23,7 +37,7 @@ class SceneLoader {
 
   // Request a scene swap. Once the frame loop is running (its first FlushPendingSceneLoad arms
   // deferral), this only records the path; the actual swap runs at the next FlushPendingSceneLoad()
-  // — i.e. the top of FrameLoop::Update, outside any event dispatch / system ForEach. That deferral
+  // - i.e. the top of FrameLoop::Update, outside any event dispatch / system ForEach. That deferral
   // is what makes it safe for a UIButton on_click handler to navigate: doing the swap inline would
   // clear + recreate entities in the same archetype chunk UIButtonSystem is mid-iteration over,
   // re-firing the click on a freshly created (and not-yet-transformed, so positioned at the origin)
@@ -52,6 +66,7 @@ class SceneLoader {
   [[nodiscard]] bool IsSceneRunning() const { return scene_running_; }
   [[nodiscard]] bool LastLoadFailed() const { return last_load_failed_; }
   [[nodiscard]] const std::string& GetCurrentScenePath() const { return current_scene_path_; }
+  [[nodiscard]] const SceneLoadProfile& GetLastLoadProfile() const { return last_load_profile_; }
 
  private:
   // Clear the current scene's user entities and reset per-scene Lua input state, without
@@ -59,6 +74,11 @@ class SceneLoader {
   // the next scene's set before releasing the previous one (acquire-before-release).
   void clearSceneEntities();
   void stopSceneImmediate();
+  void loadSceneTableAssets(const sol::table& sceneTable, SDL_Renderer* renderer, SceneLoadProfile& profile);
+  bool acquireSceneTableRefs(const sol::table& sceneTable, const std::string& fullPath, SDL_Renderer* renderer,
+                             SceneLoadProfile& profile);
+  bool executeSceneTable(const sol::table& sceneTable, const std::string& fullPath, SDL_Renderer* renderer,
+                         SceneLoadProfile& profile, const std::vector<std::string>& previousSceneAssets);
 
   Registry* registry_;
   sol::state& lua_;
@@ -76,4 +96,5 @@ class SceneLoader {
   // acquires the next scene's set first (acquire-before-release) so shared assets never churn.
   std::vector<std::string> current_scene_assets_;
   std::string current_scene_path_;
+  SceneLoadProfile last_load_profile_;
 };

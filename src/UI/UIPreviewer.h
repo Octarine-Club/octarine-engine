@@ -184,6 +184,8 @@ class UIPreviewer {
   [[nodiscard]] const UIAuditConfig& AuditConfig() const noexcept { return audit_config_; }
   void SetMinFontPx(float minFontPx) noexcept;
   [[nodiscard]] float MinFontPx() const noexcept { return audit_config_.minFontPx; }
+  void SetPseudoLoc(bool enabled) noexcept { pseudo_loc_ = enabled; }
+  [[nodiscard]] bool IsPseudoLoc() const noexcept { return pseudo_loc_; }
   [[nodiscard]] static const std::vector<UIViewportPreset>& BuiltInViewportPresets();
   [[nodiscard]] static std::optional<UIViewportPreset> FindViewportPreset(std::string_view name);
   bool ApplyViewportPreset(std::string_view name);
@@ -315,6 +317,7 @@ class UIPreviewer {
   bool show_safe_area_guides_{false};
   bool integer_zoom_sim_{false};
   UIAuditConfig audit_config_{};
+  bool pseudo_loc_{false};
   std::string active_mock_preset_{};
   bool has_live_mock_controller_{false};
   CaptureCallback capture_callback_{};
@@ -326,6 +329,7 @@ class UIPreviewer {
                            const std::string& requestedPreset, const sol::optional<sol::table>& opts);
   void RefreshSidecarMetadataAfterSave(const std::string& dest);
   void ApplyAuditIssuesForContract(std::vector<UILayoutIssue>& out) const;
+  void ApplyPseudoLocToTree() const;
   void RestoreSimulatedViewportIfOwned();
   [[nodiscard]] std::string ExportMockLuaScriptForDoc(const sol::table& docTbl, const std::string& targetPresetKey,
                                                       const std::string& defaultPresetOverride,

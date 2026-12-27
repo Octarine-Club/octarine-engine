@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 class GlyphAtlas;
 
@@ -39,6 +40,13 @@ class FontStore {
   [[nodiscard]] float GetBaseSize(const std::string& id) const;
   [[nodiscard]] bool Contains(const std::string& id) const { return fonts_.contains(id); }
 
+  // Register an ordered fallback font for `baseFontId` (both must be resident).
+  // Propagates matching scaled fallback copies to existing and future `GetScaled` handles.
+  bool AddFallbackFont(const std::string& baseFontId, const std::string& fallbackFontId);
+  bool RemoveFallbackFont(const std::string& baseFontId, const std::string& fallbackFontId);
+  void ClearFallbackFonts(const std::string& baseFontId);
+  [[nodiscard]] std::vector<std::string> GetFallbackFontIds(const std::string& baseFontId) const;
+
   // Resident glyph atlas for `id`, or nullptr when none was loaded.
   [[nodiscard]] const GlyphAtlas* GetGlyphAtlas(const std::string& id) const;
 
@@ -59,11 +67,17 @@ class FontStore {
     std::list<ScaledKey>::iterator lruIt{};
   };
 
+  [[nodiscard]] bool WouldCreateFallbackCycle(const std::string& baseFontId, const std::string& fallbackFontId) const;
+  void AttachScaledFallbacks(const std::string& baseFontId, TTF_Font* scaledBase, float scale) const;
+  void DetachFontFromAllFallbacks(TTF_Font* target) const;
+  void ReattachBaseFallbacks(const std::string& baseFontId);
+  void ReattachReferrersForFallback(const std::string& fallbackFontId);
   void EraseScaledCopies(const std::string& id);
   void EvictOldestScaledFont() const;
 
   std::map<std::string, TTF_Font*> fonts_;
   std::map<std::string, float> base_sizes_{};
+  std::map<std::string, std::vector<std::string>> fallback_ids_{};
   mutable std::list<ScaledKey> scaled_lru_{};
   mutable std::map<ScaledKey, ScaledFontEntry> scaled_fonts_{};
   // Per-font glyph atlases keyed by font catalog id (e.g. "main-16"). unique_ptr keeps each

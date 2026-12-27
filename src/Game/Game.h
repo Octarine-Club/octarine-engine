@@ -116,6 +116,7 @@ class Game : public LuaBindingContext {
     std::string resolutionsCsv{};
     std::string presetsCsv{};
     float minFontPx{0.0F};
+    bool pseudoLoc{false};
 
     [[nodiscard]] bool HasAnyTrigger() const noexcept {
       return !file.empty() || !capturePath.empty() || !auditJsonPath.empty() || !matrixOutDir.empty() ||
@@ -225,6 +226,7 @@ class Game : public LuaBindingContext {
   std::string ui_preview_resolutions_csv_{};
   std::string ui_preview_presets_csv_{};
   float ui_preview_min_font_px_ = 0.0F;
+  bool ui_preview_pseudo_loc_ = false;
 #endif
   int bake_validation_failures_ = 0;
 

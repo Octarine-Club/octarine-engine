@@ -4292,10 +4292,17 @@ function triangle_primitive_component.new(...) end
 ---@class ui
 ui = {}
 
+---@param arg1 string
+---@param arg2 string
+---@return boolean
+function ui.add_fallback_font(arg1, arg2) end
+
 ---@param arg1 entity
 ---@param arg2 any
 ---@param arg3? table
 function ui.anchor(arg1, arg2, arg3) end
+
+function ui.blur_text_input() end
 
 ---@param arg1 entity
 ---@param arg2? table
@@ -4305,9 +4312,14 @@ function ui.box(arg1, arg2) end
 ---@param arg2? table
 function ui.canvas(arg1, arg2) end
 
+---@param arg1 string
+function ui.clear_fallback_fonts(arg1) end
+
 ---@param arg1 entity
 ---@param arg2? any
 function ui.clip(arg1, arg2) end
+
+function ui.close_dropdowns() end
 
 ---@param arg1? boolean
 ---@return boolean
@@ -4332,6 +4344,9 @@ function ui.get_scale() end
 ---@return string
 function ui.get_scale_mode() end
 
+---@return boolean
+function ui.is_text_input_active() end
+
 ---@param arg1 any
 ---@param arg2? table
 ---@return any
@@ -4346,8 +4361,17 @@ function ui.nine_slice(arg1, arg2) end
 function ui.observable(arg1) end
 
 ---@param arg1 string
+---@return string
+function ui.pseudo_localize(arg1) end
+
+---@param arg1 string
 ---@param arg2 table
 function ui.register_widget(arg1, arg2) end
+
+---@param arg1 string
+---@param arg2 string
+---@return boolean
+function ui.remove_fallback_font(arg1, arg2) end
 
 ---@param arg1 entity
 ---@param arg2? table

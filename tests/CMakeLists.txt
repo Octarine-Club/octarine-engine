@@ -200,6 +200,7 @@ set(OCTARINE_ENGINE_TEST_FILES
         RenderQueueStatsTest.cpp
         CryptoTest.cpp
         AssetPipelineTest.cpp
+        AssetPakTest.cpp
         AssetStoreTest.cpp
         SceneSwapStressTest.cpp
         LuaApiSmokeTest.cpp
@@ -218,6 +219,8 @@ set(OCTARINE_ENGINE_TEST_FILES
         ShaderPipelineTest.cpp
         TilemapSystemTest.cpp
         UILayoutTest.cpp
+        UIWidgetsTest.cpp
+        FontFallbackUtf8Test.cpp
         DebugMenuRegistryTest.cpp
         DebugThemeTest.cpp
         EngineIconTest.cpp

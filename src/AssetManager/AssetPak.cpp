@@ -7,7 +7,27 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <memory>
+#include <utility>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
+#endif
 
 #include "AssetManager/AssetCatalog.h"
 #include "Crypto/ChaCha20.h"
@@ -16,6 +36,35 @@
 #include "Crypto/LuaBytecodeScrambler.h"
 #include "General/Logger.h"
 #include "General/Utf8Path.h"
+
+struct AssetPak::MappedRegion {
+  const std::uint8_t* data{nullptr};
+  std::size_t size{0};
+#if defined(_WIN32)
+  HANDLE mappingHandle{nullptr};
+#endif
+
+  MappedRegion() = default;
+  MappedRegion(const MappedRegion&) = delete;
+  MappedRegion& operator=(const MappedRegion&) = delete;
+  MappedRegion(MappedRegion&&) = delete;
+  MappedRegion& operator=(MappedRegion&&) = delete;
+
+  ~MappedRegion() {
+#if defined(_WIN32)
+    if (data != nullptr) {
+      ::UnmapViewOfFile(data);
+    }
+    if (mappingHandle != nullptr) {
+      ::CloseHandle(mappingHandle);
+    }
+#else
+    if (data != nullptr && size > 0) {
+      ::munmap(const_cast<std::uint8_t*>(data), size);
+    }
+#endif
+  }
+};
 
 namespace {
 constexpr char kMagic[4] = {'O', 'C', 'P', 'K'};
@@ -43,6 +92,106 @@ struct PakTocEntry {
 static_assert(sizeof(PakHeader) == 56, "PakHeader must be exactly 56 bytes on disk");
 static_assert(sizeof(PakTocEntry) == 24, "PakTocEntry must be exactly 24 bytes on disk");
 
+#if defined(_WIN32)
+std::shared_ptr<const AssetPak::MappedRegion> MapFileReadOnly(const std::string& pakPath) {
+  const std::filesystem::path fsPath = octarine::Utf8Path(pakPath);
+  HANDLE fileHandle = ::CreateFileW(fsPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (fileHandle == INVALID_HANDLE_VALUE) {
+    Logger::Warn("AssetPak::Open: CreateFileW failed for " + pakPath + " (err=" + std::to_string(::GetLastError()) +
+                 ")");
+    return nullptr;
+  }
+
+  LARGE_INTEGER fileSize{};
+  if (!::GetFileSizeEx(fileHandle, &fileSize)) {
+    const DWORD err = ::GetLastError();
+    ::CloseHandle(fileHandle);
+    Logger::Warn("AssetPak::Open: GetFileSizeEx failed for " + pakPath + " (err=" + std::to_string(err) + ")");
+    return nullptr;
+  }
+
+  if (fileSize.QuadPart < static_cast<LONGLONG>(sizeof(PakHeader))) {
+    ::CloseHandle(fileHandle);
+    Logger::Error("AssetPak::Open: " + pakPath + " is shorter than pak header");
+    return nullptr;
+  }
+  if (static_cast<std::uint64_t>(fileSize.QuadPart) > std::numeric_limits<std::size_t>::max()) {
+    ::CloseHandle(fileHandle);
+    Logger::Error("AssetPak::Open: " + pakPath + " exceeds addressable size");
+    return nullptr;
+  }
+
+  HANDLE mappingHandle = ::CreateFileMappingW(fileHandle, nullptr, PAGE_READONLY, 0, 0, nullptr);
+  const DWORD mapErr = ::GetLastError();
+  ::CloseHandle(fileHandle);
+  if (mappingHandle == nullptr) {
+    Logger::Warn("AssetPak::Open: CreateFileMappingW failed for " + pakPath + " (err=" + std::to_string(mapErr) + ")");
+    return nullptr;
+  }
+
+  void* view = ::MapViewOfFile(mappingHandle, FILE_MAP_READ, 0, 0, 0);
+  if (view == nullptr) {
+    const DWORD viewErr = ::GetLastError();
+    ::CloseHandle(mappingHandle);
+    Logger::Warn("AssetPak::Open: MapViewOfFile failed for " + pakPath + " (err=" + std::to_string(viewErr) + ")");
+    return nullptr;
+  }
+
+  auto region = std::make_shared<AssetPak::MappedRegion>();
+  region->data = static_cast<const std::uint8_t*>(view);
+  region->size = static_cast<std::size_t>(fileSize.QuadPart);
+  region->mappingHandle = mappingHandle;
+  return region;
+}
+#else
+std::shared_ptr<const AssetPak::MappedRegion> MapFileReadOnly(const std::string& pakPath) {
+  const int fd = ::open(pakPath.c_str(), O_RDONLY);
+  if (fd < 0) {
+    Logger::Warn("AssetPak::Open: open failed for " + pakPath + ": " + std::strerror(errno));
+    return nullptr;
+  }
+
+  struct stat st {};
+  if (::fstat(fd, &st) != 0) {
+    const int savedErrno = errno;
+    ::close(fd);
+    Logger::Warn("AssetPak::Open: fstat failed for " + pakPath + ": " + std::strerror(savedErrno));
+    return nullptr;
+  }
+
+  if (!S_ISREG(st.st_mode)) {
+    ::close(fd);
+    Logger::Error("AssetPak::Open: " + pakPath + " is not a regular file");
+    return nullptr;
+  }
+  if (st.st_size < static_cast<off_t>(sizeof(PakHeader))) {
+    ::close(fd);
+    Logger::Error("AssetPak::Open: " + pakPath + " is shorter than pak header");
+    return nullptr;
+  }
+  if (static_cast<std::uint64_t>(st.st_size) > std::numeric_limits<std::size_t>::max()) {
+    ::close(fd);
+    Logger::Error("AssetPak::Open: " + pakPath + " exceeds addressable size");
+    return nullptr;
+  }
+
+  const auto size = static_cast<std::size_t>(st.st_size);
+  void* mapped = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+  const int savedErrno = errno;
+  ::close(fd);
+  if (mapped == MAP_FAILED) {
+    Logger::Warn("AssetPak::Open: mmap failed for " + pakPath + ": " + std::strerror(savedErrno));
+    return nullptr;
+  }
+
+  auto region = std::make_shared<AssetPak::MappedRegion>();
+  region->data = static_cast<const std::uint8_t*>(mapped);
+  region->size = size;
+  return region;
+}
+#endif
+
 std::array<std::uint8_t, 16> ComputeHeaderAndTocMac(const PakHeader& header, const PakTocEntry* tocEntries,
                                                     std::size_t tocCount, std::span<const std::uint8_t, 32> key) {
   const std::size_t metaSize = 24;  // magic(4) + version(4) + tocOffset(8) + tocCount(4) + flags(4)
@@ -57,6 +206,7 @@ std::array<std::uint8_t, 16> ComputeHeaderAndTocMac(const PakHeader& header, con
 }
 
 struct PakStreamContext {
+  std::shared_ptr<const AssetPak::MappedRegion> mapping;
   const uint8_t* baseData{nullptr};
   uint64_t entryOffset{0};
   uint64_t entrySize{0};
@@ -112,10 +262,11 @@ bool SDLCALL PakStreamClose(void* userdata) {
   return true;
 }
 
-SDL_IOStream* CreatePakStream(const uint8_t* baseData, uint64_t offset, uint64_t size, std::span<const uint8_t, 32> key,
-                              std::span<const uint8_t, 12> nonce) {
+SDL_IOStream* CreatePakStream(std::shared_ptr<const AssetPak::MappedRegion> mapping, uint64_t offset, uint64_t size,
+                              std::span<const uint8_t, 32> key, std::span<const uint8_t, 12> nonce) {
   auto* ctx = new PakStreamContext{};
-  ctx->baseData = baseData;
+  ctx->baseData = mapping->data;
+  ctx->mapping = std::move(mapping);
   ctx->entryOffset = offset;
   ctx->entrySize = size;
   ctx->cursor = 0;
@@ -158,40 +309,43 @@ std::array<std::uint8_t, 16> GenerateSalt() {
 }
 }  // namespace
 
-// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
 AssetPak::AssetPak(AssetPak&& other) noexcept
-    : data_(other.data_),
+    : mapping_(std::move(other.mapping_)),
       data_size_(other.data_size_),
       version_(other.version_),
       encrypted_(other.encrypted_),
       salt_(other.salt_),
       key_(other.key_),
       entries_(std::move(other.entries_)) {
-  other.data_ = nullptr;
   other.data_size_ = 0;
+  other.encrypted_ = false;
 }
 
 AssetPak& AssetPak::operator=(AssetPak&& other) noexcept {
   if (this != &other) {
-    if (data_ != nullptr) SDL_free(data_);
-    data_ = other.data_;
+    Close();
+    mapping_ = std::move(other.mapping_);
     data_size_ = other.data_size_;
     version_ = other.version_;
     encrypted_ = other.encrypted_;
     salt_ = other.salt_;
     key_ = other.key_;
     entries_ = std::move(other.entries_);
-    other.data_ = nullptr;
     other.data_size_ = 0;
+    other.encrypted_ = false;
   }
   return *this;
 }
 
-AssetPak::~AssetPak() {
-  if (data_ != nullptr) {
-    SDL_free(data_);
-    data_ = nullptr;
-  }
+AssetPak::~AssetPak() { Close(); }
+
+void AssetPak::Close() {
+  mapping_.reset();
+  data_size_ = 0;
+  encrypted_ = false;
+  salt_.fill(0);
+  key_.fill(0);
+  entries_.clear();
 }
 
 bool AssetPak::LoadFromBuffer(const void* buf, std::size_t sz, const std::string& pakPath) {
@@ -252,40 +406,33 @@ bool AssetPak::LoadFromBuffer(const void* buf, std::size_t sz, const std::string
 }
 
 bool AssetPak::Open(const std::string& pakPath) {
-  if (data_ != nullptr) {
-    SDL_free(data_);
-    data_ = nullptr;
-    data_size_ = 0;
-    entries_.clear();
-  }
+  Close();
 
-  std::size_t sz = 0;
-  void* buf = SDL_LoadFile(pakPath.c_str(), &sz);
-  if (buf == nullptr) {
-    Logger::Warn("AssetPak::Open: SDL_LoadFile failed for " + pakPath + ": " + std::string(SDL_GetError()));
+  auto region = MapFileReadOnly(pakPath);
+  if (!region) {
     return false;
   }
 
-  if (!LoadFromBuffer(buf, sz, pakPath)) {
-    SDL_free(buf);
-    entries_.clear();
+  if (!LoadFromBuffer(region->data, region->size, pakPath)) {
+    Close();
     return false;
   }
 
-  data_ = buf;
-  data_size_ = sz;
-  Logger::Info("AssetPak::Open: loaded " + std::to_string(entries_.size()) + " encrypted entries from " + pakPath);
+  data_size_ = region->size;
+  mapping_ = std::move(region);
+  Logger::Info("AssetPak::Open: mapped " + std::to_string(entries_.size()) + " encrypted entries (" +
+               std::to_string(data_size_) + " bytes) from " + pakPath);
   return true;
 }
 
 bool AssetPak::Contains(const std::string& relPath) const {
-  if (data_ == nullptr) return false;
+  if (!mapping_) return false;
   const uint64_t hash = octarine::crypto::HashPath(relPath);
   return entries_.find(hash) != entries_.end();
 }
 
 SDL_IOStream* AssetPak::OpenIO(const std::string& relPath) const {
-  if (data_ == nullptr) return nullptr;
+  if (!mapping_) return nullptr;
 
   const uint64_t hash = octarine::crypto::HashPath(relPath);
   const auto it = entries_.find(hash);
@@ -296,7 +443,7 @@ SDL_IOStream* AssetPak::OpenIO(const std::string& relPath) const {
   std::array<std::uint8_t, 12> nonce{};
   std::memcpy(nonce.data(), &it->second.pathHash, 8);
   std::memcpy(nonce.data() + 8, salt_.data() + 12, 4);
-  return CreatePakStream(static_cast<const uint8_t*>(data_), it->second.offset, it->second.size, key_, nonce);
+  return CreatePakStream(mapping_, it->second.offset, it->second.size, key_, nonce);
 }
 
 namespace {
