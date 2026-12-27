@@ -1114,8 +1114,10 @@ void FrameLoop::PublishTimingState() {
     timing->frameDt = last_frame_dt_;
     timing->simDt = last_sim_dt_;
     timing->simAlpha = last_sim_alpha_;
+    timing->simClockDt = last_sim_clock_dt_;
   } else {
-    registry_->Set<FrameTimingState>(FrameTimingState{last_frame_dt_, last_sim_dt_, last_sim_alpha_});
+    registry_->Set<FrameTimingState>(
+        FrameTimingState{last_frame_dt_, last_sim_dt_, last_sim_alpha_, last_sim_clock_dt_});
   }
 }
 
@@ -1176,6 +1178,8 @@ int FrameLoop::RunFastForwardSteps(EngineOptions& options, InputSystem* inputSys
   if (inputSystem != nullptr) {
     inputSystem->SetSimEdgePhase(false);
   }
+  last_sim_clock_dt_ = stepDt * static_cast<float>(stepsExecuted);
+  PublishTimingState();
   RunPresentationPass(stepDt);
   options.stepFrame = false;
   return stepsExecuted;
@@ -1231,6 +1235,11 @@ int FrameLoop::RunFixedTimestepSteps(const float clampedFrameDt, EngineOptions& 
 
   last_sim_dt_ = stepsExecuted > 0 ? fixedDt : 0.0F;
   last_sim_alpha_ = std::clamp(accumulator_ / fixedDt, 0.0F, 1.0F);
+  const float stepClockDt = (clampedTimeScale > 0.0F) ? fixedDt : 0.0F;
+  last_sim_clock_dt_ = (options.isPaused && !options.stepFrame)
+                           ? 0.0F
+                           : (options.stepFrame ? stepClockDt : (clampedFrameDt * clampedTimeScale));
+  PublishTimingState();
   RunPresentationPass(clampedFrameDt);
   options.stepFrame = false;
   return stepsExecuted;
@@ -1261,6 +1270,8 @@ int FrameLoop::RunVariableStep(const float clampedFrameDt, EngineOptions& option
   }
 
   last_sim_alpha_ = 0.0F;
+  last_sim_clock_dt_ = (options.isPaused && !options.stepFrame) ? 0.0F : (clampedFrameDt * clampedTimeScale);
+  PublishTimingState();
   RunPresentationPass(clampedFrameDt);
   options.stepFrame = false;
   return stepsExecuted;
@@ -1269,6 +1280,8 @@ int FrameLoop::RunVariableStep(const float clampedFrameDt, EngineOptions& option
 int FrameLoop::ExecuteSimulationSteps(const float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem) {
   if (options.isPaused && !options.stepFrame) {
     last_sim_dt_ = 0.0F;
+    last_sim_clock_dt_ = 0.0F;
+    PublishTimingState();
     MaybeRenderPausedUiPreview(registry_);
     return 0;
   }

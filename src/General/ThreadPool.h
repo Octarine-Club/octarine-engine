@@ -204,8 +204,10 @@ class ThreadPool {
       newSize *= 2;
     }
     std::vector<std::function<void()>> newJobs(newSize);
-    for (size_t i = 0; i < count_; ++i) {
-      newJobs[i] = std::move(jobs_[(head_ + i) % oldSize]);
+    if (oldSize > 0) {
+      for (size_t i = 0; i < count_; ++i) {
+        newJobs[i] = std::move(jobs_[(head_ + i) % oldSize]);
+      }
     }
     jobs_ = std::move(newJobs);
     head_ = 0;

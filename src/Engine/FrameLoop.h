@@ -73,6 +73,7 @@ class FrameLoop {
   [[nodiscard]] float LastFrameDt() const noexcept { return last_frame_dt_; }
   [[nodiscard]] float LastSimDt() const noexcept { return last_sim_dt_; }
   [[nodiscard]] float LastSimAlpha() const noexcept { return last_sim_alpha_; }
+  [[nodiscard]] float LastSimClockDt() const noexcept { return last_sim_clock_dt_; }
   [[nodiscard]] float Accumulator() const noexcept { return accumulator_; }
 
   using SafeScreenshotCallback = std::function<void(bool, const std::string&)>;
@@ -194,6 +195,7 @@ class FrameLoop {
   float last_frame_dt_ = 0.0F;
   float last_sim_dt_ = 0.0F;
   float last_sim_alpha_ = 0.0F;
+  float last_sim_clock_dt_ = 0.0F;
   uint64_t last_clear_generation_ = 0;
   std::vector<PendingSafeScreenshot> pending_safe_screenshots_{};
   std::vector<CompletedSafeScreenshot> completed_safe_screenshots_{};

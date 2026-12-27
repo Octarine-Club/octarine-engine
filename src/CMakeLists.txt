@@ -201,6 +201,10 @@ set(OCTARINE_SYSTEMS_SOURCES
         Systems/InputRecorder.cpp
         Systems/InputSystem.cpp
         Systems/ParticleSimulationSystem.cpp
+        Systems/Particles/ParticleEffectDef.cpp
+        Systems/Particles/ParticleWorld.cpp
+        Systems/Particles/ParticleWorldRender.cpp
+        Systems/Particles/ParticleWorldSim.cpp
         Systems/RenderParticleSystem.cpp
         Systems/TilemapSystem.cpp
         Tilemap/LdtkParser.cpp
