@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <sol/sol.hpp>
 #include <thread>
@@ -894,6 +895,483 @@ void TestReviewHardeningAndEnumCoverage() {
   reg.ValidateInvariants();
 }
 
+void TestDelayedBurstQueueForStartDelay() {
+  ParticleWorld world(32U, 4U);
+  world.SetSeed(555U);
+
+  // 1. Multi-layer one-shot Burst(): layer 0 fires immediately, layer 1 queues with startDelay
+  ParticleEffectDef def = ParticleEffectDef::MakeDefault();
+  def.layerCount = 2U;
+  def.clock = EmitterClock::Sim;
+  def.layers[0].burstCount = 3U;
+  def.layers[0].startDelay = 0.0F;
+  def.layers[0].lifetime = {1.0F, 1.0F};
+  def.layers[1].burstCount = 5U;
+  def.layers[1].startDelay = 0.15F;
+  def.layers[1].lifetime = {1.0F, 1.0F};
+  const EffectId fx = world.Effects().UpsertEffect("delayed_multi", def);
+
+  BurstParams bp{};
+  bp.x = 200.0F;
+  bp.y = 300.0F;
+  const std::uint32_t immediate = world.Burst(fx, bp);
+  CheckEq(immediate, 3U, "Burst immediately emits layer with startDelay == 0");
+  CheckEq(world.ActiveParticleCount(), 3U, "Only non-delayed layer spawns immediately");
+  CheckEq(world.PendingDelayedBurstCount(), 1U, "Delayed layer is queued in DelayedBurst buffer");
+
+  StepWithClocks(world, 0.10F, 0.10F, nullptr);
+  CheckEq(world.ActiveParticleCount(), 3U, "Delayed layer does not fire before startDelay elapses");
+  CheckEq(world.PendingDelayedBurstCount(), 1U, "Delayed entry remains pending mid-delay");
+
+  StepWithClocks(world, 0.06F, 0.06F, nullptr);
+  CheckEq(world.ActiveParticleCount(), 8U, "Delayed layer fires once delayRemaining <= 0");
+  CheckEq(world.PendingDelayedBurstCount(), 0U, "Fired delayed entry is removed from queue");
+
+  // 2. EnqueueBurst honors startDelay and preserves deterministic FIFO order
+  world.ClearActive();
+  EmitterLayerDef delayedOnly = EmitterLayerDef::MakeDefault();
+  delayedOnly.burstCount = 1U;
+  delayedOnly.startDelay = 0.10F;
+  delayedOnly.lifetime = {1.0F, 1.0F};
+  delayedOnly.speed = {0.0F, 0.0F};
+  const EffectId delayFx = world.Effects().UpsertEffect("delay_fifo", MakeSingleLayerEffect(delayedOnly));
+
+  BurstParams bpA{};
+  bpA.x = 100.0F;
+  bpA.y = 100.0F;
+  BurstParams bpB{};
+  bpB.x = 250.0F;
+  bpB.y = 100.0F;
+  world.EnqueueBurst(delayFx, bpA);
+  world.EnqueueBurst(delayFx, bpB);
+  StepWithClocks(world, 0.04F, 0.04F, nullptr);
+  CheckEq(world.ActiveParticleCount(), 0U, "EnqueueBurst queues delayed layers instead of firing immediately");
+  CheckEq(world.PendingDelayedBurstCount(), 2U, "Both EnqueueBurst calls are pending in DelayedBurst queue");
+
+  StepWithClocks(world, 0.08F, 0.08F, nullptr);
+  CheckEq(world.ActiveParticleCount(), 2U, "Both delayed EnqueueBurst entries fire after startDelay");
+  const std::uint16_t blkIdx = world.ActiveBlocks()[0];
+  Check(NearlyEqual(world.Blocks2D()[blkIdx].x[0], 100.0F) && NearlyEqual(world.Blocks2D()[blkIdx].x[1], 250.0F),
+        "DelayedBurst queue preserves deterministic FIFO firing order");
+
+  // 3. Sim vs Unscaled clock isolation (hitstop / pause freezes Sim delayed bursts, ticks Unscaled)
+  world.ClearActive();
+  const EffectId simFx =
+      world.Effects().UpsertEffect("delay_sim", MakeSingleLayerEffect(delayedOnly, EmitterClock::Sim));
+  const EffectId unscaledFx =
+      world.Effects().UpsertEffect("delay_unscaled", MakeSingleLayerEffect(delayedOnly, EmitterClock::Unscaled));
+  static_cast<void>(world.Burst(simFx, bpA));
+  static_cast<void>(world.Burst(unscaledFx, bpB));
+  CheckEq(world.PendingDelayedBurstCount(), 2U, "Both Sim and Unscaled delayed bursts queued");
+
+  StepWithClocks(world, 0.0F, 0.12F, nullptr);
+  CheckEq(world.ActiveParticleCount(), 1U, "Unscaled delayed burst fires while Sim clock is paused");
+  CheckEq(world.PendingDelayedBurstCount(), 1U, "Sim delayed burst stays pending while Sim clock is paused");
+
+  StepWithClocks(world, 0.12F, 0.0F, nullptr);
+  CheckEq(world.ActiveParticleCount(), 2U, "Sim delayed burst fires once Sim clock resumes");
+  CheckEq(world.PendingDelayedBurstCount(), 0U, "All delayed bursts drained");
+
+  // 4. BurstFromHandle honors startDelay and drops cleanly if killed before firing
+  world.ClearActive();
+  SpawnParams sp{};
+  sp.x = 320.0F;
+  sp.y = 240.0F;
+  sp.autoBurst = true;
+  const ParticleHandle liveH = world.Spawn(delayFx, sp);
+  CheckEq(world.ActiveParticleCount(), 0U, "Spawn autoBurst queues delayed layer via BurstFromHandle");
+  CheckEq(world.PendingDelayedBurstCount(), 1U, "BurstFromHandle enqueues delayed entry");
+  StepWithClocks(world, 0.12F, 0.12F, nullptr);
+  CheckEq(world.ActiveParticleCount(), 1U, "BurstFromHandle delayed layer fires after startDelay");
+  world.Kill(liveH);
+
+  const ParticleHandle killedH = world.Spawn(delayFx, sp);
+  CheckEq(world.PendingDelayedBurstCount(), 1U, "Second emitter delayed burst queued");
+  world.Kill(killedH);
+  StepWithClocks(world, 0.15F, 0.15F, nullptr);
+  CheckEq(world.ActiveParticleCount(), 0U, "Killed emitter skips pending delayed burst cleanly");
+
+  // 5. ClearActive empties delayed burst queue; overflow drops cleanly without crash
+  world.ClearActive();
+  static_cast<void>(world.Burst(delayFx, bpA));
+  CheckEq(world.PendingDelayedBurstCount(), 1U, "Delayed burst queued before ClearActive");
+  world.ClearActive();
+  CheckEq(world.PendingDelayedBurstCount(), 0U, "ClearActive clears pending delayed burst queue");
+  StepWithClocks(world, 0.20F, 0.20F, nullptr);
+  CheckEq(world.ActiveParticleCount(), 0U, "Cleared delayed bursts do not fire on later steps");
+
+  world.ResetTelemetryCounters();
+  for (std::uint32_t i = 0U; i < ParticleWorld::kMaxDelayedBursts + 20U; ++i) {
+    static_cast<void>(world.Burst(delayFx, bpA));
+  }
+  CheckEq(world.PendingDelayedBurstCount(), ParticleWorld::kMaxDelayedBursts,
+          "DelayedBurst queue caps cleanly at fixed capacity");
+  CheckEq(world.DroppedBursts(), 20U, "DelayedBurst overflow increments DroppedBursts cleanly");
+}
+
+void TestDelayedBurstSkipsMutedLayerOnHotReload() {
+  ParticleWorld world(16U, 4U);
+  world.SetSeed(53U);
+
+  EmitterLayerDef delayed = EmitterLayerDef::MakeDefault();
+  delayed.burstCount = 2U;
+  delayed.startDelay = 0.10F;
+  delayed.lifetime = {1.0F, 1.0F};
+  const EffectId fx = world.Effects().UpsertEffect("delay_mute", MakeSingleLayerEffect(delayed));
+
+  BurstParams bp{};
+  bp.x = 100.0F;
+  bp.y = 100.0F;
+  static_cast<void>(world.Burst(fx, bp));
+
+  SpawnParams sp{};
+  sp.x = 120.0F;
+  sp.y = 120.0F;
+  sp.autoBurst = true;
+  const ParticleHandle h = world.Spawn(fx, sp);
+  CheckEq(world.PendingDelayedBurstCount(), 2U, "One-shot and emitter delayed bursts queued before hot reload");
+
+  // Hot-reload effect with layer disabled before startDelay elapses
+  EmitterLayerDef disabled = delayed;
+  disabled.enabled = false;
+  static_cast<void>(world.Effects().UpsertEffect("delay_mute", MakeSingleLayerEffect(disabled)));
+
+  StepWithClocks(world, 0.15F, 0.15F, nullptr);
+  CheckEq(world.ActiveParticleCount(), 0U, "Delayed bursts skip layers disabled via hot reload before firing");
+  CheckEq(world.PendingDelayedBurstCount(), 0U, "Skipped disabled delayed bursts drain from queue");
+  world.Kill(h);
+}
+
+void TestHollowRingGeometryOnStandardRenderer() {
+  Registry registry;
+  SetupCameraAndConfig(registry);
+  RenderQueue rq(256U);
+  rq.SetLayerYSort(5U, false);
+
+  ParticleWorld world(16U, 4U);
+  world.SetSeed(17U);
+
+  // 1. Untextured ring with materialId == 0 emits 16 trapezoidal quads (64 verts, 96 indices)
+  //    With snapToPixel=true, center and all outer/inner ring vertices snap to integer pixels with shared seams.
+  EmitterLayerDef ring = EmitterLayerDef::MakeDefault();
+  ring.layer = 5;
+  ring.renderMode = ParticleRenderMode::Ring;
+  ring.materialId = 0U;
+  ring.lifetime = {1.0F, 1.0F};
+  ring.size = {40.0F, 40.0F};  // outer radius = 20.0F, inner radius = 20.0F * 0.80F = 16.0F
+  ring.colorLut.FillConstant(SDL_FColor{0.3F, 0.6F, 0.9F, 0.75F});
+  ring.snapToPixel = true;
+  const EffectId ringFx = world.Effects().UpsertEffect("hollow_ring", MakeSingleLayerEffect(ring));
+
+  BurstParams bp{};
+  bp.x = 400.3F;  // snaps to 400.0F
+  bp.y = 300.7F;  // snaps to 301.0F
+  bp.explicitCount = 1U;
+  static_cast<void>(world.Burst(ringFx, bp));
+
+  RenderParticleWorld(world, registry, rq, /*rendererIsGpu=*/false);
+  CheckEq(rq.Size(), static_cast<std::size_t>(1U), "Hollow ring submits a single PARTICLE_BATCH");
+  const auto& cmd = rq.begin()->payload.particleBatch;
+  CheckEq(cmd.vertexCount, 64, "Untextured standard Ring emits 16 quad segments (64 vertices)");
+  CheckEq(cmd.indexCount, 96, "Untextured standard Ring emits 16 quad segments (96 indices)");
+
+  bool radiiValid = true;
+  bool colorsValid = true;
+  bool allIntCoords = true;
+  bool seamsWatertight = true;
+  for (int q = 0; q < 16; ++q) {
+    const SDL_Vertex* qv = cmd.vertices + (q * 4);
+    const SDL_Vertex* nextQv = cmd.vertices + (((q + 1) % 16) * 4);
+    const float r0 = std::hypot(qv[0].position.x - 400.0F, qv[0].position.y - 301.0F);
+    const float r1 = std::hypot(qv[1].position.x - 400.0F, qv[1].position.y - 301.0F);
+    const float r2 = std::hypot(qv[2].position.x - 400.0F, qv[2].position.y - 301.0F);
+    const float r3 = std::hypot(qv[3].position.x - 400.0F, qv[3].position.y - 301.0F);
+    if (!NearlyEqual(r0, 16.0F, 0.85F) || !NearlyEqual(r3, 16.0F, 0.85F) || !NearlyEqual(r1, 20.0F, 0.85F) ||
+        !NearlyEqual(r2, 20.0F, 0.85F)) {
+      radiiValid = false;
+    }
+    if (qv[2].position.x != nextQv[1].position.x || qv[2].position.y != nextQv[1].position.y ||
+        qv[3].position.x != nextQv[0].position.x || qv[3].position.y != nextQv[0].position.y) {
+      seamsWatertight = false;
+    }
+    for (int v = 0; v < 4; ++v) {
+      if (std::floor(qv[v].position.x) != qv[v].position.x || std::floor(qv[v].position.y) != qv[v].position.y) {
+        allIntCoords = false;
+      }
+      if (!NearlyEqual(qv[v].color.r, 0.3F, 1e-3F) || !NearlyEqual(qv[v].color.a, 0.75F, 1e-3F)) {
+        colorsValid = false;
+      }
+    }
+  }
+  Check(radiiValid,
+        "Hollow ring vertices form crisp concentric inner (0.80*R) and outer (R) perimeter around snapped center");
+  Check(allIntCoords, "Hollow ring with snap_to_pixel snaps every vertex to integer pixel coordinates");
+  Check(seamsWatertight, "Snapped hollow ring segments share exact seam vertices with zero gaps");
+  Check(colorsValid, "Hollow ring vertices preserve particle color and alpha");
+
+  // 1b. Small ring preserves minimum rim thickness (>= 1.75px) instead of collapsing to subpixel hairline
+  world.ClearActive();
+  rq.Clear();
+  EmitterLayerDef smallRing = ring;
+  smallRing.snapToPixel = false;
+  smallRing.size = {10.0F, 10.0F};  // halfW = 5.0F -> min(5*0.80=4.0, 5-1.75=3.25) -> innerR = 3.25F
+  const EffectId smallFx = world.Effects().UpsertEffect("small_ring", MakeSingleLayerEffect(smallRing));
+  bp.x = 400.0F;
+  bp.y = 300.0F;
+  static_cast<void>(world.Burst(smallFx, bp));
+  RenderParticleWorld(world, registry, rq, false);
+  const auto& smallCmd = rq.begin()->payload.particleBatch;
+  const float smallInnerR =
+      std::hypot(smallCmd.vertices[0].position.x - 400.0F, smallCmd.vertices[0].position.y - 300.0F);
+  const float smallOuterR =
+      std::hypot(smallCmd.vertices[1].position.x - 400.0F, smallCmd.vertices[1].position.y - 300.0F);
+  Check(NearlyEqual(smallOuterR, 5.0F, 0.05F) && NearlyEqual(smallOuterR - smallInnerR, 1.75F, 0.05F),
+        "Small hollow ring clamps rim thickness to >= 1.75px");
+
+  // 2. Elliptical ring respects particle rotation (90 deg swaps X/Y extents)
+  world.ClearActive();
+  rq.Clear();
+  EmitterLayerDef rotRing = ring;
+  rotRing.aspectRatio = 0.5F;  // unrotated: rx=20, ry=10; rotated 90 deg: rx=10, ry=20
+  rotRing.snapToPixel = false;
+  rotRing.initialRot = {1.5707963F, 1.5707963F};
+  const EffectId rotFx = world.Effects().UpsertEffect("rot_ring", MakeSingleLayerEffect(rotRing));
+  bp.x = 500.0F;
+  bp.y = 300.0F;
+  static_cast<void>(world.Burst(rotFx, bp));
+  RenderParticleWorld(world, registry, rq, false);
+  const auto& rotCmd = rq.begin()->payload.particleBatch;
+  float maxDx = 0.0F;
+  float maxDy = 0.0F;
+  for (int v = 0; v < rotCmd.vertexCount; ++v) {
+    maxDx = std::max(maxDx, std::abs(rotCmd.vertices[v].position.x - 500.0F));
+    maxDy = std::max(maxDy, std::abs(rotCmd.vertices[v].position.y - 300.0F));
+  }
+  Check(NearlyEqual(maxDx, 10.0F, 0.1F) && NearlyEqual(maxDy, 20.0F, 0.1F),
+        "Hollow ring geometry respects particle rotation and aspectRatio");
+
+  registry.ValidateInvariants();
+}
+
+void TestHollowRingMaterialFallbackAndOverflow() {
+  Registry registry;
+  SetupCameraAndConfig(registry);
+  RenderQueue rq(256U);
+  rq.SetLayerYSort(5U, false);
+
+  ParticleWorld world(16U, 4U);
+  world.SetSeed(19U);
+
+  EmitterLayerDef ring = EmitterLayerDef::MakeDefault();
+  ring.layer = 5;
+  ring.renderMode = ParticleRenderMode::Ring;
+  ring.materialId = 0U;
+  ring.lifetime = {1.0F, 1.0F};
+  ring.size = {40.0F, 40.0F};
+  const EffectId ringFx = world.Effects().UpsertEffect("hollow_ring_overflow", MakeSingleLayerEffect(ring));
+
+  BurstParams bp{};
+  bp.x = 400.0F;
+  bp.y = 300.0F;
+  bp.explicitCount = 1U;
+
+  // 1. Ring with materialId != 0 keeps single quad (4 vertices)
+  EmitterLayerDef matRing = ring;
+  matRing.materialId = 2U;
+  const EffectId matFx = world.Effects().UpsertEffect("mat_ring", MakeSingleLayerEffect(matRing));
+  static_cast<void>(world.Burst(matFx, bp));
+  RenderParticleWorld(world, registry, rq, false);
+  CheckEq(rq.begin()->payload.particleBatch.vertexCount, 4, "Ring with materialId != 0 still emits a single quad");
+
+  // 2. Vertex scratch overflow drops hollow ring cleanly without reallocating
+  world.ClearActive();
+  world.ResetTelemetryCounters();
+  world.SetVertexScratchMaxQuadsForTest(10U);  // < 16 quads required by 1 hollow ring
+  const SDL_Vertex* scratchPtr = world.VertexScratch().data();
+  static_cast<void>(world.Burst(ringFx, bp));
+  rq.Clear();
+  RenderParticleWorld(world, registry, rq, false);
+  CheckEq(world.VertexScratch().data(), scratchPtr, "Hollow ring cap overflow never reallocates vertex scratch");
+  CheckEq(rq.Size(), static_cast<std::size_t>(0U), "Hollow ring does not emit partial geometry on cap overflow");
+  Check(world.DroppedQuads() >= 16U, "Hollow ring cap overflow increments DroppedQuads");
+
+  registry.ValidateInvariants();
+}
+
+void TestHeight25DShadowLayerAndVisibilityCulling() {
+  Registry registry;
+  SetupCameraAndConfig(registry);
+  RenderQueue rq(256U);
+
+  ParticleWorld world(16U, 8U);
+  world.SetSeed(29U);
+
+  EmitterLayerDef layer = EmitterLayerDef::MakeDefault();
+  CheckEq(layer.shadowLayer, -1, "EmitterLayerDef::shadowLayer defaults to -1");
+  layer.layer = 6;
+  layer.burstCount = 2U;
+  layer.lifetime = {1.0F, 1.0F};
+  layer.size = {12.0F, 12.0F};
+  layer.hasHeight = true;
+  layer.drawShadow = true;
+  layer.shadowLayer = 2;
+  layer.initialZ = {16.0F, 16.0F};
+  const EffectId fx = world.Effects().UpsertEffect("cross_shadow", MakeSingleLayerEffect(layer));
+
+  BurstParams bp{};
+  bp.x = 400.0F;
+  bp.y = 300.0F;
+  static_cast<void>(world.Burst(fx, bp));
+
+  RenderParticleWorld(world, registry, rq, false);
+  rq.Sort();
+  CheckEq(rq.Size(), static_cast<std::size_t>(2U), "shadow_layer != layer splits shadow and body into 2 batches");
+  auto it = rq.begin();
+  const auto shadowBatchLayer = static_cast<std::uint32_t>((it->sortKey >> 48U) & 0xFFFFU);
+  CheckEq(shadowBatchLayer, 2U, "Shadow batch renders on height_2_5d.shadow_layer");
+  CheckEq(it->payload.particleBatch.vertexCount, 8, "Shadow batch contains 2 shadow quads");
+  Check(it->payload.particleBatch.blendMode == SDL_BLENDMODE_BLEND && it->payload.particleBatch.texture == nullptr &&
+            it->materialId == 0U,
+        "Shadow batch uses untextured Blend pass with materialId 0");
+  ++it;
+  const auto bodyBatchLayer = static_cast<std::uint32_t>((it->sortKey >> 48U) & 0xFFFFU);
+  CheckEq(bodyBatchLayer, 6U, "Body batch remains on layer 6");
+  CheckEq(it->payload.particleBatch.vertexCount, 8, "Body batch contains 2 body quads");
+
+  // Visibility predicate receives shadowLayer (2) for shadows and body layer (6) for bodies
+  struct LayerFilter {
+    int blockedLayer = -1;
+    bool sawShadowLayer = false;
+    bool sawBodyLayer = false;
+  };
+  LayerFilter filter{};
+  filter.blockedLayer = 2;
+  world.SetVisibilityPredicate(
+      [](void* ud, float, float, const int visLayer) noexcept {
+        auto* f = static_cast<LayerFilter*>(ud);
+        if (visLayer == 2) f->sawShadowLayer = true;
+        if (visLayer == 6) f->sawBodyLayer = true;
+        return visLayer != f->blockedLayer;
+      },
+      &filter);
+
+  rq.Clear();
+  RenderParticleWorld(world, registry, rq, false);
+  Check(filter.sawShadowLayer && filter.sawBodyLayer,
+        "Visibility predicate is queried with shadowLayer for shadows and renderLayer for bodies");
+  CheckEq(rq.Size(), static_cast<std::size_t>(1U), "Hiding shadowLayer culls shadows while keeping body batch");
+  CheckEq(static_cast<std::uint32_t>((rq.begin()->sortKey >> 48U) & 0xFFFFU), 6U,
+          "Remaining batch when shadowLayer is culled is body layer 6");
+
+  filter.blockedLayer = 6;
+  rq.Clear();
+  RenderParticleWorld(world, registry, rq, false);
+  CheckEq(rq.Size(), static_cast<std::size_t>(1U), "Hiding body layer culls body while keeping shadow batch");
+  CheckEq(static_cast<std::uint32_t>((rq.begin()->sortKey >> 48U) & 0xFFFFU), 2U,
+          "Remaining batch when body layer is culled is shadowLayer 2");
+
+  // shadowLayer == renderLayer keeps inline shadow rendering in a single batch
+  world.SetVisibilityPredicate(nullptr, nullptr);
+  world.ClearActive();
+  rq.Clear();
+  EmitterLayerDef sameLayer = layer;
+  sameLayer.shadowLayer = 6;
+  const EffectId sameFx = world.Effects().UpsertEffect("same_shadow", MakeSingleLayerEffect(sameLayer));
+  static_cast<void>(world.Burst(sameFx, bp));
+  RenderParticleWorld(world, registry, rq, false);
+  CheckEq(rq.Size(), static_cast<std::size_t>(1U), "shadow_layer == layer renders shadows inline in a single batch");
+  CheckEq(rq.begin()->payload.particleBatch.vertexCount, 16,
+          "Inline same-layer batch contains both 2 shadow quads and 2 body quads");
+
+  registry.ValidateInvariants();
+}
+
+void TestBurstParamsSpeedScale() {
+  ParticleWorld world(16U, 4U);
+  world.SetSeed(71U);
+
+  EmitterLayerDef layer = EmitterLayerDef::MakeDefault();
+  layer.burstCount = 1U;
+  layer.lifetime = {1.0F, 1.0F};
+  layer.speed = {100.0F, 100.0F};
+  layer.angleRad = {0.0F, 0.0F};
+  layer.size = {10.0F, 10.0F};
+  layer.hasHeight = true;
+  layer.initialZ = {8.0F, 8.0F};
+  layer.initialVz = {40.0F, 40.0F};
+  const EffectId fx = world.Effects().UpsertEffect("spd_fx", MakeSingleLayerEffect(layer));
+
+  BurstParams defaultBp{};
+  Check(NearlyEqual(defaultBp.speedScale, 1.0F), "BurstParams::speedScale defaults to 1.0f");
+
+  // 1. speedScale = 2.5 with scale = 1.0 multiplies initial velocity without scaling size or initialZ
+  BurstParams bp1{};
+  bp1.x = 100.0F;
+  bp1.y = 200.0F;
+  bp1.scale = 1.0F;
+  bp1.speedScale = 2.5F;
+  static_cast<void>(world.Burst(fx, bp1));
+
+  // 2. Second burst with same scale/pos/tint but different speedScale coalesces into the same block
+  BurstParams bp2 = bp1;
+  bp2.speedScale = 0.5F;
+  static_cast<void>(world.Burst(fx, bp2));
+
+  CheckEq(world.ActiveBlockCount(), 1U, "Bursts with differing speedScale coalesce cleanly when block keys match");
+  const std::uint16_t b0 = world.ActiveBlocks()[0];
+  Check(NearlyEqual(world.Headers()[b0].scale, 1.0F), "speedScale leaves BlockHeader::scale (particle size) unchanged");
+  Check(NearlyEqual(world.Blocks2D()[b0].vx[0], 250.0F) && NearlyEqual(world.Blocks2D()[b0].vy[0], 0.0F),
+        "speedScale=2.5 multiplies initial 2D speed independently of scale");
+  Check(NearlyEqual(world.Blocks2D()[b0].vx[1], 50.0F),
+        "Coalesced burst preserves per-particle initial speedScale=0.5");
+  const std::uint16_t hb0 = world.Headers()[b0].heightBlockIdx;
+  Check(NearlyEqual(world.BlocksHeight()[hb0].z[0], 8.0F) && NearlyEqual(world.BlocksHeight()[hb0].vz[0], 100.0F),
+        "speedScale scales initialVz while leaving initialZ unchanged");
+
+  // 3. Independent combination of scale = 2.0 and speedScale = 0.5 -> size scale 2.0, net speed 100
+  world.ClearActive();
+  BurstParams bp3{};
+  bp3.x = 100.0F;
+  bp3.y = 200.0F;
+  bp3.scale = 2.0F;
+  bp3.speedScale = 0.5F;
+  static_cast<void>(world.Burst(fx, bp3));
+  const std::uint16_t b1 = world.ActiveBlocks()[0];
+  Check(NearlyEqual(world.Headers()[b1].scale, 2.0F) && NearlyEqual(world.Blocks2D()[b1].vx[0], 100.0F),
+        "scale and speedScale compose independently (scale=2, speedScale=0.5 -> vx=100, hdr.scale=2)");
+
+  // 4. Delayed burst preserves speedScale across startDelay
+  world.ClearActive();
+  EmitterLayerDef delayedSpd = layer;
+  delayedSpd.startDelay = 0.08F;
+  const EffectId delayedSpdFx = world.Effects().UpsertEffect("delayed_spd", MakeSingleLayerEffect(delayedSpd));
+  BurstParams bpDelayed{};
+  bpDelayed.x = 100.0F;
+  bpDelayed.y = 200.0F;
+  bpDelayed.speedScale = 3.0F;
+  static_cast<void>(world.Burst(delayedSpdFx, bpDelayed));
+  StepWithClocks(world, 0.10F, 0.10F, nullptr);
+  CheckEq(world.ActiveParticleCount(), 1U, "Delayed burst with speedScale fires after delay");
+  Check(NearlyEqual(world.Blocks2D()[world.ActiveBlocks()[0]].vx[0], 300.0F),
+        "DelayedBurst preserves BurstParams::speedScale");
+
+  // 5. Edge-case sanitization: 0 and negative clamp to 0.0F; NaN falls back to 1.0F
+  world.ClearActive();
+  BurstParams bpEdge{};
+  bpEdge.x = 100.0F;
+  bpEdge.y = 200.0F;
+  bpEdge.speedScale = 0.0F;
+  static_cast<void>(world.Burst(fx, bpEdge));
+  bpEdge.speedScale = -2.0F;
+  static_cast<void>(world.Burst(fx, bpEdge));
+  bpEdge.speedScale = std::numeric_limits<float>::quiet_NaN();
+  static_cast<void>(world.Burst(fx, bpEdge));
+  const std::uint16_t bEdge = world.ActiveBlocks()[0];
+  Check(NearlyEqual(world.Blocks2D()[bEdge].vx[0], 0.0F), "speedScale=0.0 zeroes initial velocity");
+  Check(NearlyEqual(world.Blocks2D()[bEdge].vx[1], 0.0F), "Negative speedScale clamps to 0.0");
+  Check(NearlyEqual(world.Blocks2D()[bEdge].vx[2], 100.0F), "NaN speedScale falls back to 1.0");
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(ParticleWorldV2Test) {
@@ -908,5 +1386,11 @@ OCTARINE_TEST_SUITE(ParticleWorldV2Test) {
   TestMultiChunkBatchShaderDataFallbackAndRenderModes();
   TestAttachmentSyncHandleControlsAndParallelDeterminism();
   TestReviewHardeningAndEnumCoverage();
+  TestDelayedBurstQueueForStartDelay();
+  TestDelayedBurstSkipsMutedLayerOnHotReload();
+  TestHollowRingGeometryOnStandardRenderer();
+  TestHollowRingMaterialFallbackAndOverflow();
+  TestHeight25DShadowLayerAndVisibilityCulling();
+  TestBurstParamsSpeedScale();
   return octarine::test::ReportSummary("ParticleWorldV2Test");
 }

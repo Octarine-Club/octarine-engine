@@ -23,7 +23,32 @@ constexpr float kSqrtTwo = 1.4142136F;
 constexpr float kMinSpeedSq = 1e-6F;
 constexpr float kShadowAspect = 0.5F;
 constexpr float kShadowHeightFalloff = 0.01F;
+constexpr std::size_t kRingSegments = 16U;
+constexpr float kRingInnerRatio = 0.80F;
+constexpr float kRingMinRimPx = 1.75F;
+constexpr float kTwoPi = 6.28318530717958647692F;
 constexpr UvRect kUnitUv{0.0F, 0.0F, 1.0F, 1.0F};
+
+struct RingUnitCircle {
+  std::array<float, kRingSegments + 1U> cosVal{};
+  std::array<float, kRingSegments + 1U> sinVal{};
+
+  RingUnitCircle() noexcept {
+    constexpr float kStep = kTwoPi / static_cast<float>(kRingSegments);
+    for (std::size_t i = 0U; i < kRingSegments; ++i) {
+      const float theta = static_cast<float>(i) * kStep;
+      cosVal[i] = std::cos(theta);
+      sinVal[i] = std::sin(theta);
+    }
+    cosVal[kRingSegments] = cosVal[0];
+    sinVal[kRingSegments] = sinVal[0];
+  }
+};
+
+[[nodiscard]] const RingUnitCircle& GetRingUnitCircle() noexcept {
+  static const RingUnitCircle kUnitCircle{};
+  return kUnitCircle;
+}
 
 struct RenderViewport {
   octarine::Rect camRect{0.0F, 0.0F, 1280.0F, 720.0F};
@@ -167,15 +192,39 @@ void FlushParticleBatch(RenderQueue& renderQueue, const ParticleWorld& world, co
                                           const ParticleWorld::RenderBlockRef& b) noexcept {
   if (a.renderLayer != b.renderLayer) return a.renderLayer < b.renderLayer;
   if (a.depthBand != b.depthBand) return a.depthBand < b.depthBand;
+  if (a.isShadowOnly != b.isShadowOnly) return a.isShadowOnly;
   if (a.materialId != b.materialId) return a.materialId < b.materialId;
   if (a.effectiveBlend != b.effectiveBlend) return a.effectiveBlend < b.effectiveBlend;
   if (a.texture != b.texture) return a.texture < b.texture;
   return a.clipId < b.clipId;
 }
 
-[[nodiscard]] bool TryBuildBlockRef(const ParticleWorld& world, const RenderQueue& renderQueue,
-                                    const std::uint16_t blockIdx, const bool reducedFlash,
-                                    ParticleWorld::RenderBlockRef& outRef) noexcept {
+[[nodiscard]] ParticleWorld::RenderBlockRef BuildShadowBlockRef(const RenderQueue& renderQueue,
+                                                                const ParticleWorld::BlockHeader& hdr,
+                                                                const std::uint16_t blockIdx,
+                                                                const std::int32_t shadowLayer) noexcept {
+  const auto unsignedShadowLayer = static_cast<unsigned int>(shadowLayer);
+  const RenderQueue::LayerYSortConfig shadowYSort = renderQueue.GetLayerYSort(unsignedShadowLayer);
+  const float shadowRepY = shadowYSort.enabled ? hdr.sortAnchorY : 0.0F;
+
+  ParticleWorld::RenderBlockRef out{};
+  out.texture = nullptr;
+  out.depthBand = shadowYSort.enabled ? QuantizeYBand(shadowRepY, shadowYSort) : 0LL;
+  out.sortDepth = shadowYSort.enabled ? shadowRepY : 0.0F;
+  out.renderLayer = shadowLayer;
+  out.blockIdx = blockIdx;
+  out.materialId = 0U;
+  out.effectiveBlend = BlendMode::Blend;
+  out.clipId = hdr.clipId;
+  out.isShadowOnly = true;
+  return out;
+}
+
+[[nodiscard]] bool TryBuildBlockRefs(const ParticleWorld& world, const RenderQueue& renderQueue,
+                                     const std::uint16_t blockIdx, const bool reducedFlash,
+                                     ParticleWorld::RenderBlockRef& outBodyRef,
+                                     ParticleWorld::RenderBlockRef& outShadowRef, bool& hasSeparateShadowRef) noexcept {
+  hasSeparateShadowRef = false;
   const ParticleWorld::BlockHeader& hdr = world.Headers()[blockIdx];
   if (hdr.count == 0U) {
     return false;
@@ -194,15 +243,23 @@ void FlushParticleBatch(RenderQueue& renderQueue, const ParticleWorld& world, co
   const float repY = ySort.enabled ? hdr.sortAnchorY : 0.0F;
   const auto* texSlot = (layer.textureSlot != 0U) ? world.GetTextureSlot(layer.textureSlot) : nullptr;
 
-  outRef = ParticleWorld::RenderBlockRef{};
-  outRef.texture = (texSlot != nullptr) ? texSlot->texture : nullptr;
-  outRef.depthBand = ySort.enabled ? QuantizeYBand(repY, ySort) : 0LL;
-  outRef.sortDepth = ySort.enabled ? repY : 0.0F;
-  outRef.renderLayer = hdr.renderLayer;
-  outRef.blockIdx = blockIdx;
-  outRef.materialId = layer.materialId;
-  outRef.effectiveBlend = ResolveEffectiveBlend(layer, reducedFlash);
-  outRef.clipId = hdr.clipId;
+  outBodyRef = ParticleWorld::RenderBlockRef{};
+  outBodyRef.texture = (texSlot != nullptr) ? texSlot->texture : nullptr;
+  outBodyRef.depthBand = ySort.enabled ? QuantizeYBand(repY, ySort) : 0LL;
+  outBodyRef.sortDepth = ySort.enabled ? repY : 0.0F;
+  outBodyRef.renderLayer = hdr.renderLayer;
+  outBodyRef.blockIdx = blockIdx;
+  outBodyRef.materialId = layer.materialId;
+  outBodyRef.effectiveBlend = ResolveEffectiveBlend(layer, reducedFlash);
+  outBodyRef.clipId = hdr.clipId;
+
+  const bool splitShadowLayer = (hdr.heightBlockIdx != ParticleWorld::kInvalidBlock) && layer.drawShadow &&
+                                (layer.shadowLayer >= 0) && (layer.shadowLayer != hdr.renderLayer);
+  if (splitShadowLayer) {
+    outShadowRef = BuildShadowBlockRef(renderQueue, hdr, blockIdx, layer.shadowLayer);
+    outBodyRef.suppressInlineShadow = true;
+    hasSeparateShadowRef = true;
+  }
   return true;
 }
 
@@ -212,9 +269,14 @@ void BuildSortedBlockRefs(ParticleWorld& world, const RenderQueue& renderQueue) 
   const bool reducedFlash = world.ReducedFlash();
 
   for (const std::uint16_t blockIdx : world.ActiveBlocks()) {
-    ParticleWorld::RenderBlockRef ref{};
-    if (TryBuildBlockRef(world, renderQueue, blockIdx, reducedFlash, ref)) {
-      refs.push_back(ref);
+    ParticleWorld::RenderBlockRef bodyRef{};
+    ParticleWorld::RenderBlockRef shadowRef{};
+    bool hasSeparateShadowRef = false;
+    if (TryBuildBlockRefs(world, renderQueue, blockIdx, reducedFlash, bodyRef, shadowRef, hasSeparateShadowRef)) {
+      if (hasSeparateShadowRef) {
+        refs.push_back(shadowRef);
+      }
+      refs.push_back(bodyRef);
     }
   }
   std::sort(refs.begin(), refs.end(), CompareRenderBlockRefs);
@@ -228,6 +290,7 @@ struct BlockEmitContext {
   RenderViewport vp{};
   ParticleVisibilityFn visFn = nullptr;
   void* visUserData = nullptr;
+  std::int32_t visLayer = 0;
   float rfAlphaScale = 1.0F;
   float rfSizeScale = 1.0F;
   bool useShaderData = false;
@@ -325,7 +388,7 @@ void EmitShadowQuad(ParticleWorld& world, const EmitterLayerDef& layer, const fl
   if (IsOutsideFrustum(wx, wy, outZOffset, cullExtent, ctx.hdr->isFixed, ctx.vp)) {
     return false;
   }
-  if (ctx.visFn != nullptr && !ctx.visFn(ctx.visUserData, wx, wy, ctx.hdr->renderLayer)) {
+  if (ctx.visFn != nullptr && !ctx.visFn(ctx.visUserData, wx, wy, ctx.visLayer)) {
     return false;
   }
   return true;
@@ -360,6 +423,72 @@ void EmitSingleParticleShadow(ParticleWorld& world, const BlockEmitContext& ctx,
   EmitShadowQuad(world, layer, screenX, screenGroundY, halfWorldW * zoom, z, bodyAlpha, verts, vertWrite, maxVerts);
 }
 
+void EmitHollowRingVertices(ParticleWorld& world, const float cx, const float cy, const float halfW, const float halfH,
+                            const float rot, const bool snapToPixel, const SDL_FColor color, SDL_Vertex* verts,
+                            std::size_t& vertWrite, const std::size_t maxVerts) noexcept {
+  constexpr std::size_t kRingVerts = kRingSegments * 4U;
+  if (vertWrite + kRingVerts > maxVerts) {
+    world.IncrementDroppedQuads(static_cast<std::uint32_t>(kRingSegments));
+    return;
+  }
+
+  const float innerW = std::max(0.0F, std::min(halfW * kRingInnerRatio, halfW - kRingMinRimPx));
+  const float innerH = std::max(0.0F, std::min(halfH * kRingInnerRatio, halfH - kRingMinRimPx));
+
+  const float cr = (rot == 0.0F) ? 1.0F : std::cos(rot);
+  const float sr = (rot == 0.0F) ? 0.0F : std::sin(rot);
+  const float outerAx = cr * halfW;
+  const float outerAy = sr * halfW;
+  const float outerBx = -sr * halfH;
+  const float outerBy = cr * halfH;
+  const float innerAx = cr * innerW;
+  const float innerAy = sr * innerW;
+  const float innerBx = -sr * innerH;
+  const float innerBy = cr * innerH;
+
+  const RingUnitCircle& uc = GetRingUnitCircle();
+  std::array<SDL_FPoint, kRingSegments + 1U> outerPts{};
+  std::array<SDL_FPoint, kRingSegments + 1U> innerPts{};
+  for (std::size_t k = 0U; k < kRingSegments; ++k) {
+    const float c = uc.cosVal[k];
+    const float s = uc.sinVal[k];
+    float ox = cx + (c * outerAx) + (s * outerBx);
+    float oy = cy + (c * outerAy) + (s * outerBy);
+    float ix = cx + (c * innerAx) + (s * innerBx);
+    float iy = cy + (c * innerAy) + (s * innerBy);
+    if (snapToPixel) {
+      ox = std::floor(ox + 0.5F);
+      oy = std::floor(oy + 0.5F);
+      ix = std::floor(ix + 0.5F);
+      iy = std::floor(iy + 0.5F);
+    }
+    outerPts[k] = SDL_FPoint{ox, oy};
+    innerPts[k] = SDL_FPoint{ix, iy};
+  }
+  outerPts[kRingSegments] = outerPts[0];
+  innerPts[kRingSegments] = innerPts[0];
+
+  for (std::size_t s = 0U; s < kRingSegments; ++s) {
+    SDL_Vertex* dst = verts + vertWrite;
+    dst[0].position = innerPts[s];
+    dst[0].color = color;
+    dst[0].tex_coord = SDL_FPoint{0.0F, 0.0F};
+
+    dst[1].position = outerPts[s];
+    dst[1].color = color;
+    dst[1].tex_coord = SDL_FPoint{1.0F, 0.0F};
+
+    dst[2].position = outerPts[s + 1U];
+    dst[2].color = color;
+    dst[2].tex_coord = SDL_FPoint{1.0F, 1.0F};
+
+    dst[3].position = innerPts[s + 1U];
+    dst[3].color = color;
+    dst[3].tex_coord = SDL_FPoint{0.0F, 1.0F};
+    vertWrite += 4U;
+  }
+}
+
 void EmitSingleParticleBody(ParticleWorld& world, const BlockEmitContext& ctx, const std::uint16_t i, SDL_Vertex* verts,
                             std::size_t& vertWrite, const std::size_t maxVerts) noexcept {
   float halfWorldW = 0.0F;
@@ -380,11 +509,6 @@ void EmitSingleParticleBody(ParticleWorld& world, const BlockEmitContext& ctx, c
     return;
   }
 
-  if (vertWrite + 4U > maxVerts) {
-    world.IncrementDroppedQuads();
-    return;
-  }
-
   const float zoom = ctx.hdr->isFixed ? 1.0F : ctx.vp.zoom;
   const float camX = ctx.hdr->isFixed ? 0.0F : ctx.vp.camRect.x;
   const float camY = ctx.hdr->isFixed ? 0.0F : ctx.vp.camRect.y;
@@ -393,6 +517,17 @@ void EmitSingleParticleBody(ParticleWorld& world, const BlockEmitContext& ctx, c
   if (layer.snapToPixel) {
     screenX = std::floor(screenX + 0.5F);
     screenBodyY = std::floor(screenBodyY + 0.5F);
+  }
+
+  if (layer.renderMode == ParticleRenderMode::Ring && layer.materialId == 0U && !ctx.hasTexture) {
+    EmitHollowRingVertices(world, screenX, screenBodyY, halfWorldW * zoom, halfWorldH * zoom, blk.rot[i],
+                           layer.snapToPixel, color, verts, vertWrite, maxVerts);
+    return;
+  }
+
+  if (vertWrite + 4U > maxVerts) {
+    world.IncrementDroppedQuads();
+    return;
   }
 
   const UvRect uv = ResolveParticleUv(layer, t, blk.invLife[i], UnpackFlipbookStart(meta), ctx.hasTexture);
@@ -425,6 +560,7 @@ void EmitSingleParticleBody(ParticleWorld& world, const BlockEmitContext& ctx, c
   outCtx.vp = vp;
   outCtx.visFn = world.VisibilityPredicate();
   outCtx.visUserData = world.VisibilityUserData();
+  outCtx.visLayer = ref.renderLayer;
   outCtx.rfAlphaScale = reducedFlash ? layer.reducedFlash.alphaScale : 1.0F;
   outCtx.rfSizeScale = reducedFlash ? layer.reducedFlash.sizeScale : 1.0F;
   outCtx.useShaderData =
@@ -464,7 +600,9 @@ void EmitBatchGroup(ParticleWorld& world, RenderQueue& renderQueue,
                     const bool rendererIsGpu, std::size_t& vertWrite, std::uint32_t& batchCount) noexcept {
   std::size_t batchStartVert = vertWrite;
   for (std::size_t i = groupBegin; i < groupEnd; ++i) {
-    EmitBlockToScratch(world, refs[i], vp, rendererIsGpu, true, vertWrite);
+    if (refs[i].isShadowOnly || !refs[i].suppressInlineShadow) {
+      EmitBlockToScratch(world, refs[i], vp, rendererIsGpu, true, vertWrite);
+    }
   }
 
   // Shadows must render untextured with standard alpha blending and default shader; flush them
@@ -479,7 +617,9 @@ void EmitBatchGroup(ParticleWorld& world, RenderQueue& renderQueue,
   }
 
   for (std::size_t i = groupBegin; i < groupEnd; ++i) {
-    EmitBlockToScratch(world, refs[i], vp, rendererIsGpu, false, vertWrite);
+    if (!refs[i].isShadowOnly) {
+      EmitBlockToScratch(world, refs[i], vp, rendererIsGpu, false, vertWrite);
+    }
   }
   FlushParticleBatch(renderQueue, world, key, batchStartVert, vertWrite - batchStartVert, batchCount);
 }

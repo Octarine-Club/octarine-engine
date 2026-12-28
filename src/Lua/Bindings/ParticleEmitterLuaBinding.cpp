@@ -234,6 +234,7 @@ void SyncWorldCaches(LuaBindingContext& ctx, ParticleWorld& world) {
 void ApplyBurstOpts(const sol::table& opts, BurstParams& p) {
   if (const auto cs = ReadOptionalFiniteFloat(opts, "count_scale")) p.countScale = std::max(0.0F, *cs);
   if (const auto sc = ReadOptionalFiniteFloat(opts, "scale")) p.scale = std::max(0.01F, *sc);
+  if (const auto ss = ReadOptionalFiniteFloat(opts, "speed_scale")) p.speedScale = std::max(0.0F, *ss);
   if (const auto ang = ReadOptionalFiniteFloat(opts, "angle")) {
     p.angleRad = *ang;
   } else if (const auto angRad = ReadOptionalFiniteFloat(opts, "angle_rad")) {

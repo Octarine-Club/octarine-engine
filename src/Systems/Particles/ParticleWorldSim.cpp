@@ -394,8 +394,9 @@ void StepWithClocks(ParticleWorld& world, const float simDt, const float unscale
   const float safeSimDt = SanitizeDt(simDt);
   const float safeUnscaledDt = SanitizeDt(unscaledDt);
 
-  // Phase A: Serial drain of concurrent bursts + continuous emitter spawns.
+  // Phase A: Serial drain of concurrent bursts, delayed bursts, and continuous emitter spawns.
   static_cast<void>(world.DrainPendingBursts());
+  static_cast<void>(world.StepDelayedBursts(safeSimDt, safeUnscaledDt));
   StepEmittersSerial(world, safeSimDt, safeUnscaledDt);
 
   // Phase B: Two-pass branchless integration & compaction over active blocks.
