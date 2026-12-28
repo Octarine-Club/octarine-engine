@@ -172,6 +172,7 @@ struct BurstParams {
   float angleRad = 0.0F;
   float countScale = 1.0F;
   float scale = 1.0F;
+  float speedScale = 1.0F;
   float radiusOverride = -1.0F;  // < 0 uses layer's authored shape radius
   std::int32_t layerOverride = -1;
   std::uint32_t explicitCount = 0U;  // 0 uses layer burstCount * countScale

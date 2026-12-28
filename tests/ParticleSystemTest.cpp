@@ -918,6 +918,7 @@ return {
           ground_friction = 0.72,
           shadow = true,
           shadow_alpha = 0.35,
+          shadow_layer = 2,
         },
         render_mode = "quad",
         blend_mode = "blend",
@@ -968,8 +969,8 @@ return {
     const EmitterLayerDef& a1 = defA->layers[1];
     const EmitterLayerDef& b1 = defB->layers[1];
     Check(b1.hasHeight == a1.hasHeight && b1.drawShadow == a1.drawShadow && NearlyEqual(b1.gravityZ, a1.gravityZ) &&
-              NearlyEqual(b1.restitution, a1.restitution),
-          "Round-trip preserves 2.5D height, bounce, and shadow fields");
+              NearlyEqual(b1.restitution, a1.restitution) && b1.shadowLayer == 2 && b1.shadowLayer == a1.shadowLayer,
+          "Round-trip preserves 2.5D height, bounce, shadow, and shadow_layer fields");
   }
 
   const std::string serializedMulti = SerializeEffectsToLua(worldB.Effects(), {fxB});
@@ -1420,6 +1421,8 @@ return {
       "return { a = { layers = { { color_gradient = { { 2.0, {1,1,1,1} } } } } } }\n",
       "return { a = { layers = { { size_curve = { { -0.5, 1.0 } } } } } }\n",
       "return { a = { layers = { { height_2_5d = { bad_h = 1 } } } } }\n",
+      "return { a = { layers = { { height_2_5d = { shadow_layer = -2 } } } } }\n",
+      "return { a = { layers = { { height_2_5d = { shadow_layer = 'ground' } } } } }\n",
       "return { a = { layers = { { reduced_flash = { bad_rf = 1 } } } } }\n",
       "return { a = { layers = { { flipbook = { bad_fb = 1 } } } } }\n",
       "return { a = { layers = { { unknown_layer_field = 1 } } } }\n",
@@ -1495,7 +1498,22 @@ void TestLuaBindingsHardeningAndHotReload() {
     h:set_attractor_entity(ent)
     assert(h:burst(0/0) == 0)
     h:kill()
+
+    -- speed_scale option in particles.burst scales initial velocity independently of scale
+    local spd_id = particles.define("spd_lua_fx", {
+      layers = {{ burst_count = 1, lifetime = 1.0, speed = 100, angle = 0, size = 8 }},
+    })
+    assert(spd_id > 0)
+    particles.clear()
+    assert(particles.burst(spd_id, 50, 60, { scale = 1.0, speed_scale = 2.5 }) == 1)
   )");
+  CheckEq(world.ActiveParticleCount(), 1U, "Lua particles.burst with speed_scale spawns 1 particle");
+  if (!world.ActiveBlocks().empty()) {
+    const std::uint16_t b = world.ActiveBlocks()[0];
+    Check(NearlyEqual(world.Blocks2D()[b].vx[0], 250.0F) && NearlyEqual(world.Headers()[b].scale, 1.0F),
+          "Lua particles.burst speed_scale multiplies initial velocity without altering size scale");
+  }
+  world.ClearActive();
   Check(!registry.HasComponent<ParticleEmitterAttachment>(e),
         "Lua particles.attach with unknown effect leaves entity clean");
 

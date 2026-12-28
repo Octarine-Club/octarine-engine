@@ -82,6 +82,7 @@ class ParticleWorld {
   static constexpr std::uint32_t kMaxEmitters = 2048U;
   static constexpr std::uint32_t kMaxAttractors = 32U;
   static constexpr std::uint32_t kMaxPendingBursts = 4096U;
+  static constexpr std::uint32_t kMaxDelayedBursts = 512U;
   static constexpr std::uint32_t kMaxTextureSlots = 256U;
   static constexpr std::uint16_t kInvalidBlock = 0xFFFFU;
   static constexpr std::uint16_t kInvalidEmitter = 0xFFFFU;
@@ -175,6 +176,16 @@ class ParticleWorld {
     BurstParams params{};
   };
 
+  struct DelayedBurst {
+    ParticleHandle emitterHandle{};
+    BurstParams params{};
+    EffectId effectId{};
+    float delayRemaining = 0.0F;
+    std::uint16_t layerIdx = 0U;
+    EmitterClock clock = EmitterClock::Sim;
+    bool isStudioPreview = false;
+  };
+
   struct RenderBlockRef {
     SDL_Texture* texture = nullptr;
     std::int64_t depthBand = 0LL;
@@ -184,6 +195,8 @@ class ParticleWorld {
     std::uint8_t materialId = 0U;
     BlendMode effectiveBlend = BlendMode::Blend;
     std::uint8_t clipId = 0U;
+    bool isShadowOnly = false;
+    bool suppressInlineShadow = false;
     std::uint8_t pad = 0U;
   };
 
@@ -295,6 +308,7 @@ class ParticleWorld {
     return static_cast<std::uint32_t>(vertexScratch_.size() / 4U);
   }
   [[nodiscard]] std::uint32_t DroppedBursts() const noexcept { return droppedBursts_.load(std::memory_order_relaxed); }
+  [[nodiscard]] std::uint32_t PendingDelayedBurstCount() const noexcept { return delayedBurstCount_; }
   [[nodiscard]] std::uint32_t DroppedQuads() const noexcept { return droppedQuads_; }
   [[nodiscard]] double LastSimUs() const noexcept { return lastSimUs_; }
   [[nodiscard]] double LastRenderUs() const noexcept { return lastRenderUs_; }
@@ -326,11 +340,12 @@ class ParticleWorld {
   void EnsureVertexScratchCapacity();
 
   std::uint32_t DrainPendingBursts() noexcept;
+  std::uint32_t StepDelayedBursts(float simDt, float unscaledDt) noexcept;
   std::uint32_t EmitLayerParticles(EffectId effectId, const ParticleEffectDef& effect, std::uint16_t layerIdx,
                                    std::uint16_t emitterSlot, float originX, float originY, float baseRot, float scale,
                                    float radiusOverride, SDL_FColor tint, std::int32_t layerOverride,
                                    std::uint8_t clipId, std::int8_t fixedOverride, bool isStudioPreview,
-                                   std::uint32_t count) noexcept;
+                                   std::uint32_t count, float speedScale = 1.0F) noexcept;
   void ReleaseBlock(std::uint16_t blockIdx) noexcept;
   void ReclaimEmitterSlot(std::uint16_t slotIdx) noexcept;
   void ApplyBlockRemovedCount(std::uint16_t blockIdx, std::uint16_t removed) noexcept;
@@ -371,7 +386,16 @@ class ParticleWorld {
   [[nodiscard]] std::uint32_t ComputeEmitAllowance(const EmitterLayerDef& layer, std::uint16_t layerIdx,
                                                    std::uint16_t emitterSlot, std::uint32_t requested) const noexcept;
   void PopulateBlockBatch(const EmitterLayerDef& layer, std::uint16_t blockIdx, std::uint32_t batch, float originX,
-                          float originY, float baseRot, float effScale, float radiusOverride) noexcept;
+                          float originY, float baseRot, float effScale, float radiusOverride,
+                          float effSpeedScale) noexcept;
+  void QueueDelayedBurst(const DelayedBurst& entry) noexcept;
+  [[nodiscard]] std::uint32_t FireDelayedOneShot(const DelayedBurst& entry) noexcept;
+  [[nodiscard]] std::uint32_t FireDelayedEmitterBurst(const DelayedBurst& entry, EmitterSlot& em,
+                                                      std::uint16_t slotIdx) noexcept;
+  [[nodiscard]] float ResolveDelayedBurstDt(EmitterClock clock, bool isStudioPreview, float simDt,
+                                            float unscaledDt) const noexcept;
+  [[nodiscard]] bool TickSingleDelayedBurst(DelayedBurst& entry, float simDt, float unscaledDt,
+                                            std::uint32_t& spawned) noexcept;
   void SyncSingleAttachment(const Registry& registry, Entity entity, ParticleEmitterAttachment& att) noexcept;
   void SyncEmitterOwnersAndAttractors(const Registry& registry) noexcept;
   void ConfigureAttachedEmitter(ParticleHandle handle, bool stopOnDestroy) noexcept;
@@ -407,11 +431,13 @@ class ParticleWorld {
   std::vector<std::uint16_t> freeAttractorSlots_{};
 
   std::vector<QueuedBurst> pendingBursts_{};
+  std::vector<DelayedBurst> delayedBursts_{};
   std::atomic<std::uint32_t> writeCursor_{0U};
   std::atomic<std::uint32_t> droppedBursts_{0U};
 
   std::vector<SDL_Vertex> vertexScratch_{};
   std::uint32_t desiredVertexQuads_ = kDefaultMaxQuads;
+  std::uint32_t delayedBurstCount_ = 0U;
 
   std::vector<TextureSlot> textureSlots_{};
   std::uint32_t textureSlotCount_ = 0U;

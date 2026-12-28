@@ -739,6 +739,19 @@ using LayerFieldFn = bool (*)(const sol::object&, EmitterLayerDef&, LayerAuthori
        [](const sol::object& v, EmitterLayerDef& l, bool&, std::string& e) {
          return TryReadNonNegFloat(v, l.shadowScale, e, "height_2_5d.shadow_scale");
        }},
+      {"shadow_layer",
+       [](const sol::object& v, EmitterLayerDef& l, bool&, std::string& e) {
+         std::int32_t val = -1;
+         if (!TryReadInt32(v, val, e, "height_2_5d.shadow_layer")) {
+           return false;
+         }
+         if (val < -1) {
+           e = MakeError("height_2_5d.shadow_layer", "expected integer >= -1");
+           return false;
+         }
+         l.shadowLayer = val;
+         return true;
+       }},
   };
   return kMap;
 }
@@ -1612,6 +1625,9 @@ void AppendInterpIfChanged(FieldList& fields, const char* key, const CurveInterp
   AppendBoolIfChanged(fields, "shadow", layer.drawShadow, def.drawShadow);
   AppendFloatIfChanged(fields, "shadow_alpha", layer.shadowAlpha, def.shadowAlpha);
   AppendFloatIfChanged(fields, "shadow_scale", layer.shadowScale, def.shadowScale);
+  if (layer.shadowLayer != def.shadowLayer) {
+    fields.emplace_back("shadow_layer", std::to_string(layer.shadowLayer));
+  }
   return FormatInlineTable(std::move(fields), indentSpaces);
 }
 

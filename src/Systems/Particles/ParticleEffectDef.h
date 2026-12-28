@@ -142,6 +142,7 @@ struct EmitterLayerDef {
   std::uint32_t maxParticles = 0U;
   std::uint32_t attractorMask = 0U;
   std::int32_t layer = 0;
+  std::int32_t shadowLayer = -1;
   std::uint32_t textureSlot = 0U;
   std::uint32_t featureMask = LayerFeatureMask::kNone;
 

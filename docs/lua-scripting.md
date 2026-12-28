@@ -64,6 +64,7 @@ Attach a `script` table to any entity for per-frame Lua callbacks:
 | `on_collision_exit(self, entity, other)` | When this entity's collider separates from `other` |
 | `on_debug_gui(self, entity)` | Every frame when debug UI is visible (compiled out in shipped builds) |
 | `on_click(self, entity)` | When an entity with `ui_button` is activated via pointer or UI focus |
+| `on_destroy(self, entity)` | When the active scene unloads or stops (not called on individual `blam()` entity destruction) |
 
 - **`self`** is the script's own Lua table; store per-entity state directly on `self`.
 - **`entity`** is the entity handle (`entity:get_id()` returns the raw ID).

@@ -33,6 +33,9 @@ void TestScriptHotReloadWorkflow() {
     function M.get_value()
       return 100
     end
+    function M.on_destroy()
+      return 1
+    end
     return M
   )LUA");
 
@@ -57,6 +60,8 @@ void TestScriptHotReloadWorkflow() {
 
   sol::protected_function fn1 = scLoaded1.script_table["get_value"];
   CheckEq(fn1().get<int>(), 100, "Version 1 function returns 100");
+  Check(scLoaded1.onDestroyFunction.valid(), "onDestroyFunction bound on initial reload");
+  CheckEq(scLoaded1.onDestroyFunction().get<int>(), 1, "Version 1 on_destroy returns 1");
   CheckEq(hotReload.LastReload().totalReloads, 1, "totalReloads is 1");
   CheckEq(hotReload.LastReload().totalFailures, 0, "totalFailures is 0");
 
@@ -66,6 +71,9 @@ void TestScriptHotReloadWorkflow() {
     M.version = 2
     function M.get_value()
       return 200
+    end
+    function M.on_destroy()
+      return 2
     end
     return M
   )LUA");
@@ -77,6 +85,8 @@ void TestScriptHotReloadWorkflow() {
 
   sol::protected_function fn2 = scLoaded2.script_table["get_value"];
   CheckEq(fn2().get<int>(), 200, "Version 2 function returns 200");
+  Check(scLoaded2.onDestroyFunction.valid(), "onDestroyFunction rebound on version 2 reload");
+  CheckEq(scLoaded2.onDestroyFunction().get<int>(), 2, "Version 2 on_destroy returns 2");
   CheckEq(hotReload.LastReload().totalReloads, 2, "totalReloads incremented to 2");
 
   // 3. Write syntax error script to disk — hot reload must fail safely without wiping working state
@@ -93,7 +103,9 @@ void TestScriptHotReloadWorkflow() {
   const auto& scAfterFail = registry.GetComponent<ScriptComponent>(entity);
   Check(scAfterFail.script_table.valid(), "Script table remains valid despite failed reload");
   CheckEq(scAfterFail.script_table["version"].get<int>(), 2, "Previous version 2 preserved");
+  Check(scAfterFail.onDestroyFunction.valid(), "Previous onDestroyFunction preserved despite failed reload");
 
+  registry.ValidateInvariants();
   std::filesystem::remove(tempScriptPath);
 }
 

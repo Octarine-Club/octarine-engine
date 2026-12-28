@@ -14,6 +14,7 @@
 #include <string>
 
 #include "AssetManager/AssetManager.h"
+#include "Components/CameraComponents.h"
 #include "Components/GlobalTransformComponent.h"
 #include "Components/ScriptComponent.h"
 #include "Components/SpriteComponent.h"
@@ -21,6 +22,7 @@
 #include "Debug/DebugMenuRegistry.h"
 #include "ECS/Registry.h"
 #include "Engine/EngineBootstrap.h"
+#include "Engine/GameModuleHooks.h"
 #include "Engine/SceneLoader.h"
 #include "Engine/SimulationSystems.h"
 #include "EventBus/EventBus.h"
@@ -478,6 +480,93 @@ void RunSceneSwapStressCycles(Registry& reg, sol::state& lua, SceneLoader& loade
   reg.ValidateInvariants();
 }
 
+void VerifySceneUnloadHooksAndScriptOnDestroy(Registry& reg, sol::state& lua, SceneLoader& loader,
+                                              const std::filesystem::path& fixtureDir) {
+  WriteTextFile(fixtureDir / "scenes" / "unload_hook_a.lua", R"LUA(
+    unload_events = {}
+    load_entity({
+      name = "hook_error_tester",
+      components = {
+        script = {
+          on_destroy = function(_self, _ent)
+            error("deliberate on_destroy error")
+          end,
+        },
+      },
+    })
+    load_entity({
+      name = "hook_tester",
+      components = {
+        script = {
+          on_destroy = function(_self, _ent)
+            table.insert(unload_events, "script_on_destroy")
+          end,
+        },
+      },
+    })
+  )LUA");
+  WriteTextFile(fixtureDir / "scenes" / "unload_hook_b.lua", R"LUA(
+    table.insert(unload_events, "scene_b_loaded")
+  )LUA");
+
+  static int s_unloadHookCalls = 0;
+  static std::size_t s_entitiesAtHook = 999;
+  s_unloadHookCalls = 0;
+  s_entitiesAtHook = 999;
+  const auto prevHook = game_module::SceneUnloadHookStorage();
+  game_module::SetSceneUnloadHook([](Registry& r) {
+    ++s_unloadHookCalls;
+    s_entitiesAtHook = r.GetUserEntityCount();
+  });
+
+  loader.RequestLoadScene("scenes/unload_hook_a.lua");
+  loader.FlushPendingSceneLoad();
+  CheckEq(s_unloadHookCalls, 1, "SceneUnloadHook fires on initial LoadScene clear");
+
+  auto* cam = reg.TryGet<CameraComponent>();
+  Check(cam != nullptr, "CameraComponent singleton exists before scene swap");
+  if (cam != nullptr) {
+    cam->viewport.x = 4200.0F;
+    cam->viewport.y = 3100.0F;
+    cam->viewport.w = 123.0F;
+    cam->viewport.h = 456.0F;
+    cam->zoom = 0.65F;
+  }
+
+  loader.RequestLoadScene("scenes/unload_hook_b.lua");
+  loader.FlushPendingSceneLoad();
+  CheckEq(s_unloadHookCalls, 2, "SceneUnloadHook fires when swapping from scene A to scene B");
+  CheckEq(s_entitiesAtHook, std::size_t{0}, "SceneUnloadHook runs after ClearUserEntities()");
+
+  const int eventCount = lua.script("return #unload_events").get<int>();
+  CheckEq(eventCount, 2, "unload_events recorded script on_destroy (despite sibling error) and scene B load");
+  if (eventCount >= 2) {
+    CheckEq(lua.script("return unload_events[1]").get<std::string>(), std::string("script_on_destroy"),
+            "ScriptComponent on_destroy runs before next scene loads");
+    CheckEq(lua.script("return unload_events[2]").get<std::string>(), std::string("scene_b_loaded"),
+            "Next scene loads after ScriptComponent on_destroy");
+  }
+
+  const auto* camAfter = reg.TryGet<CameraComponent>();
+  Check(camAfter != nullptr, "CameraComponent singleton exists after scene swap");
+  if (camAfter != nullptr) {
+    Check(camAfter->viewport.x == 0.0F && camAfter->viewport.y == 0.0F,
+          "CameraComponent viewport origin resets on scene swap");
+    Check(camAfter->zoom == 1.0F, "CameraComponent zoom resets to 1.0 on scene swap");
+    if (const auto* cfg = reg.TryGet<GameConfig>()) {
+      Check(camAfter->viewport.w == static_cast<float>(cfg->windowWidth) &&
+                camAfter->viewport.h == static_cast<float>(cfg->windowHeight),
+            "CameraComponent viewport dimensions reset to GameConfig window size");
+    }
+  }
+
+  loader.StopScene();
+  loader.FlushPendingSceneLoad();
+  CheckEq(s_unloadHookCalls, 3, "SceneUnloadHook fires on StopScene");
+  game_module::SetSceneUnloadHook(prevHook);
+  reg.ValidateInvariants();
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(SceneSwapStressTest) {
@@ -503,6 +592,7 @@ OCTARINE_TEST_SUITE(SceneSwapStressTest) {
 
     SetupHeadlessHarness(registry, lua, bindingCtx, eventBus, sdlRenderer, fixtureDir);
     RunSceneSwapStressCycles(registry, lua, loader);
+    VerifySceneUnloadHooksAndScriptOnDestroy(registry, lua, loader, fixtureDir);
 
     if (auto* uiRuntime = registry.TryGet<UIRuntime>()) {
       uiRuntime->UnmountAllViews();

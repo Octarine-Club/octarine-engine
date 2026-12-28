@@ -234,10 +234,12 @@ ParticleWorld::ParticleWorld(ParticleWorld&& other) noexcept
       attractors_(std::move(other.attractors_)),
       freeAttractorSlots_(std::move(other.freeAttractorSlots_)),
       pendingBursts_(std::move(other.pendingBursts_)),
+      delayedBursts_(std::move(other.delayedBursts_)),
       writeCursor_(other.writeCursor_.load(std::memory_order_relaxed)),
       droppedBursts_(other.droppedBursts_.load(std::memory_order_relaxed)),
       vertexScratch_(std::move(other.vertexScratch_)),
       desiredVertexQuads_(other.desiredVertexQuads_),
+      delayedBurstCount_(other.delayedBurstCount_),
       textureSlots_(std::move(other.textureSlots_)),
       textureSlotCount_(other.textureSlotCount_),
       lastTextureGeneration_(other.lastTextureGeneration_),
@@ -283,10 +285,12 @@ ParticleWorld& ParticleWorld::operator=(ParticleWorld&& other) noexcept {
     attractors_ = std::move(other.attractors_);
     freeAttractorSlots_ = std::move(other.freeAttractorSlots_);
     pendingBursts_ = std::move(other.pendingBursts_);
+    delayedBursts_ = std::move(other.delayedBursts_);
     writeCursor_.store(other.writeCursor_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     droppedBursts_.store(other.droppedBursts_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     vertexScratch_ = std::move(other.vertexScratch_);
     desiredVertexQuads_ = other.desiredVertexQuads_;
+    delayedBurstCount_ = other.delayedBurstCount_;
     textureSlots_ = std::move(other.textureSlots_);
     textureSlotCount_ = other.textureSlotCount_;
     lastTextureGeneration_ = other.lastTextureGeneration_;
@@ -337,7 +341,7 @@ void ParticleWorld::AllocateArenas(const std::uint32_t maxBlocks, const std::uin
   activeBlocks_.clear();
   activeBlocks_.reserve(maxBlockCount_);
   renderBlockRefs_.clear();
-  renderBlockRefs_.reserve(maxBlockCount_);
+  renderBlockRefs_.reserve(static_cast<std::size_t>(maxBlockCount_) * 2U);
 
   emitters_.resize(kMaxEmitters);
   freeEmitterSlots_.clear();
@@ -367,6 +371,9 @@ void ParticleWorld::AllocateArenas(const std::uint32_t maxBlocks, const std::uin
   if (pendingBursts_.size() != kMaxPendingBursts) {
     pendingBursts_.resize(kMaxPendingBursts);
   }
+  if (delayedBursts_.size() != kMaxDelayedBursts) {
+    delayedBursts_.resize(kMaxDelayedBursts);
+  }
   if (textureSlots_.size() != kMaxTextureSlots) {
     textureSlots_.resize(kMaxTextureSlots);
   }
@@ -380,6 +387,7 @@ void ParticleWorld::AllocateArenas(const std::uint32_t maxBlocks, const std::uin
 
   activeParticleCount_ = 0U;
   activeEmitterCount_ = 0U;
+  delayedBurstCount_ = 0U;
   writeCursor_.store(0U, std::memory_order_relaxed);
   droppedBursts_.store(0U, std::memory_order_relaxed);
   droppedQuads_ = 0U;
@@ -438,6 +446,7 @@ void ParticleWorld::ClearActive() noexcept {
     freeEmitterSlots_.push_back(static_cast<std::uint16_t>(i - 1U));
   }
   activeEmitterCount_ = 0U;
+  delayedBurstCount_ = 0U;
   studioPreviewClockActive_ = false;
   studioPreviewDt_ = 0.0F;
   writeCursor_.store(0U, std::memory_order_relaxed);
@@ -734,7 +743,8 @@ std::uint16_t ParticleWorld::FindOrAcquireBlock(const EffectId effectId, const P
 
 void ParticleWorld::PopulateBlockBatch(const EmitterLayerDef& layer, const std::uint16_t blockIdx,
                                        const std::uint32_t batch, const float originX, const float originY,
-                                       const float baseRot, const float effScale, const float radiusOverride) noexcept {
+                                       const float baseRot, const float effScale, const float radiusOverride,
+                                       const float effSpeedScale) noexcept {
   BlockHeader& hdr = headers_[blockIdx];
   ParticleBlock2D& blk = blocks2D_[blockIdx];
   ParticleBlockHeight* hBlk = (hdr.heightBlockIdx != kInvalidBlock) ? &blocksHeight_[hdr.heightBlockIdx] : nullptr;
@@ -742,7 +752,7 @@ void ParticleWorld::PopulateBlockBatch(const EmitterLayerDef& layer, const std::
   for (std::uint32_t n = 0U; n < batch; ++n) {
     const std::uint16_t p = hdr.count++;
     const SpawnPointAndDir sp = SampleEmitShape(*this, layer, originX, originY, baseRot, effScale, radiusOverride);
-    const float spd = NextRange(layer.speed.min, layer.speed.max) * effScale;
+    const float spd = NextRange(layer.speed.min, layer.speed.max) * effScale * effSpeedScale;
     const float life = std::max(kMinLifetimeSec, NextRange(layer.lifetime.min, layer.lifetime.max));
     blk.x[p] = sp.x;
     blk.y[p] = sp.y;
@@ -765,7 +775,7 @@ void ParticleWorld::PopulateBlockBatch(const EmitterLayerDef& layer, const std::
 
     if (hBlk != nullptr) {
       hBlk->z[p] = std::max(0.0F, NextRange(layer.initialZ.min, layer.initialZ.max) * effScale);
-      hBlk->vz[p] = NextRange(layer.initialVz.min, layer.initialVz.max) * effScale;
+      hBlk->vz[p] = NextRange(layer.initialVz.min, layer.initialVz.max) * effScale * effSpeedScale;
     }
   }
 }
@@ -790,7 +800,7 @@ std::uint32_t ParticleWorld::EmitLayerParticles(const EffectId effectId, const P
                                                 const float scale, const float radiusOverride, const SDL_FColor tint,
                                                 const std::int32_t layerOverride, const std::uint8_t clipId,
                                                 const std::int8_t fixedOverride, const bool isStudioPreview,
-                                                std::uint32_t count) noexcept {
+                                                std::uint32_t count, const float speedScale) noexcept {
   if (count == 0U || layerIdx >= effect.layerCount || activeParticleCount_ >= maxActiveCap_) {
     return 0U;
   }
@@ -803,6 +813,7 @@ std::uint32_t ParticleWorld::EmitLayerParticles(const EffectId effectId, const P
   const std::int32_t renderLayer = (layerOverride >= 0) ? layerOverride : layer.layer;
   const bool isFixed = (fixedOverride >= 0) ? (fixedOverride != 0) : layer.isFixed;
   const float effScale = std::max(0.01F, scale);
+  const float effSpeedScale = std::isfinite(speedScale) ? std::max(0.0F, speedScale) : 1.0F;
   std::uint32_t spawned = 0U;
 
   while (remaining > 0U) {
@@ -812,7 +823,7 @@ std::uint32_t ParticleWorld::EmitLayerParticles(const EffectId effectId, const P
       break;
     }
     const std::uint32_t batch = std::min(remaining, kBlockSize - headers_[blockIdx].count);
-    PopulateBlockBatch(layer, blockIdx, batch, originX, originY, baseRot, effScale, radiusOverride);
+    PopulateBlockBatch(layer, blockIdx, batch, originX, originY, baseRot, effScale, radiusOverride, effSpeedScale);
     spawned += batch;
     remaining -= batch;
     activeParticleCount_ += batch;
@@ -821,6 +832,109 @@ std::uint32_t ParticleWorld::EmitLayerParticles(const EffectId effectId, const P
       emitters_[emitterSlot].layerActiveCounts[layerIdx] += batch;
     }
   }
+  return spawned;
+}
+
+void ParticleWorld::QueueDelayedBurst(const DelayedBurst& entry) noexcept {
+  if (delayedBurstCount_ < kMaxDelayedBursts) {
+    delayedBursts_[delayedBurstCount_++] = entry;
+  } else {
+    droppedBursts_.fetch_add(1U, std::memory_order_relaxed);
+  }
+}
+
+std::uint32_t ParticleWorld::FireDelayedOneShot(const DelayedBurst& entry) noexcept {
+  const ParticleEffectDef* effect = effects_.GetEffect(entry.effectId);
+  if (effect == nullptr || entry.layerIdx >= effect->layerCount) {
+    return 0U;
+  }
+  const EmitterLayerDef& layer = effect->layers[entry.layerIdx];
+  if (!layer.IsActive()) {
+    return 0U;
+  }
+  const std::uint32_t baseCount = (entry.params.explicitCount > 0U) ? entry.params.explicitCount : layer.burstCount;
+  if (baseCount == 0U) {
+    return 0U;
+  }
+  const float rfScale = reducedFlash_ ? layer.reducedFlash.countScale : 1.0F;
+  const std::uint32_t finalCount = ComputeScaledCount(baseCount, entry.params.countScale * budgetScale_ * rfScale);
+  return EmitLayerParticles(entry.effectId, *effect, entry.layerIdx, kInvalidEmitter, entry.params.x, entry.params.y,
+                            entry.params.angleRad, entry.params.scale, entry.params.radiusOverride, entry.params.tint,
+                            entry.params.layerOverride, entry.params.clipId, entry.params.fixedOverride, false,
+                            finalCount, entry.params.speedScale);
+}
+
+std::uint32_t ParticleWorld::FireDelayedEmitterBurst(const DelayedBurst& entry, EmitterSlot& em,
+                                                     const std::uint16_t slotIdx) noexcept {
+  const ParticleEffectDef* effect = effects_.GetEffect(em.effectId);
+  if (effect == nullptr || entry.layerIdx >= effect->layerCount) {
+    return 0U;
+  }
+  const EmitterLayerDef& layer = effect->layers[entry.layerIdx];
+  if (!layer.IsActive() || layer.burstCount == 0U) {
+    return 0U;
+  }
+  const float rfScale = reducedFlash_ ? layer.reducedFlash.countScale : 1.0F;
+  const float factor = entry.params.countScale * em.intensity * budgetScale_ * rfScale;
+  const std::uint32_t finalCount = ComputeScaledCount(layer.burstCount, factor);
+  return EmitLayerParticles(em.effectId, *effect, entry.layerIdx, slotIdx, em.x + em.offsetX, em.y + em.offsetY,
+                            em.rotation, em.scale, em.radiusOverride, em.tint, em.layerOverride, em.clipId,
+                            em.fixedOverride, em.studioPreview, finalCount, 1.0F);
+}
+
+float ParticleWorld::ResolveDelayedBurstDt(const EmitterClock clock, const bool isStudioPreview, const float simDt,
+                                           const float unscaledDt) const noexcept {
+  if (isStudioPreview && studioPreviewClockActive_) {
+    return (std::isfinite(studioPreviewDt_) && studioPreviewDt_ > 0.0F) ? std::min(studioPreviewDt_, 2.0F) : 0.0F;
+  }
+  return (clock == EmitterClock::Unscaled) ? unscaledDt : simDt;
+}
+
+bool ParticleWorld::TickSingleDelayedBurst(DelayedBurst& entry, const float simDt, const float unscaledDt,
+                                           std::uint32_t& spawned) noexcept {
+  EmitterSlot* em = nullptr;
+  if (entry.emitterHandle.IsValid()) {
+    em = ResolveEmitter(entry.emitterHandle);
+    if (em == nullptr || em->stopped) {
+      return false;
+    }
+    if (em->paused) {
+      return true;
+    }
+  }
+
+  const float dt = ResolveDelayedBurstDt(entry.clock, entry.isStudioPreview, simDt, unscaledDt);
+  if (dt <= 0.0F) {
+    return true;
+  }
+
+  entry.delayRemaining -= dt;
+  if (entry.delayRemaining > 0.0F) {
+    return true;
+  }
+
+  if (em != nullptr) {
+    spawned += FireDelayedEmitterBurst(entry, *em, static_cast<std::uint16_t>(entry.emitterHandle.SlotIndex()));
+  } else {
+    spawned += FireDelayedOneShot(entry);
+  }
+  return false;
+}
+
+std::uint32_t ParticleWorld::StepDelayedBursts(const float simDt, const float unscaledDt) noexcept {
+  std::uint32_t spawned = 0U;
+  std::uint32_t writeIdx = 0U;
+  const std::uint32_t count = delayedBurstCount_;
+  for (std::uint32_t i = 0U; i < count; ++i) {
+    DelayedBurst& entry = delayedBursts_[i];
+    if (TickSingleDelayedBurst(entry, simDt, unscaledDt, spawned)) {
+      if (writeIdx != i) {
+        delayedBursts_[writeIdx] = entry;
+      }
+      ++writeIdx;
+    }
+  }
+  delayedBurstCount_ = writeIdx;
   return spawned;
 }
 
@@ -833,7 +947,17 @@ std::uint32_t ParticleWorld::Burst(const EffectId id, const BurstParams& params)
   for (std::uint32_t l = 0U; l < effect->layerCount; ++l) {
     const EmitterLayerDef& layer = effect->layers[l];
     const std::uint32_t baseCount = (params.explicitCount > 0U) ? params.explicitCount : layer.burstCount;
-    if (baseCount == 0U) {
+    if (!layer.IsActive() || baseCount == 0U) {
+      continue;
+    }
+    if (std::isfinite(layer.startDelay) && layer.startDelay > 0.0F) {
+      DelayedBurst delayed{};
+      delayed.params = params;
+      delayed.effectId = id;
+      delayed.delayRemaining = layer.startDelay;
+      delayed.layerIdx = static_cast<std::uint16_t>(l);
+      delayed.clock = effect->clock;
+      QueueDelayedBurst(delayed);
       continue;
     }
     const float rfScale = reducedFlash_ ? layer.reducedFlash.countScale : 1.0F;
@@ -841,7 +965,7 @@ std::uint32_t ParticleWorld::Burst(const EffectId id, const BurstParams& params)
     const std::uint32_t finalCount = ComputeScaledCount(baseCount, factor);
     total += EmitLayerParticles(id, *effect, static_cast<std::uint16_t>(l), kInvalidEmitter, params.x, params.y,
                                 params.angleRad, params.scale, params.radiusOverride, params.tint, params.layerOverride,
-                                params.clipId, params.fixedOverride, false, finalCount);
+                                params.clipId, params.fixedOverride, false, finalCount, params.speedScale);
   }
   return total;
 }
@@ -973,7 +1097,19 @@ std::uint32_t ParticleWorld::BurstFromHandle(const ParticleHandle handle, const 
   std::uint32_t total = 0U;
   for (std::uint32_t l = 0U; l < effect->layerCount; ++l) {
     const EmitterLayerDef& layer = effect->layers[l];
-    if (layer.burstCount == 0U) {
+    if (!layer.IsActive() || layer.burstCount == 0U) {
+      continue;
+    }
+    if (std::isfinite(layer.startDelay) && layer.startDelay > 0.0F) {
+      DelayedBurst delayed{};
+      delayed.emitterHandle = handle;
+      delayed.params.countScale = countScale;
+      delayed.effectId = em->effectId;
+      delayed.delayRemaining = layer.startDelay;
+      delayed.layerIdx = static_cast<std::uint16_t>(l);
+      delayed.clock = effect->clock;
+      delayed.isStudioPreview = em->studioPreview;
+      QueueDelayedBurst(delayed);
       continue;
     }
     const float rfScale = reducedFlash_ ? layer.reducedFlash.countScale : 1.0F;
@@ -981,7 +1117,7 @@ std::uint32_t ParticleWorld::BurstFromHandle(const ParticleHandle handle, const 
     const std::uint32_t finalCount = ComputeScaledCount(layer.burstCount, factor);
     total += EmitLayerParticles(em->effectId, *effect, static_cast<std::uint16_t>(l), slotIdx, em->x + em->offsetX,
                                 em->y + em->offsetY, em->rotation, em->scale, em->radiusOverride, em->tint,
-                                em->layerOverride, em->clipId, em->fixedOverride, em->studioPreview, finalCount);
+                                em->layerOverride, em->clipId, em->fixedOverride, em->studioPreview, finalCount, 1.0F);
   }
   return total;
 }
