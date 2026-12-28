@@ -14,6 +14,7 @@ struct ScriptComponent {
   sol::protected_function onDebugGUIFunction;
   sol::protected_function onCollisionFunction;
   sol::protected_function onCollisionExitFunction;
+  sol::protected_function onDestroyFunction;
   // Absolute path of the script file this component was loaded from, when the author opted into
   // the file-backed form (`script = { source = "scripts/foo.lua" }`). Empty for inline tables -
   // those are not eligible for hot reload.
@@ -39,7 +40,8 @@ struct ScriptComponent {
                            sol::protected_function t_onCollisionFunction = sol::lua_nil,
                            sol::protected_function t_onCollisionExitFunction = sol::lua_nil,
                            std::string t_sourcePath = {}, sol::protected_function t_fixedUpdateFunction = sol::lua_nil,
-                           sol::protected_function t_frameUpdateFunction = sol::lua_nil)
+                           sol::protected_function t_frameUpdateFunction = sol::lua_nil,
+                           sol::protected_function t_onDestroyFunction = sol::lua_nil)
       : script_table(std::move(t_scriptTable)),
         updateFunction(std::move(t_updateFunction)),
         fixedUpdateFunction(std::move(t_fixedUpdateFunction)),
@@ -47,5 +49,6 @@ struct ScriptComponent {
         onDebugGUIFunction(std::move(t_onDebugGUIFunction)),
         onCollisionFunction(std::move(t_onCollisionFunction)),
         onCollisionExitFunction(std::move(t_onCollisionExitFunction)),
+        onDestroyFunction(std::move(t_onDestroyFunction)),
         sourcePath(std::move(t_sourcePath)) {}
 };

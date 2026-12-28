@@ -25,16 +25,17 @@ struct LuaBinding<ScriptComponent> {
     }
 
     // Inline form (status quo): table itself carries on_update / on_fixed_update / on_frame_update /
-    // on_debug_gui / on_collision / on_collision_exit. sourcePath stays empty so the hot-reload
-    // subsystem leaves it alone.
+    // on_debug_gui / on_collision / on_collision_exit / on_destroy. sourcePath stays empty so the
+    // hot-reload subsystem leaves it alone.
     const sol::protected_function updateFn = SafeGetProtectedFunction(spec, "on_update");
     const sol::protected_function fixedUpdateFn = SafeGetProtectedFunction(spec, "on_fixed_update");
     const sol::protected_function frameUpdateFn = SafeGetProtectedFunction(spec, "on_frame_update");
     const sol::protected_function onDebugGuiFn = SafeGetProtectedFunction(spec, "on_debug_gui");
     const sol::protected_function onCollisionFn = SafeGetProtectedFunction(spec, "on_collision");
     const sol::protected_function onCollisionExitFn = SafeGetProtectedFunction(spec, "on_collision_exit");
+    const sol::protected_function onDestroyFn = SafeGetProtectedFunction(spec, "on_destroy");
     return ScriptComponent(spec, updateFn, onDebugGuiFn, onCollisionFn, onCollisionExitFn, /*t_sourcePath=*/"",
-                           fixedUpdateFn, frameUpdateFn);
+                           fixedUpdateFn, frameUpdateFn, onDestroyFn);
   }
 
   static void bindUsertype(sol::state& lua) {
@@ -89,7 +90,8 @@ struct LuaBinding<ScriptComponent> {
     const sol::protected_function onDebugGuiFn = SafeGetProtectedFunction(loaded, "on_debug_gui");
     const sol::protected_function onCollisionFn = SafeGetProtectedFunction(loaded, "on_collision");
     const sol::protected_function onCollisionExitFn = SafeGetProtectedFunction(loaded, "on_collision_exit");
+    const sol::protected_function onDestroyFn = SafeGetProtectedFunction(loaded, "on_destroy");
     return ScriptComponent(loaded, updateFn, onDebugGuiFn, onCollisionFn, onCollisionExitFn, absPath, fixedUpdateFn,
-                           frameUpdateFn);
+                           frameUpdateFn, onDestroyFn);
   }
 };

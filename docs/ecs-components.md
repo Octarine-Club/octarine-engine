@@ -295,6 +295,7 @@ Attaches custom Lua behavior to an entity.
 | `on_collision`      | `function` | Called on collision enter: `function(self, entity, other)`.            |
 | `on_collision_exit` | `function` | Called on collision exit: `function(self, entity, other)`.             |
 | `on_debug_gui`      | `function` | Called during ImGui pass: `function(self, entity)`.                    |
+| `on_destroy`        | `function` | Called on scene unload/stop (not individual `blam()` destruction): `function(self, entity)`. |
 | `source`            | `string`   | Optional project-relative script path returning the callback table (enables hot reload). |
 
 ### `script_callbacks`

@@ -47,6 +47,7 @@ inline void InvokeRegisterRenderPasses(Registry& registry, Renderer& renderer) {
 using PreInitHookFn = bool (*)(bool headless, bool bakeMode);
 using PreWindowCreateHookFn = void (*)(Registry&, GameConfig&, octarine::UserSettings&);
 using FrameTickHookFn = void (*)(Registry&, float realDt);
+using SceneUnloadHookFn = void (*)(Registry&);
 using ShutdownHookFn = void (*)();
 
 inline PreInitHookFn& PreInitHookStorage() noexcept {
@@ -86,6 +87,19 @@ inline void SetFrameTickHook(const FrameTickHookFn fn) noexcept { FrameTickHookS
 inline void InvokeOnFrameTick(Registry& registry, const float realDt) {
   if (const FrameTickHookFn fn = FrameTickHookStorage(); fn != nullptr) {
     fn(registry, realDt);
+  }
+}
+
+inline SceneUnloadHookFn& SceneUnloadHookStorage() noexcept {
+  static SceneUnloadHookFn fn = nullptr;
+  return fn;
+}
+
+inline void SetSceneUnloadHook(const SceneUnloadHookFn fn) noexcept { SceneUnloadHookStorage() = fn; }
+
+inline void InvokeOnSceneUnload(Registry& registry) {
+  if (const SceneUnloadHookFn fn = SceneUnloadHookStorage(); fn != nullptr) {
+    fn(registry);
   }
 }
 

@@ -15,9 +15,12 @@
 #include "AssetManager/SceneAssetScanner.h"
 #include "AssetManager/SdlFileReader.h"
 #include "Audio/AudioTrackCache.h"
+#include "Components/CameraComponents.h"
+#include "Components/ScriptComponent.h"
 #include "Crypto/LuaProtect.h"
 #include "Debug/DebugMenuRegistry.h"
 #include "ECS/Registry.h"
+#include "Engine/GameModuleHooks.h"
 #include "Game/EngineContext.h"
 #include "Game/GameConfig.h"
 #include "General/Logger.h"
@@ -365,7 +368,43 @@ void ClearSceneRenderAndWorldCaches(Registry& registry) {
   if (auto* cameraShake = registry.TryGet<CameraShakeState>()) {
     cameraShake->Reset();
   }
+  if (auto* camera = registry.TryGet<CameraComponent>()) {
+    camera->viewport.x = 0.0F;
+    camera->viewport.y = 0.0F;
+    camera->zoom = 1.0F;
+    if (const auto* config = registry.TryGet<GameConfig>()) {
+      if (config->windowWidth > 0 && config->windowHeight > 0) {
+        camera->viewport.w = static_cast<float>(config->windowWidth);
+        camera->viewport.h = static_cast<float>(config->windowHeight);
+      }
+    }
+  }
   RenderTextSystem::ClearRegistryCache(registry);
+}
+
+struct PendingScriptDestroy {
+  Entity entity{};
+  sol::table scriptTable{sol::lua_nil};
+  sol::protected_function fn{sol::lua_nil};
+};
+
+void InvokeSceneScriptOnDestroy(Registry& registry) {
+  auto query = registry.CreateQuery<ScriptComponent>();
+  std::vector<PendingScriptDestroy> pending;
+  query->ForEach([&](const Entity entity, const ScriptComponent& script) {
+    if (script.onDestroyFunction.valid()) {
+      pending.push_back(PendingScriptDestroy{entity, script.script_table, script.onDestroyFunction});
+    }
+  });
+  for (auto& item : pending) {
+    if (!registry.IsAlive(item.entity)) {
+      continue;
+    }
+    if (auto res = item.fn(item.scriptTable, item.entity); !res.valid()) {
+      const sol::error err = res;
+      Logger::ErrorLua("ScriptComponent on_destroy error: " + std::string(err.what()));
+    }
+  }
 }
 
 void ClearSceneAudioTilemapAndDebugState(Registry& registry) {
@@ -391,6 +430,10 @@ void SceneLoader::clearSceneEntities() {
   if (registry_ == nullptr) {
     return;
   }
+  // Run script on_destroy callbacks first while entities and native singletons remain valid
+  // (during Game::Destroy(), UI views are already torn down beforehand).
+  InvokeSceneScriptOnDestroy(*registry_);
+
   // Stop every playing track before the emitter entities vanish and reset AudioSystem
   // track-slot flags / stem groups so paused or stem-owned slots never leak across scenes.
   if (auto* audioSysPtr = registry_->TryGet<AudioSystem*>(); audioSysPtr != nullptr && *audioSysPtr != nullptr) {
@@ -411,6 +454,7 @@ void SceneLoader::clearSceneEntities() {
   }
   ClearSceneRenderAndWorldCaches(*registry_);
   ClearSceneAudioTilemapAndDebugState(*registry_);
+  game_module::InvokeOnSceneUnload(*registry_);
 }
 
 void SceneLoader::TrackSceneAssets(const std::vector<std::string>& assetIds) {
