@@ -41,7 +41,6 @@ using octarine::tilemap::HashChunkCoord;
 using octarine::tilemap::kTileChasm;
 using octarine::tilemap::kTileEmpty;
 using octarine::tilemap::kTileHazard;
-using octarine::tilemap::kTileMaskChasm;
 using octarine::tilemap::kTileMaskGroundBlocked;
 using octarine::tilemap::kTileMaskHazard;
 using octarine::tilemap::kTileMaskSolid;
@@ -64,7 +63,7 @@ using octarine::tilemap::WorldToGlobalTile;
 namespace {
 
 // 2-level synthetic LDtk JSON (each level is 4x4 tiles at 16px = 64x64px chunk for compact test assertions).
-const char* kTestLdtkJson = R"JSON({
+constexpr const char* kTestLdtkJson = R"JSON({
   "defaultGridSize": 16,
   "defs": {
     "tilesets": [
@@ -333,10 +332,10 @@ void TestSlidingWindowHysteresisAndStitching() {
   CheckEq(sys.GetCameraChunkX(), 0, "camera chunk X with zoom=2.0 stays at chunk 0");
   CheckEq(sys.GetCameraChunkY(), 0, "camera chunk Y with zoom=2.0 stays at chunk 0");
   for (const auto& key : rq) {
-    if (key.type == SPRITE) {
+    if (key.type == RenderableType::SPRITE) {
       Check(std::abs(key.payload.sprite.rotation) < 1e-6f, "YSort sprite rotation initialized to 0");
       CheckEq(static_cast<int>(key.payload.sprite.colorMod.a), 255, "YSort sprite alpha initialized to 255");
-    } else if (key.type == SQUARE_PRIMITIVE) {
+    } else if (key.type == RenderableType::SQUARE_PRIMITIVE) {
       Check(std::abs(key.payload.square.rotation) < 1e-6f, "Debug overlay square rotation initialized to 0");
     }
   }
@@ -1304,7 +1303,7 @@ void TestExpandSubpixelTargetPixelSnapping() {
 
       int unalignedVertices = 0;
       for (const RenderKey& key : rq) {
-        if (key.type != TILE_CHUNK) continue;
+        if (key.type != RenderableType::TILE_CHUNK) continue;
         const auto& cmd = key.payload.tileChunk;
         for (int v = 0; v < cmd.vertexCount; ++v) {
           const float px = cmd.vertices[v].position.x * scaleX;
@@ -1937,8 +1936,8 @@ void TestTilemapMaterialLuaBindings() {
   bool sawStatic17 = false;
   bool sawYsort31 = false;
   for (const auto& key : rq) {
-    if (key.type == TILE_CHUNK && key.materialId == 17) sawStatic17 = true;
-    if (key.type == SPRITE && key.materialId == 31) sawYsort31 = true;
+    if (key.type == RenderableType::TILE_CHUNK && key.materialId == 17) sawStatic17 = true;
+    if (key.type == RenderableType::SPRITE && key.materialId == 31) sawYsort31 = true;
   }
   Check(sawStatic17, "Static tile chunk emitted with materialId 17");
   Check(sawYsort31, "YSort tile emitted with materialId 31");
@@ -1948,7 +1947,7 @@ void TestTilemapMaterialLuaBindings() {
   sys.Tick(&reg);
   bool sawStatic17AfterSeedChange = false;
   for (const auto& key : rq) {
-    if (key.type == TILE_CHUNK && key.materialId == 17) sawStatic17AfterSeedChange = true;
+    if (key.type == RenderableType::TILE_CHUNK && key.materialId == 17) sawStatic17AfterSeedChange = true;
   }
   Check(sawStatic17AfterSeedChange, "Static layer material 17 survives SetStitchMode seed change on variants");
 
@@ -1960,7 +1959,7 @@ void TestTilemapMaterialLuaBindings() {
   sys.Tick(&reg);
   bool sawNonZeroAfterClear = false;
   for (const auto& key : rq) {
-    if ((key.type == TILE_CHUNK || key.type == SPRITE) && key.materialId != 0) {
+    if ((key.type == RenderableType::TILE_CHUNK || key.type == RenderableType::SPRITE) && key.materialId != 0) {
       sawNonZeroAfterClear = true;
     }
   }

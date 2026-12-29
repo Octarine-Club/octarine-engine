@@ -350,7 +350,7 @@ class InputSystem {
   bool AnyBoundKey(const std::string& action, Pred&& pred) const {
     const auto it = actions_.find(MakeKey(action));
     if (it == actions_.end()) return false;
-    return std::ranges::any_of(it->second, pred);
+    return std::ranges::any_of(it->second, std::forward<Pred>(pred));
   }
 
   Registry* registry_ = nullptr;

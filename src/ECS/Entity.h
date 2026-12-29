@@ -51,7 +51,7 @@ class EntityManager {
   }
 
   Entity CreateEntity() {
-    std::uint32_t baseId;
+    std::uint32_t baseId = 0;
     if (!available_entities_.empty()) {
       baseId = available_entities_.back();
       available_entities_.pop_back();

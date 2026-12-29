@@ -2013,18 +2013,21 @@ bool IsHeadlessMode(const LuaBindingContext& ctx) {
 }
 
 #ifndef OCTARINE_SHIPPED
-std::atomic<bool> g_verifyFailed{false};
+std::atomic<bool>& VerifyFailedFlag() noexcept {
+  constinit static std::atomic<bool> failed{false};
+  return failed;
+}
 
 void InstallVerifyBindings(sol::state& lua, LuaBindingContext& ctx) {
-  g_verifyFailed.store(false, std::memory_order_relaxed);
+  VerifyFailedFlag().store(false, std::memory_order_relaxed);
   LuaSchemaRegistry::SetFunction(lua, "mark_verify_failed", [&ctx](const std::string& reason) {
-    g_verifyFailed.store(true, std::memory_order_relaxed);
+    VerifyFailedFlag().store(true, std::memory_order_relaxed);
     Logger::Error("[VERIFY_FAILED] " + reason);
     ctx.MarkFatalError();
     ctx.RequestQuit();
   });
   LuaSchemaRegistry::SetFunction(lua, "has_verify_failed",
-                                 []() -> bool { return g_verifyFailed.load(std::memory_order_relaxed); });
+                                 []() -> bool { return VerifyFailedFlag().load(std::memory_order_relaxed); });
 }
 #endif
 

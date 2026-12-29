@@ -62,7 +62,6 @@ using octarine::particles::EffectId;
 using octarine::particles::EmitShapeType;
 using octarine::particles::EmitterClock;
 using octarine::particles::EmitterLayerDef;
-using octarine::particles::FloatKeyframe;
 using octarine::particles::LoadPresetsFromBuffer;
 using octarine::particles::LoadPresetsFromDir;
 using octarine::particles::LoadPresetsFromFile;

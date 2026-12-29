@@ -70,10 +70,10 @@ void TestRenderKeySizeAndTextSortOrder() {
   std::cout << "[phase1] RenderKey 80-byte invariant and TEXT sort precedence\n";
   CheckEq(sizeof(RenderKey), static_cast<size_t>(80), "sizeof(RenderKey) remains 80 bytes with clipId");
 
-  const std::uint64_t capKey = RenderKey::ComputeSortKey(1, 32.0f, CAPSULE_PRIMITIVE, nullptr);
-  const std::uint64_t sqKey = RenderKey::ComputeSortKey(1, 32.0f, SQUARE_PRIMITIVE, nullptr);
-  const std::uint64_t lineKey = RenderKey::ComputeSortKey(1, 32.0f, LINE_PRIMITIVE, nullptr);
-  const std::uint64_t textKey = RenderKey::ComputeSortKey(1, 32.0f, TEXT, nullptr);
+  const std::uint64_t capKey = RenderKey::ComputeSortKey(1, 32.0f, RenderableType::CAPSULE_PRIMITIVE, nullptr);
+  const std::uint64_t sqKey = RenderKey::ComputeSortKey(1, 32.0f, RenderableType::SQUARE_PRIMITIVE, nullptr);
+  const std::uint64_t lineKey = RenderKey::ComputeSortKey(1, 32.0f, RenderableType::LINE_PRIMITIVE, nullptr);
+  const std::uint64_t textKey = RenderKey::ComputeSortKey(1, 32.0f, RenderableType::TEXT, nullptr);
   Check(textKey > capKey, "TEXT sorts after CAPSULE_PRIMITIVE on same layer/depthBand (pill button fix)");
   Check(textKey > sqKey, "TEXT sorts after SQUARE_PRIMITIVE on same layer/depthBand");
   Check(textKey > lineKey, "TEXT sorts after LINE_PRIMITIVE on same layer/depthBand");

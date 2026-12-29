@@ -372,7 +372,7 @@ class UIButtonSystem {
   }
 
   template <typename Pred>
-  size_t TriggerMatchingButtons(Pred&& matches) {
+  size_t TriggerMatchingButtons(const Pred& matches) {
     if (!buttonQuery_) buttonQuery_ = registry_->CreateQuery<UIButtonComponent>();
     if (!buttonQuery_) return 0;
     buttonQuery_->Update();
@@ -906,7 +906,7 @@ class UIButtonSystem {
   }
 
   template <typename Fn>
-  static bool ForEachCommaToken(const std::string& spec, Fn&& fn) {
+  static bool ForEachCommaToken(const std::string& spec, const Fn& fn) {
     if (spec.empty()) return false;
     size_t start = 0;
     while (start < spec.size()) {

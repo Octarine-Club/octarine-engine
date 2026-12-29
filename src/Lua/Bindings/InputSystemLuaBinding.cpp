@@ -47,7 +47,7 @@ sol::table MakeActionBindingsTable(sol::state_view lua, const InputSystem& syste
 }
 
 template <typename BindFn>
-void ApplyBindingList(const sol::object& listOrStr, const std::string& action, BindFn&& bindFn) {
+void ApplyBindingList(const sol::object& listOrStr, const std::string& action, const BindFn& bindFn) {
   if (listOrStr.is<std::string>()) {
     bindFn(action, listOrStr.as<std::string>());
     return;

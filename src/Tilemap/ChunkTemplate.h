@@ -14,23 +14,39 @@
 
 namespace octarine::tilemap {
 
-enum TileCollision : uint8_t {
-  kTileEmpty = 0,
-  kTileChannel1 = 1,
-  kTileChannel2 = 2,
-  kTileChannel3 = 3,
-  kTileChannel4 = 4,
-  kTileChannel5 = 5,
-  kTileChannel6 = 6,
-  kTileChannel7 = 7,
+enum class TileCollision : uint8_t {
+  Empty = 0,
+  Channel1 = 1,
+  Channel2 = 2,
+  Channel3 = 3,
+  Channel4 = 4,
+  Channel5 = 5,
+  Channel6 = 6,
+  Channel7 = 7,
 
   // Semantic aliases for built-in conventions
-  kTileSolid = kTileChannel1,
-  kTileChasm = kTileChannel2,
-  kTileHazard = kTileChannel3,
-  kTileSurface = kTileChannel4,
-  kTileWall = kTileChannel5,
+  Solid = Channel1,
+  Chasm = Channel2,
+  Hazard = Channel3,
+  Surface = Channel4,
+  Wall = Channel5,
 };
+
+constexpr uint8_t kTileEmpty = static_cast<uint8_t>(TileCollision::Empty);
+constexpr uint8_t kTileChannel1 = static_cast<uint8_t>(TileCollision::Channel1);
+constexpr uint8_t kTileChannel2 = static_cast<uint8_t>(TileCollision::Channel2);
+constexpr uint8_t kTileChannel3 = static_cast<uint8_t>(TileCollision::Channel3);
+constexpr uint8_t kTileChannel4 = static_cast<uint8_t>(TileCollision::Channel4);
+constexpr uint8_t kTileChannel5 = static_cast<uint8_t>(TileCollision::Channel5);
+constexpr uint8_t kTileChannel6 = static_cast<uint8_t>(TileCollision::Channel6);
+constexpr uint8_t kTileChannel7 = static_cast<uint8_t>(TileCollision::Channel7);
+
+// Semantic aliases for built-in conventions
+constexpr uint8_t kTileSolid = static_cast<uint8_t>(TileCollision::Solid);
+constexpr uint8_t kTileChasm = static_cast<uint8_t>(TileCollision::Chasm);
+constexpr uint8_t kTileHazard = static_cast<uint8_t>(TileCollision::Hazard);
+constexpr uint8_t kTileSurface = static_cast<uint8_t>(TileCollision::Surface);
+constexpr uint8_t kTileWall = static_cast<uint8_t>(TileCollision::Wall);
 
 constexpr uint8_t kTileMaskEmpty = static_cast<uint8_t>(1u << kTileEmpty);
 constexpr uint8_t kTileMaskChannel1 = static_cast<uint8_t>(1u << kTileChannel1);

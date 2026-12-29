@@ -180,6 +180,7 @@ template <typename TileGetterFn>
 [[nodiscard]] TileRaycastHit RaycastTilemap(const float x0, const float y0, const float x1, const float y1,
                                             const int32_t tileSize, const uint8_t collisionMask,
                                             TileGetterFn&& getTileByGlobal) {
+  auto&& getter = std::forward<TileGetterFn>(getTileByGlobal);
   TileRaycastHit result{};
   result.hitX = x1;
   result.hitY = y1;
@@ -198,7 +199,7 @@ template <typename TileGetterFn>
 
   int32_t curTx = WorldToGlobalTile(x0, tileSize);
   int32_t curTy = WorldToGlobalTile(y0, tileSize);
-  const uint8_t startVal = getTileByGlobal(curTx, curTy);
+  const uint8_t startVal = getter(curTx, curTy);
   if (MatchesCollisionMask(startVal, collisionMask)) {
     result.hit = true;
     result.hitX = x0;
@@ -247,7 +248,7 @@ template <typename TileGetterFn>
       break;
     }
 
-    const uint8_t val = getTileByGlobal(dda.tileX, dda.tileY);
+    const uint8_t val = getter(dda.tileX, dda.tileY);
     if (MatchesCollisionMask(val, collisionMask)) {
       result.hit = true;
       result.distance = std::max(0.0f, tEnter);
@@ -267,6 +268,7 @@ template <typename TileGetterFn>
 template <typename TileGetterFn>
 [[nodiscard]] glm::vec2 ResolveCircleVsTilemap(float worldX, float worldY, const float radius, const int32_t tileSize,
                                                const uint8_t collisionMask, TileGetterFn&& getTileByGlobal) {
+  auto&& getter = std::forward<TileGetterFn>(getTileByGlobal);
   if (tileSize <= 0 || !std::isfinite(worldX) || !std::isfinite(worldY) || !std::isfinite(radius) || radius <= 0.0f) {
     return {worldX, worldY};
   }
@@ -284,9 +286,9 @@ template <typename TileGetterFn>
   const int32_t centerTy = WorldToGlobalTile(worldY, tileSize);
 
   detail::ResolveCirclePass(worldX, worldY, radius, ts, minTx, maxTx, minTy, maxTy, centerTx, centerTy,
-                            /*cardinalOnly=*/true, collisionMask, getTileByGlobal);
+                            /*cardinalOnly=*/true, collisionMask, getter);
   detail::ResolveCirclePass(worldX, worldY, radius, ts, minTx, maxTx, minTy, maxTy, centerTx, centerTy,
-                            /*cardinalOnly=*/false, collisionMask, getTileByGlobal);
+                            /*cardinalOnly=*/false, collisionMask, getter);
   return {worldX, worldY};
 }
 
@@ -294,6 +296,7 @@ template <typename TileGetterFn>
 [[nodiscard]] glm::vec2 ResolveAABBVsTilemap(float worldX, float worldY, const float width, const float height,
                                              const int32_t tileSize, const uint8_t collisionMask,
                                              TileGetterFn&& getTileByGlobal) {
+  auto&& getter = std::forward<TileGetterFn>(getTileByGlobal);
   if (tileSize <= 0 || !std::isfinite(worldX) || !std::isfinite(worldY) || !std::isfinite(width) ||
       !std::isfinite(height) || width <= 0.0f || height <= 0.0f) {
     return {worldX, worldY};
@@ -313,7 +316,7 @@ template <typename TileGetterFn>
     for (int64_t tx = minTx; tx <= maxTx; ++tx) {
       const auto itx = static_cast<int32_t>(tx);
       const auto ity = static_cast<int32_t>(ty);
-      if (MatchesCollisionMask(getTileByGlobal(itx, ity), collisionMask)) {
+      if (MatchesCollisionMask(getter(itx, ity), collisionMask)) {
         detail::ResolveAABBSingleTile(worldX, worldY, width, height, itx, ity, ts);
       }
     }

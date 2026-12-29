@@ -160,6 +160,23 @@ constexpr std::string_view kEntityPrefix = "entity:";
 constexpr std::string_view kQueryPrefix = "query:";
 constexpr int kDecimalRadix = 10;
 
+void ParseStepBody(const std::vector<char>& body, uint32_t& ticks, float& dt) {
+  if (body.empty()) {
+    return;
+  }
+  if (body.size() >= sizeof(uint32_t) && (body[0] < '0' || body[0] > '9')) {
+    std::memcpy(&ticks, body.data(), sizeof(ticks));
+    if (body.size() >= sizeof(uint32_t) + sizeof(float)) {
+      std::memcpy(&dt, body.data() + sizeof(uint32_t), sizeof(dt));
+    }
+    return;
+  }
+  const std::string str(body.data(), body.size());
+  std::istringstream iss(str);
+  if (!(iss >> ticks)) ticks = 1;
+  if (!(iss >> dt)) dt = Game::kDefaultStepDeltaTime;
+}
+
 void HandleStep(Game* game, const std::vector<char>& body, std::string& reply_body) {
   if (game == nullptr) {
     reply_body = ErrReply("no game instance");
@@ -167,19 +184,7 @@ void HandleStep(Game* game, const std::vector<char>& body, std::string& reply_bo
   }
   uint32_t ticks = 1;
   float dt = Game::kDefaultStepDeltaTime;
-  if (!body.empty()) {
-    if (body.size() >= sizeof(uint32_t) && !(body[0] >= '0' && body[0] <= '9')) {
-      std::memcpy(&ticks, body.data(), sizeof(ticks));
-      if (body.size() >= sizeof(uint32_t) + sizeof(float)) {
-        std::memcpy(&dt, body.data() + sizeof(uint32_t), sizeof(dt));
-      }
-    } else {
-      std::string str(body.data(), body.size());
-      std::istringstream iss(str);
-      if (!(iss >> ticks)) ticks = 1;
-      if (!(iss >> dt)) dt = Game::kDefaultStepDeltaTime;
-    }
-  }
+  ParseStepBody(body, ticks, dt);
   game->StepTicks(ticks, dt);
   reply_body = OkReply();
 }

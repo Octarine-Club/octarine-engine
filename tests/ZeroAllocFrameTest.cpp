@@ -50,14 +50,30 @@ using octarine::test::CheckEq;
 #endif
 
 #if !defined(OCTARINE_HAS_SANITIZER)
-static std::atomic<bool> g_trackAllocations{false};
-static std::atomic<uint64_t> g_allocationCount{0};
-static std::atomic<uint64_t> g_allocatedBytes{0};
+namespace {
 
+std::atomic<bool>& TrackAllocations() noexcept {
+  static constinit std::atomic<bool> flag{false};
+  return flag;
+}
+
+std::atomic<uint64_t>& AllocationCount() noexcept {
+  static constinit std::atomic<uint64_t> count{0};
+  return count;
+}
+
+std::atomic<uint64_t>& AllocatedBytes() noexcept {
+  static constinit std::atomic<uint64_t> bytes{0};
+  return bytes;
+}
+
+}  // namespace
+
+// NOLINTBEGIN(cppcoreguidelines-no-malloc) -- global operator new/delete overrides require malloc/free
 void* operator new(std::size_t size) {
-  if (g_trackAllocations.load(std::memory_order_relaxed)) {
-    g_allocationCount.fetch_add(1, std::memory_order_relaxed);
-    g_allocatedBytes.fetch_add(size, std::memory_order_relaxed);
+  if (TrackAllocations().load(std::memory_order_relaxed)) {
+    AllocationCount().fetch_add(1, std::memory_order_relaxed);
+    AllocatedBytes().fetch_add(size, std::memory_order_relaxed);
   }
   void* ptr = std::malloc(size);
   if (!ptr) throw std::bad_alloc();
@@ -65,9 +81,9 @@ void* operator new(std::size_t size) {
 }
 
 void* operator new[](std::size_t size) {
-  if (g_trackAllocations.load(std::memory_order_relaxed)) {
-    g_allocationCount.fetch_add(1, std::memory_order_relaxed);
-    g_allocatedBytes.fetch_add(size, std::memory_order_relaxed);
+  if (TrackAllocations().load(std::memory_order_relaxed)) {
+    AllocationCount().fetch_add(1, std::memory_order_relaxed);
+    AllocatedBytes().fetch_add(size, std::memory_order_relaxed);
   }
   void* ptr = std::malloc(size);
   if (!ptr) throw std::bad_alloc();
@@ -75,9 +91,9 @@ void* operator new[](std::size_t size) {
 }
 
 void* operator new(std::size_t size, std::align_val_t al) {
-  if (g_trackAllocations.load(std::memory_order_relaxed)) {
-    g_allocationCount.fetch_add(1, std::memory_order_relaxed);
-    g_allocatedBytes.fetch_add(size, std::memory_order_relaxed);
+  if (TrackAllocations().load(std::memory_order_relaxed)) {
+    AllocationCount().fetch_add(1, std::memory_order_relaxed);
+    AllocatedBytes().fetch_add(size, std::memory_order_relaxed);
   }
   void* ptr = nullptr;
 #if defined(_WIN32)
@@ -94,17 +110,17 @@ void* operator new(std::size_t size, std::align_val_t al) {
 void* operator new[](std::size_t size, std::align_val_t al) { return ::operator new(size, al); }
 
 void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
-  if (g_trackAllocations.load(std::memory_order_relaxed)) {
-    g_allocationCount.fetch_add(1, std::memory_order_relaxed);
-    g_allocatedBytes.fetch_add(size, std::memory_order_relaxed);
+  if (TrackAllocations().load(std::memory_order_relaxed)) {
+    AllocationCount().fetch_add(1, std::memory_order_relaxed);
+    AllocatedBytes().fetch_add(size, std::memory_order_relaxed);
   }
   return std::malloc(size);
 }
 
 void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
-  if (g_trackAllocations.load(std::memory_order_relaxed)) {
-    g_allocationCount.fetch_add(1, std::memory_order_relaxed);
-    g_allocatedBytes.fetch_add(size, std::memory_order_relaxed);
+  if (TrackAllocations().load(std::memory_order_relaxed)) {
+    AllocationCount().fetch_add(1, std::memory_order_relaxed);
+    AllocatedBytes().fetch_add(size, std::memory_order_relaxed);
   }
   return std::malloc(size);
 }
@@ -130,23 +146,24 @@ void operator delete[](void* ptr, std::align_val_t al) noexcept { ::operator del
 void operator delete(void* ptr, std::size_t, std::align_val_t al) noexcept { ::operator delete(ptr, al); }
 
 void operator delete[](void* ptr, std::size_t, std::align_val_t al) noexcept { ::operator delete(ptr, al); }
+// NOLINTEND(cppcoreguidelines-no-malloc)
 #endif
 
 namespace {
 
 void BeginAllocGate() noexcept {
 #if !defined(OCTARINE_HAS_SANITIZER)
-  g_allocationCount.store(0);
-  g_allocatedBytes.store(0);
-  g_trackAllocations.store(true);
+  AllocationCount().store(0);
+  AllocatedBytes().store(0);
+  TrackAllocations().store(true);
 #endif
 }
 
 void EndAllocGateAndAssert(const char* countMsg, const char* bytesMsg) {
 #if !defined(OCTARINE_HAS_SANITIZER)
-  g_trackAllocations.store(false);
-  CheckEq(g_allocationCount.load(), uint64_t{0}, countMsg);
-  CheckEq(g_allocatedBytes.load(), uint64_t{0}, bytesMsg);
+  TrackAllocations().store(false);
+  CheckEq(AllocationCount().load(), uint64_t{0}, countMsg);
+  CheckEq(AllocatedBytes().load(), uint64_t{0}, bytesMsg);
 #else
   std::cout << "[ZeroAllocFrameTest] Skipping allocation assertions under sanitizer instrumentation\n";
   Check(true, countMsg);

@@ -855,7 +855,7 @@ ChunkTemplate BuildSubChunkTemplate(const ParsedLevelRaw& raw, const int32_t sx,
   return sub;
 }
 
-bool AppendParsedLevelOrSlices(ParsedLevelRaw&& raw, const int32_t baseGridW, const int32_t baseGridH,
+bool AppendParsedLevelOrSlices(ParsedLevelRaw& raw, const int32_t baseGridW, const int32_t baseGridH,
                                const TilemapParseOptions& options, std::vector<LevelRawCoord>& outCoords,
                                TilemapData& projectData) {
   const int32_t cols = options.sliceMultiChunkLevels ? std::max(1, raw.rawGridW / baseGridW) : 1;
@@ -1101,8 +1101,8 @@ bool ParseAllLevels(const Json& levelsArray, const std::unordered_map<int, Tiles
 
   std::vector<LevelRawCoord> rawCoords;
   for (auto& raw : playableLevels) {
-    if (!AppendParsedLevelOrSlices(std::move(raw), projectData.chunkGridWidth, projectData.chunkGridHeight, options,
-                                   rawCoords, projectData)) {
+    if (!AppendParsedLevelOrSlices(raw, projectData.chunkGridWidth, projectData.chunkGridHeight, options, rawCoords,
+                                   projectData)) {
       return false;
     }
   }

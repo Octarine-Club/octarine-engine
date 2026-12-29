@@ -129,10 +129,10 @@ bool InstanceLock::TryAcquire(const std::string& saveDataPath) {
     return false;
   }
 
-  int rc = 0;
-  do {
+  int rc = ::flock(fd, LOCK_EX | LOCK_NB);
+  while (rc < 0 && errno == EINTR) {
     rc = ::flock(fd, LOCK_EX | LOCK_NB);
-  } while (rc < 0 && errno == EINTR);
+  }
 
   if (rc < 0) {
     const int err = errno;

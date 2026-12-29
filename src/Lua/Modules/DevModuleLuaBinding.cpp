@@ -984,7 +984,7 @@ void RenderAndCountPreviewBatches(octarine::particles::ParticleWorld& previewWor
   std::uint32_t batches = 0U;
   std::uint32_t vertices = 0U;
   for (const RenderKey& key : previewQueue) {
-    if (key.type == PARTICLE_BATCH) {
+    if (key.type == RenderableType::PARTICLE_BATCH) {
       ++batches;
       vertices += static_cast<std::uint32_t>(std::max(0, key.payload.particleBatch.vertexCount));
     }

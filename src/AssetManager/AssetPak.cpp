@@ -38,7 +38,7 @@
 #include "General/Utf8Path.h"
 
 struct AssetPak::MappedRegion {
-  const std::uint8_t* data{nullptr};
+  void* rawData{nullptr};
   std::size_t size{0};
 #if defined(_WIN32)
   HANDLE mappingHandle{nullptr};
@@ -50,17 +50,19 @@ struct AssetPak::MappedRegion {
   MappedRegion(MappedRegion&&) = delete;
   MappedRegion& operator=(MappedRegion&&) = delete;
 
+  [[nodiscard]] const std::uint8_t* Data() const noexcept { return static_cast<const std::uint8_t*>(rawData); }
+
   ~MappedRegion() {
 #if defined(_WIN32)
-    if (data != nullptr) {
-      ::UnmapViewOfFile(data);
+    if (rawData != nullptr) {
+      ::UnmapViewOfFile(rawData);
     }
     if (mappingHandle != nullptr) {
       ::CloseHandle(mappingHandle);
     }
 #else
-    if (data != nullptr && size > 0) {
-      ::munmap(const_cast<std::uint8_t*>(data), size);
+    if (rawData != nullptr && size > 0) {
+      ::munmap(rawData, size);
     }
 #endif
   }
@@ -139,7 +141,7 @@ std::shared_ptr<const AssetPak::MappedRegion> MapFileReadOnly(const std::string&
   }
 
   auto region = std::make_shared<AssetPak::MappedRegion>();
-  region->data = static_cast<const std::uint8_t*>(view);
+  region->rawData = view;
   region->size = static_cast<std::size_t>(fileSize.QuadPart);
   region->mappingHandle = mappingHandle;
   return region;
@@ -186,7 +188,7 @@ std::shared_ptr<const AssetPak::MappedRegion> MapFileReadOnly(const std::string&
   }
 
   auto region = std::make_shared<AssetPak::MappedRegion>();
-  region->data = static_cast<const std::uint8_t*>(mapped);
+  region->rawData = mapped;
   region->size = size;
   return region;
 }
@@ -265,7 +267,7 @@ bool SDLCALL PakStreamClose(void* userdata) {
 SDL_IOStream* CreatePakStream(std::shared_ptr<const AssetPak::MappedRegion> mapping, uint64_t offset, uint64_t size,
                               std::span<const uint8_t, 32> key, std::span<const uint8_t, 12> nonce) {
   auto* ctx = new PakStreamContext{};
-  ctx->baseData = mapping->data;
+  ctx->baseData = mapping->Data();
   ctx->mapping = std::move(mapping);
   ctx->entryOffset = offset;
   ctx->entrySize = size;
@@ -413,7 +415,7 @@ bool AssetPak::Open(const std::string& pakPath) {
     return false;
   }
 
-  if (!LoadFromBuffer(region->data, region->size, pakPath)) {
+  if (!LoadFromBuffer(region->Data(), region->size, pakPath)) {
     Close();
     return false;
   }

@@ -8,6 +8,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -68,7 +69,10 @@ class FontStore {
   };
 
   [[nodiscard]] bool WouldCreateFallbackCycle(const std::string& baseFontId, const std::string& fallbackFontId) const;
-  void AttachScaledFallbacks(const std::string& baseFontId, TTF_Font* scaledBase, float scale) const;
+  [[nodiscard]] TTF_Font* GetOrCreateScaledCopy(const std::string& id, int scaleKey, bool& createdNew) const;
+  void AttachScaledFallbacks(const std::string& baseFontId, int scaleKey) const;
+  void AttachScaledFallbacksForNode(const std::string& curId, int scaleKey, std::vector<std::string>& worklist,
+                                    std::set<std::string>& visited) const;
   void DetachFontFromAllFallbacks(TTF_Font* target) const;
   void ReattachBaseFallbacks(const std::string& baseFontId);
   void ReattachReferrersForFallback(const std::string& fallbackFontId);

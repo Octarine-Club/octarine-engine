@@ -1259,8 +1259,9 @@ void ParticleWorld::Kill(const ParticleHandle handle) noexcept {
 }
 
 void ParticleWorld::UnlinkBlockFromEmitter(const std::uint16_t blockIdx) noexcept {
+  static_assert(kInvalidEmitter >= kMaxEmitters);
   const BlockHeader& hdr = headers_[blockIdx];
-  if (hdr.emitterSlot == kInvalidEmitter || hdr.emitterSlot >= kMaxEmitters) {
+  if (hdr.emitterSlot >= kMaxEmitters) {
     return;
   }
   EmitterSlot& em = emitters_[hdr.emitterSlot];
@@ -1303,7 +1304,8 @@ void ParticleWorld::ApplyBlockRemovedCount(const std::uint16_t blockIdx, const s
   }
   activeParticleCount_ = (activeParticleCount_ >= removed) ? (activeParticleCount_ - removed) : 0U;
   const BlockHeader& hdr = headers_[blockIdx];
-  if (hdr.emitterSlot != kInvalidEmitter && hdr.emitterSlot < kMaxEmitters) {
+  static_assert(kInvalidEmitter >= kMaxEmitters);
+  if (hdr.emitterSlot < kMaxEmitters) {
     EmitterSlot& em = emitters_[hdr.emitterSlot];
     em.activeParticles = (em.activeParticles >= removed) ? (em.activeParticles - removed) : 0U;
     std::uint32_t& layerCnt = em.layerActiveCounts[hdr.layerIdx];

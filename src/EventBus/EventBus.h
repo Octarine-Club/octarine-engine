@@ -126,6 +126,8 @@ class EventBus {
     ~DispatchGuard() { dispatcher->FinishDispatch(); }
     DispatchGuard(const DispatchGuard&) = delete;
     DispatchGuard& operator=(const DispatchGuard&) = delete;
+    DispatchGuard(DispatchGuard&&) = delete;
+    DispatchGuard& operator=(DispatchGuard&&) = delete;
   };
 
   std::shared_ptr<Dispatcher> dispatcher_ = std::make_shared<Dispatcher>();

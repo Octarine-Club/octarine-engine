@@ -23,7 +23,6 @@ using octarine::kSaveEnvelopeHeaderSize;
 using octarine::SaveEnvelopeError;
 using octarine::SaveErrorCode;
 using octarine::SaveListOptions;
-using octarine::SaveReadOptions;
 using octarine::SaveSortOrder;
 using octarine::SaveStore;
 using octarine::SaveStoreDefaults;
@@ -255,6 +254,31 @@ void TestBinaryArchive() {
   BinaryReader brBadBool(badBoolBytes);
   bool bv = false;
   Check(!brBadBool.ReadBool(bv), "ReadBool rejects non-0/1 byte");
+
+  // WriteVector and ReadVector accept inline mutable lambdas.
+  std::string mutBuf;
+  BinaryWriter mutWriter(mutBuf);
+  int wroteCount = 0;
+  Check(mutWriter.WriteVector(nums,
+                              [&wroteCount, seen = 0](BinaryWriter& bw, const std::uint16_t v) mutable {
+                                ++seen;
+                                wroteCount = seen;
+                                bw.WriteU16(v);
+                              }),
+        "WriteVector accepts inline mutable lambda");
+  Check(wroteCount == 3, "WriteVector invoked mutable lambda for each element");
+
+  BinaryReader mutReader(mutBuf);
+  std::vector<std::uint16_t> mutOut;
+  int readCount = 0;
+  Check(mutReader.ReadVector(mutOut,
+                             [&readCount, seen = 0](BinaryReader& br, std::uint16_t& v) mutable {
+                               ++seen;
+                               readCount = seen;
+                               return br.ReadU16(v);
+                             }) &&
+            mutOut == nums && readCount == 3,
+        "ReadVector accepts inline mutable lambda");
 }
 
 void TestSaveStoreTypedAndMigrations(const std::filesystem::path& root) {

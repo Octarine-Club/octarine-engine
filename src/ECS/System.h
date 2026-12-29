@@ -57,10 +57,10 @@ inline std::string PrettifyTypeName(const char* raw) {
 
 struct RegisteredSystem {
   std::string name;
-  std::function<void(const Registry&)> update;
+  std::function<void(Registry&)> update;
   SystemPhase phase = SystemPhase::Simulation;
 
   [[nodiscard]] const std::string& GetName() const { return name; }
   [[nodiscard]] SystemPhase GetPhase() const noexcept { return phase; }
-  void Update(const Registry& registry) const { update(registry); }
+  void Update(Registry& registry) const { update(registry); }
 };

@@ -29,7 +29,7 @@ class RenderColorGridSystem {
     // sentinels guarantee at least one non-zero hash under any ASLR layout.
     static const void* const kKey = []() noexcept -> const void* {
       for (const auto& sentinel : kBatchSentinels) {
-        if ((RenderKey::ComputeSortKey(0U, 0.0F, SQUARE_PRIMITIVE, &sentinel) & 0xFFFFU) != 0U) {
+        if ((RenderKey::ComputeSortKey(0U, 0.0F, RenderableType::SQUARE_PRIMITIVE, &sentinel) & 0xFFFFU) != 0U) {
           return &sentinel;
         }
       }

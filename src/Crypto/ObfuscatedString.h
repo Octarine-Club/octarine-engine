@@ -37,6 +37,7 @@ class ObfuscatedString {
 
 }  // namespace octarine::crypto
 
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- call-site constexpr __LINE__ encryption avoids .rodata plaintext
 #define OCT_OBF(str)                                                                                        \
   ([]() -> std::string {                                                                                    \
     constexpr ::octarine::crypto::ObfuscatedString<sizeof(str),                                             \

@@ -1,3 +1,4 @@
+#define ZLIB_CONST
 #include <zlib.h>
 
 #include <cstdint>
@@ -39,7 +40,7 @@ bool InflateRaw(const std::uint8_t* src, std::size_t srcSize, std::size_t expect
     return false;
   }
   out.resize(expectedSize);
-  strm.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(src));
+  strm.next_in = reinterpret_cast<const Bytef*>(src);
   strm.avail_in = static_cast<uInt>(srcSize);
   strm.next_out = reinterpret_cast<Bytef*>(out.data());
   strm.avail_out = static_cast<uInt>(expectedSize);

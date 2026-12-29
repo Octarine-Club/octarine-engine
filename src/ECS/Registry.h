@@ -388,9 +388,9 @@ class Registry {
 
     RegisteredSystem sys;
     sys.name = PrettifyTypeName(typeid(StoredFunc).name());
-    sys.update = [state](const Registry& registry) {
+    sys.update = [state](Registry& registry) {
       state->query->Update();
-      auto* regPtr = const_cast<Registry*>(&registry);
+      Registry* regPtr = &registry;
       if constexpr (requires {
                       { state->func.Prepare(regPtr) } -> std::same_as<bool>;
                     }) {
@@ -437,10 +437,10 @@ class Registry {
 
     RegisteredSystem sys;
     sys.name = PrettifyTypeName(typeid(StoredFunc).name());
-    sys.update = [state](const Registry& registry) {
+    sys.update = [state](Registry& registry) {
       state->query->Update();
       const float dt = registry.DeltaTime();
-      auto* regPtr = const_cast<Registry*>(&registry);
+      Registry* regPtr = &registry;
 
       if constexpr (requires {
                       { state->func.Prepare(regPtr) } -> std::same_as<bool>;
@@ -490,9 +490,9 @@ class Registry {
 
     RegisteredSystem sys;
     sys.name = PrettifyTypeName(typeid(StoredFunc).name());
-    sys.update = [state](const Registry& registry) {
+    sys.update = [state](Registry& registry) {
       state->query->Update();
-      auto* registryPtr = const_cast<Registry*>(&registry);
+      Registry* registryPtr = &registry;
       const float dt = registry.DeltaTime();
       ContextFacade ctx(registryPtr, dt, nullptr, &Internal::BulkGetComponent);
       state->func(ctx);
@@ -708,25 +708,27 @@ class Registry {
 
   [[nodiscard]] std::vector<Entity> GetChildren(Entity parent) const;
 
-  // Allocation-free traversal of a parent's children — the per-frame alternative to
+  // Allocation-free traversal of a parent's children - the per-frame alternative to
   // GetChildren's vector-by-value. func receives each child as Entity.
   template <typename F>
   void ForEachChild(const Entity parent, F&& func) const {
+    auto&& callback = std::forward<F>(func);
     const auto it = parent_to_children_.find(parent.id);
     if (it == parent_to_children_.end()) return;
     for (const EntityID id : it->second) {
-      func(Entity{id});
+      callback(Entity{id});
     }
   }
 
   // Visit every hierarchy root: an entity that has children but no parent of its own.
-  // O(number of parents), independent of total entity count — lets TransformSystem seed its
+  // O(number of parents), independent of total entity count - lets TransformSystem seed its
   // descent without scanning the whole world for parentless entities.
   template <typename F>
   void ForEachHierarchyRoot(F&& func) const {
+    auto&& callback = std::forward<F>(func);
     for (const auto& parentId : parent_to_children_ | std::views::keys) {
       if (!child_to_parent_.contains(parentId)) {
-        func(Entity{parentId});
+        callback(Entity{parentId});
       }
     }
   }

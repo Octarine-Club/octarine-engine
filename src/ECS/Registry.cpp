@@ -315,8 +315,8 @@ void LinkAddArchetypeEdge(Archetype* oldArchetype, const ComponentID componentId
 template <typename MatchFn, typename SecondaryKeyFn>
 void CleanupPairsByEndpoint(const std::uint32_t endpointId, PairReverseIndex& primaryIndex,
                             PairReverseIndex& secondaryIndex,
-                            std::unordered_map<EntityID, std::unordered_set<EcsId>>& pairs, MatchFn&& matchesEndpoint,
-                            SecondaryKeyFn&& getSecondaryKey) {
+                            std::unordered_map<EntityID, std::unordered_set<EcsId>>& pairs,
+                            const MatchFn& matchesEndpoint, const SecondaryKeyFn& getSecondaryKey) {
   if (primaryIndex.empty()) return;
   const auto revIt = primaryIndex.find(endpointId);
   if (revIt == primaryIndex.end()) return;

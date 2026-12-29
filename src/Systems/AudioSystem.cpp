@@ -805,11 +805,10 @@ bool AudioSystem::IsTrackPausedInSlot(const MIX_Track* track) const noexcept {
   return false;
 }
 
-bool AudioSystem::IsTrackLiveOrPaused(const MIX_Track* track) const noexcept {
+bool AudioSystem::IsTrackLiveOrPaused(MIX_Track* track) const noexcept {
   if (track == nullptr) return false;
   // MIX_TrackPlaying() returns false for paused tracks in SDL3_mixer; always check paused state.
-  auto* mutableTrack = const_cast<MIX_Track*>(track);
-  return IsTrackPausedInSlot(track) || MIX_TrackPlaying(mutableTrack) || MIX_TrackPaused(mutableTrack);
+  return IsTrackPausedInSlot(track) || MIX_TrackPlaying(track) || MIX_TrackPaused(track);
 }
 
 bool AudioSystem::SinkOwnsTrack(const AudioTrackCache::Entry& entry) const {

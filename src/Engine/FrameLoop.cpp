@@ -559,7 +559,7 @@ void FrameLoop::ProcessInput() {
 #ifdef OCTARINE_WITH_IMGUI
     ImGui_ImplSDL3_ProcessEvent(&event);
     auto& io = ImGui::GetIO();
-    float mouseX, mouseY;
+    float mouseX = 0.0F, mouseY = 0.0F;
     const unsigned int buttons = SDL_GetMouseState(&mouseX, &mouseY);
     io.MousePos = ImVec2(mouseX, mouseY);
     io.MouseDown[0] = buttons & SDL_BUTTON_MASK(SDL_BUTTON_LEFT);

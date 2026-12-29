@@ -25,9 +25,9 @@
 #include "Renderer/Renderer.h"
 #include "TestHarness.h"
 
-namespace {
+using octarine::test::Check;
 
-int g_failures = 0;
+namespace {
 
 void SetProcessEnvVar(const char* name, const char* value) {
 #ifdef _MSC_VER
@@ -39,15 +39,6 @@ void SetProcessEnvVar(const char* name, const char* value) {
     unsetenv(name);
   }
 #endif
-}
-
-void Check(const bool condition, const std::string& what) {
-  if (condition) {
-    std::cout << "  ok   " << what << "\n";
-  } else {
-    std::cerr << "  FAIL " << what << "\n";
-    ++g_failures;
-  }
 }
 
 class FakeSettingsHost : public LuaBindingContext {
@@ -1163,10 +1154,5 @@ OCTARINE_TEST_SUITE(UserSettingsTest) {
   TestRuntimeWindowAndFrameLoopExpand();
   TestDebugOverlayToggleKeyInFrameLoop();
 
-  if (g_failures == 0) {
-    std::cout << "\nUserSettings test: PASS\n";
-  } else {
-    std::cerr << "\nUserSettings test: " << g_failures << " FAILED\n";
-  }
-  return g_failures;
+  return octarine::test::ReportSummary("UserSettings test");
 }

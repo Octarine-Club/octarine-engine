@@ -737,5 +737,45 @@ OCTARINE_TEST_SUITE(EcsRegistryTest) {
     registry.ValidateInvariants();
   }
 
+  // Serial query and hierarchy callbacks accept inline mutable lambdas (prvalue non-const functors).
+  {
+    Registry registry;
+    const Entity parent = registry.CreateEntityWithBundle(Position{1.0f, 2.0f});
+    const Entity childA = registry.CreateEntityWithBundle(Position{3.0f, 4.0f});
+    const Entity childB = registry.CreateEntityWithBundle(Position{5.0f, 6.0f});
+    registry.SetParent(childA, parent);
+    registry.SetParent(childB, parent);
+
+    int forEachHits = 0;
+    auto q = registry.CreateQuery<Position>();
+    q->ForEach([&forEachHits, calls = 0](Entity, Position&) mutable {
+      ++calls;
+      forEachHits = calls;
+    });
+    Check(forEachHits == 3, "ComponentQuery::ForEach accepts inline mutable lambda");
+
+    int chunkHits = 0;
+    q->ForEachChunk([&chunkHits, total = 0](const size_t count, Position*) mutable {
+      total += static_cast<int>(count);
+      chunkHits = total;
+    });
+    Check(chunkHits == 3, "ComponentQuery::ForEachChunk accepts inline mutable lambda");
+
+    int childHits = 0;
+    registry.ForEachChild(parent, [&childHits, seen = 0](Entity) mutable {
+      ++seen;
+      childHits = seen;
+    });
+    Check(childHits == 2, "Registry::ForEachChild accepts inline mutable lambda");
+
+    int rootHits = 0;
+    registry.ForEachHierarchyRoot([&rootHits, seen = 0](Entity) mutable {
+      ++seen;
+      rootHits = seen;
+    });
+    Check(rootHits == 1, "Registry::ForEachHierarchyRoot accepts inline mutable lambda");
+    registry.ValidateInvariants();
+  }
+
   return octarine::test::Result();
 }

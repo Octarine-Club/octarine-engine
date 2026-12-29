@@ -36,18 +36,7 @@
 #include "TestHarness.h"
 #include "stb/stb_image_write.h"  // header-only; IMPL lives in AtlasBaker.cpp
 
-namespace {
-int g_failures = 0;
-
-void Check(const bool condition, const std::string& what) {
-  if (condition) {
-    std::cout << "  ok   " << what << "\n";
-  } else {
-    std::cerr << "  FAIL " << what << "\n";
-    ++g_failures;
-  }
-}
-}  // namespace
+using octarine::test::Check;
 
 OCTARINE_TEST_SUITE(AssetPipelineTest) {
   std::cout << "[metadata] default-fill\n";
@@ -764,10 +753,5 @@ OCTARINE_TEST_SUITE(AssetPipelineTest) {
     std::filesystem::remove_all(tmpDir, ec);
   }
 
-  if (g_failures == 0) {
-    std::cout << "\nAsset pipeline test: PASS\n";
-  } else {
-    std::cerr << "\nAsset pipeline test: " << g_failures << " FAILED\n";
-  }
-  return g_failures;
+  return octarine::test::ReportSummary("Asset pipeline test");
 }

@@ -18,7 +18,8 @@
 #include "General/Logger.h"
 #include "General/Utils.h"
 
-inline auto ReadConfigFile(void* dst, const Uint64 dstLen) -> std::unordered_map<std::string, std::string> {
+namespace {
+auto ReadConfigFile(void* dst, const Uint64 dstLen) -> std::unordered_map<std::string, std::string> {
   if (dst == nullptr || dstLen == 0) {
     Logger::Warn("Attempted to read an empty or null config file buffer.");
     return {};
@@ -37,6 +38,7 @@ inline auto ReadConfigFile(void* dst, const Uint64 dstLen) -> std::unordered_map
   }
   return config;
 }
+}  // namespace
 
 bool GameConfig::LoadConfigFromFile(const std::string& assetPath) {
   const auto storage = SDL_OpenTitleStorage(assetPath.c_str(), 0);

@@ -32,30 +32,42 @@ constexpr const char* kMainStdoutPattern = "[%Y-%m-%d %H:%M:%S.%e] [%l] %v";
 constexpr const char* kLuaStdoutPattern = "[%Y-%m-%d %H:%M:%S.%e] [%l] [lua] %v";
 constexpr const char* kFileSinkPattern = "[%Y-%m-%d %H:%M:%S.%e] [%l] [%n] %v";
 
-std::mutex g_logger_mutex;
-std::shared_ptr<spdlog::logger> g_main_logger;
-std::shared_ptr<spdlog::logger> g_lua_logger;
-spdlog::sink_ptr g_main_stdout_sink;
-spdlog::sink_ptr g_lua_stdout_sink;
-std::shared_ptr<spdlog::sinks::ringbuffer_sink_mt> g_ringbuffer_sink;
-std::shared_ptr<spdlog::sinks::rotating_file_sink_mt> g_file_sink;
-std::string g_log_file_path;
+struct LoggerState {
+  std::mutex logger_mutex;
+  std::shared_ptr<spdlog::logger> main_logger;
+  std::shared_ptr<spdlog::logger> lua_logger;
+  spdlog::sink_ptr main_stdout_sink;
+  spdlog::sink_ptr lua_stdout_sink;
+  std::shared_ptr<spdlog::sinks::ringbuffer_sink_mt> ringbuffer_sink;
+  std::shared_ptr<spdlog::sinks::rotating_file_sink_mt> file_sink;
+  std::string log_file_path;
 
-std::deque<Logger::HistoryEntry> g_history;
-std::mutex g_history_mutex;
-std::vector<Logger::ScriptError> g_script_errors;
-std::uint64_t g_script_error_sequence = 0;
-std::atomic<std::uint64_t> g_error_sequence{0};
+  std::mutex history_mutex;
+  std::deque<Logger::HistoryEntry> history;
+  std::vector<Logger::ScriptError> script_errors;
+  std::uint64_t script_error_sequence{0};
+};
+
+LoggerState& State() {
+  static LoggerState state;
+  return state;
+}
+
+std::atomic<std::uint64_t>& ErrorSequenceCounter() noexcept {
+  constinit static std::atomic<std::uint64_t> counter{0};
+  return counter;
+}
 
 #ifndef OCTARINE_SHIPPED
 void PushHistory(const Logger::LogLevel level, const bool isLua, std::string text) {
   // Cap history to prevent unbounded growth from per-frame logging.
   constexpr size_t kMaxHistory = 1000;
-  std::scoped_lock lock(g_history_mutex);
-  if (g_history.size() >= kMaxHistory) {
-    g_history.pop_front();
+  auto& state = State();
+  std::scoped_lock lock(state.history_mutex);
+  if (state.history.size() >= kMaxHistory) {
+    state.history.pop_front();
   }
-  g_history.push_back(Logger::HistoryEntry{.level = level, .isLua = isLua, .text = std::move(text)});
+  state.history.push_back(Logger::HistoryEntry{.level = level, .isLua = isLua, .text = std::move(text)});
 }
 #endif
 
@@ -85,20 +97,22 @@ spdlog::level::level_enum ResolveDefaultLevel() {
 }
 
 std::shared_ptr<spdlog::logger> ActiveMainLogger() {
-  std::scoped_lock lock(g_logger_mutex);
-  if (g_main_logger) {
-    return g_main_logger;
+  auto& state = State();
+  std::scoped_lock lock(state.logger_mutex);
+  if (state.main_logger) {
+    return state.main_logger;
   }
   return spdlog::default_logger();
 }
 
 std::shared_ptr<spdlog::logger> ActiveLuaLogger() {
-  std::scoped_lock lock(g_logger_mutex);
-  if (g_lua_logger) {
-    return g_lua_logger;
+  auto& state = State();
+  std::scoped_lock lock(state.logger_mutex);
+  if (state.lua_logger) {
+    return state.lua_logger;
   }
-  if (g_main_logger) {
-    return g_main_logger;
+  if (state.main_logger) {
+    return state.main_logger;
   }
   return spdlog::default_logger();
 }
@@ -121,43 +135,44 @@ std::shared_ptr<spdlog::logger> RebuildLoggerWithFileSink(const spdlog::logger& 
   return rebuilt;
 }
 
-void DropExistingLoggersLocked() {
-  if (g_main_logger) {
-    g_main_logger->flush();
+void DropExistingLoggersLocked(LoggerState& state) {
+  if (state.main_logger) {
+    state.main_logger->flush();
   }
-  if (g_lua_logger) {
-    g_lua_logger->flush();
+  if (state.lua_logger) {
+    state.lua_logger->flush();
   }
   spdlog::drop("octarine");
   spdlog::drop("lua");
   spdlog::drop("octarine-lua");
-  g_main_logger.reset();
-  g_lua_logger.reset();
-  g_main_stdout_sink.reset();
-  g_lua_stdout_sink.reset();
-  g_ringbuffer_sink.reset();
-  g_file_sink.reset();
-  g_log_file_path.clear();
+  state.main_logger.reset();
+  state.lua_logger.reset();
+  state.main_stdout_sink.reset();
+  state.lua_stdout_sink.reset();
+  state.ringbuffer_sink.reset();
+  state.file_sink.reset();
+  state.log_file_path.clear();
 }
 
 }  // namespace
 
 void Logger::Init() {
-  std::scoped_lock lock(g_logger_mutex);
-  DropExistingLoggersLocked();
+  auto& state = State();
+  std::scoped_lock lock(state.logger_mutex);
+  DropExistingLoggersLocked(state);
 
 #if defined(__ANDROID__)
-  g_main_stdout_sink = std::make_shared<spdlog::sinks::android_sink_mt>("Octarine");
-  g_lua_stdout_sink = std::make_shared<spdlog::sinks::android_sink_mt>("OctarineLua");
+  state.main_stdout_sink = std::make_shared<spdlog::sinks::android_sink_mt>("Octarine");
+  state.lua_stdout_sink = std::make_shared<spdlog::sinks::android_sink_mt>("OctarineLua");
 #else
-  g_main_stdout_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
-  g_lua_stdout_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
+  state.main_stdout_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
+  state.lua_stdout_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
 #endif
-  g_main_stdout_sink->set_pattern(kMainStdoutPattern);
-  g_lua_stdout_sink->set_pattern(kLuaStdoutPattern);
+  state.main_stdout_sink->set_pattern(kMainStdoutPattern);
+  state.lua_stdout_sink->set_pattern(kLuaStdoutPattern);
 
-  g_ringbuffer_sink = std::make_shared<spdlog::sinks::ringbuffer_sink_mt>(kStartupRingBufferCapacity);
-  g_ringbuffer_sink->set_level(spdlog::level::trace);
+  state.ringbuffer_sink = std::make_shared<spdlog::sinks::ringbuffer_sink_mt>(kStartupRingBufferCapacity);
+  state.ringbuffer_sink->set_level(spdlog::level::trace);
 
   const auto defaultLevel = ResolveDefaultLevel();
 #ifdef OCTARINE_SHIPPED
@@ -167,21 +182,22 @@ void Logger::Init() {
   const auto stdoutLevel = defaultLevel;
   const auto loggerLevel = defaultLevel;
 #endif
-  g_main_stdout_sink->set_level(stdoutLevel);
-  g_lua_stdout_sink->set_level(stdoutLevel);
+  state.main_stdout_sink->set_level(stdoutLevel);
+  state.lua_stdout_sink->set_level(stdoutLevel);
 
-  g_main_logger =
-      std::make_shared<spdlog::logger>("octarine", spdlog::sinks_init_list{g_main_stdout_sink, g_ringbuffer_sink});
-  g_lua_logger = std::make_shared<spdlog::logger>("lua", spdlog::sinks_init_list{g_lua_stdout_sink, g_ringbuffer_sink});
+  state.main_logger = std::make_shared<spdlog::logger>(
+      "octarine", spdlog::sinks_init_list{state.main_stdout_sink, state.ringbuffer_sink});
+  state.lua_logger =
+      std::make_shared<spdlog::logger>("lua", spdlog::sinks_init_list{state.lua_stdout_sink, state.ringbuffer_sink});
 
-  g_main_logger->set_level(loggerLevel);
-  g_lua_logger->set_level(loggerLevel);
-  g_main_logger->flush_on(spdlog::level::warn);
-  g_lua_logger->flush_on(spdlog::level::warn);
+  state.main_logger->set_level(loggerLevel);
+  state.lua_logger->set_level(loggerLevel);
+  state.main_logger->flush_on(spdlog::level::warn);
+  state.lua_logger->flush_on(spdlog::level::warn);
 
-  spdlog::register_logger(g_main_logger);
-  spdlog::register_logger(g_lua_logger);
-  spdlog::set_default_logger(g_main_logger);
+  spdlog::register_logger(state.main_logger);
+  spdlog::register_logger(state.lua_logger);
+  spdlog::set_default_logger(state.main_logger);
 }
 
 bool Logger::AttachFileSink(const std::string& saveDataPath, const std::size_t maxFileSize,
@@ -215,12 +231,13 @@ bool Logger::AttachFileSink(const std::string& saveDataPath, const std::size_t m
 
   fileSink->set_pattern(kFileSinkPattern);
 
-  std::scoped_lock lock(g_logger_mutex);
-  const auto currentLoggerLevel = g_main_logger ? g_main_logger->level() : spdlog::level::info;
+  auto& state = State();
+  std::scoped_lock lock(state.logger_mutex);
+  const auto currentLoggerLevel = state.main_logger ? state.main_logger->level() : spdlog::level::info;
   fileSink->set_level(std::min(currentLoggerLevel, spdlog::level::info));
 
-  if (g_ringbuffer_sink) {
-    const auto buffered = g_ringbuffer_sink->last_raw();
+  if (state.ringbuffer_sink) {
+    const auto buffered = state.ringbuffer_sink->last_raw();
     for (const auto& entry : buffered) {
       if (fileSink->should_log(entry.level)) {
         fileSink->log(entry);
@@ -229,38 +246,40 @@ bool Logger::AttachFileSink(const std::string& saveDataPath, const std::size_t m
     fileSink->flush();
   }
 
-  if (g_main_logger) {
-    auto newMain = RebuildLoggerWithFileSink(*g_main_logger, g_ringbuffer_sink, g_file_sink, fileSink);
+  if (state.main_logger) {
+    auto newMain = RebuildLoggerWithFileSink(*state.main_logger, state.ringbuffer_sink, state.file_sink, fileSink);
     spdlog::drop(newMain->name());
     spdlog::register_logger(newMain);
     spdlog::set_default_logger(newMain);
-    g_main_logger = std::move(newMain);
+    state.main_logger = std::move(newMain);
   }
-  if (g_lua_logger) {
-    auto newLua = RebuildLoggerWithFileSink(*g_lua_logger, g_ringbuffer_sink, g_file_sink, fileSink);
+  if (state.lua_logger) {
+    auto newLua = RebuildLoggerWithFileSink(*state.lua_logger, state.ringbuffer_sink, state.file_sink, fileSink);
     spdlog::drop(newLua->name());
     spdlog::register_logger(newLua);
-    g_lua_logger = std::move(newLua);
+    state.lua_logger = std::move(newLua);
   }
 
-  g_ringbuffer_sink.reset();
-  g_file_sink = std::move(fileSink);
-  g_log_file_path = logFileUtf8;
+  state.ringbuffer_sink.reset();
+  state.file_sink = std::move(fileSink);
+  state.log_file_path = logFileUtf8;
   return true;
 }
 
 std::string Logger::GetLogFilePath() {
-  std::scoped_lock lock(g_logger_mutex);
-  return g_log_file_path;
+  auto& state = State();
+  std::scoped_lock lock(state.logger_mutex);
+  return state.log_file_path;
 }
 
 void Logger::Flush() {
   std::shared_ptr<spdlog::logger> mainLogger;
   std::shared_ptr<spdlog::logger> luaLogger;
   {
-    std::scoped_lock lock(g_logger_mutex);
-    mainLogger = g_main_logger;
-    luaLogger = g_lua_logger;
+    auto& state = State();
+    std::scoped_lock lock(state.logger_mutex);
+    mainLogger = state.main_logger;
+    luaLogger = state.lua_logger;
   }
   if (mainLogger) {
     mainLogger->flush();
@@ -271,8 +290,9 @@ void Logger::Flush() {
 }
 
 void Logger::Shutdown() {
-  std::scoped_lock lock(g_logger_mutex);
-  DropExistingLoggersLocked();
+  auto& state = State();
+  std::scoped_lock lock(state.logger_mutex);
+  DropExistingLoggersLocked(state);
 }
 
 void Logger::SetLevel(const std::string& level) {
@@ -282,21 +302,22 @@ void Logger::SetLevel(const std::string& level) {
                  "' - expected trace|debug|info|warn|error|critical|off. Keeping current.");
     return;
   }
-  std::scoped_lock lock(g_logger_mutex);
-  if (g_main_logger) {
-    g_main_logger->set_level(parsed);
+  auto& state = State();
+  std::scoped_lock lock(state.logger_mutex);
+  if (state.main_logger) {
+    state.main_logger->set_level(parsed);
   }
-  if (g_lua_logger) {
-    g_lua_logger->set_level(parsed);
+  if (state.lua_logger) {
+    state.lua_logger->set_level(parsed);
   }
-  if (g_main_stdout_sink) {
-    g_main_stdout_sink->set_level(parsed);
+  if (state.main_stdout_sink) {
+    state.main_stdout_sink->set_level(parsed);
   }
-  if (g_lua_stdout_sink) {
-    g_lua_stdout_sink->set_level(parsed);
+  if (state.lua_stdout_sink) {
+    state.lua_stdout_sink->set_level(parsed);
   }
-  if (g_file_sink) {
-    g_file_sink->set_level(parsed);
+  if (state.file_sink) {
+    state.file_sink->set_level(parsed);
   }
 }
 
@@ -307,17 +328,18 @@ void Logger::SetStdoutLevel(const std::string& level) {
                  "' - expected trace|debug|info|warn|error|critical|off. Keeping current.");
     return;
   }
-  std::scoped_lock lock(g_logger_mutex);
-  if (g_main_stdout_sink) {
-    g_main_stdout_sink->set_level(parsed);
+  auto& state = State();
+  std::scoped_lock lock(state.logger_mutex);
+  if (state.main_stdout_sink) {
+    state.main_stdout_sink->set_level(parsed);
   }
-  if (g_lua_stdout_sink) {
-    g_lua_stdout_sink->set_level(parsed);
+  if (state.lua_stdout_sink) {
+    state.lua_stdout_sink->set_level(parsed);
   }
 }
 
 void Logger::Error(const std::string& message) {
-  g_error_sequence.fetch_add(1, std::memory_order_relaxed);
+  ErrorSequenceCounter().fetch_add(1, std::memory_order_relaxed);
   auto logger = ActiveMainLogger();
   if (!logger || !logger->should_log(spdlog::level::err)) {
     return;
@@ -362,7 +384,7 @@ void Logger::LogLua(const std::string& message) {
 }
 
 void Logger::ErrorLua(const std::string& message) {
-  g_error_sequence.fetch_add(1, std::memory_order_relaxed);
+  ErrorSequenceCounter().fetch_add(1, std::memory_order_relaxed);
   auto logger = ActiveLuaLogger();
   if (logger && logger->should_log(spdlog::level::err)) {
     logger->error(message);
@@ -372,10 +394,11 @@ void Logger::ErrorLua(const std::string& message) {
   }
   // Cap toast history ring buffer.
   constexpr size_t kMaxScriptErrors = 8;
-  std::scoped_lock lock(g_history_mutex);
-  g_script_errors.push_back({++g_script_error_sequence, message, std::chrono::steady_clock::now()});
-  if (g_script_errors.size() > kMaxScriptErrors) {
-    g_script_errors.erase(g_script_errors.begin());
+  auto& state = State();
+  std::scoped_lock lock(state.history_mutex);
+  state.script_errors.push_back({++state.script_error_sequence, message, std::chrono::steady_clock::now()});
+  if (state.script_errors.size() > kMaxScriptErrors) {
+    state.script_errors.erase(state.script_errors.begin());
   }
 }
 
@@ -402,37 +425,42 @@ void Logger::InfoLua(const std::string& message) {
 }
 
 std::vector<std::string> Logger::GetHistory() {
-  std::scoped_lock lock(g_history_mutex);
+  auto& state = State();
+  std::scoped_lock lock(state.history_mutex);
   std::vector<std::string> result;
-  result.reserve(g_history.size());
-  for (const auto& entry : g_history) {
+  result.reserve(state.history.size());
+  for (const auto& entry : state.history) {
     result.push_back(entry.text);
   }
   return result;
 }
 
 void Logger::ForEachHistory(const std::function<void(const std::string&)>& callback) {
-  std::scoped_lock lock(g_history_mutex);
-  for (const auto& entry : g_history) {
+  auto& state = State();
+  std::scoped_lock lock(state.history_mutex);
+  for (const auto& entry : state.history) {
     callback(entry.text);
   }
 }
 
 void Logger::ForEachHistoryEntry(const std::function<void(const HistoryEntry&)>& callback) {
-  std::scoped_lock lock(g_history_mutex);
-  for (const auto& entry : g_history) {
+  auto& state = State();
+  std::scoped_lock lock(state.history_mutex);
+  for (const auto& entry : state.history) {
     callback(entry);
   }
 }
 
 void Logger::ClearHistory() {
-  std::scoped_lock lock(g_history_mutex);
-  g_history.clear();
+  auto& state = State();
+  std::scoped_lock lock(state.history_mutex);
+  state.history.clear();
 }
 
 std::vector<Logger::ScriptError> Logger::RecentScriptErrors() {
-  std::scoped_lock lock(g_history_mutex);
-  return g_script_errors;
+  auto& state = State();
+  std::scoped_lock lock(state.history_mutex);
+  return state.script_errors;
 }
 
-std::uint64_t Logger::ErrorSequence() noexcept { return g_error_sequence.load(std::memory_order_relaxed); }
+std::uint64_t Logger::ErrorSequence() noexcept { return ErrorSequenceCounter().load(std::memory_order_relaxed); }

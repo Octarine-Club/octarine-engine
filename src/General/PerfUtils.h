@@ -240,12 +240,12 @@ template <typename Func>
 auto LogTime(const std::string& name, Func&& func) -> std::invoke_result_t<Func> {
   const auto start = std::chrono::high_resolution_clock::now();
   if constexpr (std::is_void_v<std::invoke_result_t<Func>>) {
-    func();
+    std::forward<Func>(func)();
     const auto end = std::chrono::high_resolution_clock::now();
     Logger::Info("TIMER: " + name + ": " + DurationToMs(start, end) + "ms");
     return;
   } else {
-    auto result = func();
+    auto result = std::forward<Func>(func)();
     const auto end = std::chrono::high_resolution_clock::now();
     Logger::Info("TIMER: " + name + ": " + DurationToMs(start, end) + "ms");
     return result;
@@ -256,28 +256,45 @@ auto LogTime(const std::string& name, Func&& func) -> std::invoke_result_t<Func>
 // When OCTARINE_PROFILING is defined (via CMake), these macros create scoped timers
 // that log system-level frame timing. When NOT defined, they compile to nothing.
 #define OCT_CONCAT_INNER(a, b) a##b
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- two-level token pasting required for __LINE__ guard names
 #define OCT_CONCAT(a, b) OCT_CONCAT_INNER(a, b)
 #ifdef OCTARINE_PROFILING
 #define PROFILE_SCOPE PerfUtils::ScopedTimer OCT_CONCAT(timer_, __LINE__)(__FUNCTION__)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- declares __LINE__-scoped RAII timer at call site
 #define PROFILE_NAMED_SCOPE(name) PerfUtils::ScopedTimer OCT_CONCAT(timer_, __LINE__)(name)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- declares __LINE__-scoped RAII timer at call site
 #define ACCUMULATE_PROFILE_SCOPE(name) PerfUtils::AccumulatingScopedTimer OCT_CONCAT(accTimer_, __LINE__)(name)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- declares __LINE__-scoped RAII session at call site
 #define AGGREGATE_PROFILE_SESSION(name) PerfUtils::AggregateProfilingSession OCT_CONCAT(aggSession_, __LINE__)(name)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- compile-time toggleable profiling hook stripped when disabled
 #define PROFILE_COUNTER_ADD(name, delta) PerfUtils::PerfCounters::Add((name), (delta))
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- compile-time toggleable profiling hook stripped when disabled
 #define PROFILE_COUNTER_SET(name, value) PerfUtils::PerfCounters::Set((name), (value))
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- compile-time toggleable profiling hook stripped when disabled
 #define PROFILE_COUNTER_HANDLE(name) PerfUtils::PerfCounters::GetOrCreate(name)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- compile-time toggleable profiling hook stripped when disabled
 #define PROFILE_COUNTER_INC(handle)                                                             \
   do {                                                                                          \
     if (auto* counterHandle = (handle)) counterHandle->fetch_add(1, std::memory_order_relaxed); \
   } while (0)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- compile-time toggleable profiling hook stripped when disabled
 #define PROFILE_COUNTERS_REPORT() PerfUtils::PerfCounters::Report()
 #else
 #define PROFILE_SCOPE ((void)0)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- compile-time disabled RAII scope-guard macro
 #define PROFILE_NAMED_SCOPE(name) ((void)0)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- compile-time disabled RAII scope-guard macro
 #define ACCUMULATE_PROFILE_SCOPE(name) ((void)0)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- compile-time disabled RAII scope-guard macro
 #define AGGREGATE_PROFILE_SESSION(name) ((void)0)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- compile-time disabled profiling hook avoiding argument evaluation
 #define PROFILE_COUNTER_ADD(name, delta) ((void)0)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- compile-time disabled profiling hook avoiding argument evaluation
 #define PROFILE_COUNTER_SET(name, value) ((void)0)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- compile-time disabled profiling hook avoiding argument evaluation
 #define PROFILE_COUNTER_HANDLE(name) (nullptr)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- compile-time disabled profiling hook avoiding argument evaluation
 #define PROFILE_COUNTER_INC(handle) ((void)0)
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- compile-time disabled profiling hook avoiding argument evaluation
 #define PROFILE_COUNTERS_REPORT() ((void)0)
 #endif

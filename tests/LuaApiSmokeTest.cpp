@@ -36,14 +36,17 @@
 #include "TestHarness.h"
 
 namespace {
-int g_failures = 0;
+int& Failures() noexcept {
+  static int failures = 0;
+  return failures;
+}
 
 void Check(const bool condition, const std::string& what) {
   if (condition) {
     std::cout << "  ok   " << what << "\n";
   } else {
     std::cerr << "  FAIL " << what << "\n";
-    ++g_failures;
+    ++Failures();
   }
 }
 
@@ -61,6 +64,7 @@ bool TableHasFunction(sol::state& lua, const std::string& table, const std::stri
 }  // namespace
 
 OCTARINE_TEST_SUITE(LuaApiSmokeTest) {
+  Failures() = 0;
   // Logger::Init brings up the dual main/lua spdlog sinks. ScriptHotReload calls
   // Logger::ErrorLua on failed reloads; without Init the lua sink shared_ptr is null and the
   // call AVs. Real binary calls this from Main; tests must do it explicitly.
@@ -262,10 +266,11 @@ OCTARINE_TEST_SUITE(LuaApiSmokeTest) {
   }
 #endif
 
-  if (g_failures == 0) {
+  const int failures = Failures();
+  if (failures == 0) {
     std::cout << "\nLua API smoke test: PASS\n";
   } else {
-    std::cerr << "\nLua API smoke test: " << g_failures << " FAILED\n";
+    std::cerr << "\nLua API smoke test: " << failures << " FAILED\n";
   }
-  return g_failures;
+  return failures;
 }

@@ -42,14 +42,17 @@ constexpr socket_t kInvalidSocket = -1;
 #include "TestHarness.h"
 
 namespace {
-int g_failures = 0;
+std::atomic<int>& Failures() noexcept {
+  constinit static std::atomic<int> failures{0};
+  return failures;
+}
 
 void Check(const bool cond, const std::string& what) {
   if (cond) {
     std::cout << "  ok   " << what << "\n";
   } else {
     std::cerr << "  FAIL " << what << "\n";
-    ++g_failures;
+    Failures().fetch_add(1, std::memory_order_relaxed);
   }
 }
 
@@ -151,6 +154,7 @@ std::string RoundTrip(std::uint16_t port, std::uint32_t op, const std::string& b
 }  // namespace
 
 OCTARINE_TEST_SUITE(DevListenServerTest) {
+  Failures().store(0, std::memory_order_relaxed);
 #ifdef _WIN32
   WSADATA wsadata{};
   ::WSAStartup(MAKEWORD(2, 2), &wsadata);
@@ -286,5 +290,5 @@ OCTARINE_TEST_SUITE(DevListenServerTest) {
   ::WSACleanup();
 #endif
 
-  return g_failures;
+  return Failures().load(std::memory_order_relaxed);
 }

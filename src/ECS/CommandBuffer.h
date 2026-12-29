@@ -73,8 +73,9 @@ class CommandBuffer {
   explicit CommandBuffer(size_t capacity = Constants::kSystemCommandBufferSize)
       : state_(std::make_unique<State>(capacity)) {}
 
-  CommandBuffer(CommandBuffer&&) = default;
-  CommandBuffer& operator=(CommandBuffer&&) = default;
+  ~CommandBuffer() = default;
+  CommandBuffer(CommandBuffer&&) noexcept = default;
+  CommandBuffer& operator=(CommandBuffer&&) noexcept = default;
   CommandBuffer(const CommandBuffer&) = delete;
   CommandBuffer& operator=(const CommandBuffer&) = delete;
 

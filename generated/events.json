@@ -31,7 +31,7 @@
       "emit_sites": [
         {
           "file": "src/Lua/Modules/AudioModuleLuaBinding.cpp",
-          "line": 59
+          "line": 60
         },
         {
           "file": "src/Systems/UIButtonSystem.h",

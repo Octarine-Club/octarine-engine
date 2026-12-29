@@ -1,5 +1,6 @@
 #include "General/SaveEnvelope.h"
 
+#define ZLIB_CONST
 #include <zlib.h>
 
 #include <algorithm>
@@ -146,7 +147,7 @@ bool DecompressZlib(const std::uint8_t* src, std::size_t srcSize, std::size_t ex
     strm.next_out = reinterpret_cast<Bytef*>(out.data());
     strm.avail_out = static_cast<uInt>(expectedSize);
   }
-  strm.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(src));
+  strm.next_in = reinterpret_cast<const Bytef*>(src);
   strm.avail_in = static_cast<uInt>(srcSize);
 
   const int rc = ::inflate(&strm, Z_FINISH);

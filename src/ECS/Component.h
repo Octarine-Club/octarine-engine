@@ -369,6 +369,7 @@ class Archetype {
   // Allocation-free entity removal invoking onRelocate(Entity, chunkIndex, indexInChunk) for displaced entities.
   template <typename RelocateFn>
   void RemoveEntity(const EntityLocation& location, RelocateFn&& onRelocate) {
+    auto&& relocate = std::forward<RelocateFn>(onRelocate);
     AssertLocation(location);
     const size_t targetChunk = location.chunkIndex;
     const auto localSwaps =
@@ -377,11 +378,11 @@ class Archetype {
     for (uint8_t i = 0; i < localSwaps.count; ++i) {
       const auto& swap = localSwaps.items[i];
       assert(swap.indexInChunk < chunks_[targetChunk].GetEntityCount());
-      onRelocate(swap.entity, targetChunk, swap.indexInChunk);
+      relocate(swap.entity, targetChunk, swap.indexInChunk);
     }
 
     if (chunks_[targetChunk].GetEntityCount() == 0) {
-      PruneEmptyChunkAt(targetChunk, std::forward<RelocateFn>(onRelocate));
+      PruneEmptyChunkAt(targetChunk, relocate);
     } else if (targetChunk < first_non_full_chunk_) {
       first_non_full_chunk_ = targetChunk;
     }
@@ -592,7 +593,7 @@ class Archetype {
   }
 
   template <typename RelocateFn>
-  void PruneEmptyChunkAt(const size_t targetChunk, RelocateFn&& onRelocate) {
+  void PruneEmptyChunkAt(const size_t targetChunk, RelocateFn& onRelocate) {
     assert(!chunks_.empty());
     assert(targetChunk < chunks_.size());
     assert(chunks_[targetChunk].GetEntityCount() == 0);

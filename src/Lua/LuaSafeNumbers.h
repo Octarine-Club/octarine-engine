@@ -8,6 +8,7 @@
 #include <sol/sol.hpp>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 namespace octarine::lua_safe {
 
@@ -110,7 +111,7 @@ struct SafeInt {
 
   constexpr SafeInt() = default;
   constexpr explicit SafeInt(T v) noexcept : value(v) {}
-  constexpr operator T() const noexcept { return value; }
+  constexpr explicit operator T() const noexcept { return value; }
 };
 
 template <typename Handler, std::integral T>
@@ -120,7 +121,8 @@ inline bool sol_lua_check(sol::types<SafeInt<T>>, lua_State* L, int index, Handl
   if (TryStackToIntegral<T>(L, index).has_value()) {
     return true;
   }
-  handler(L, index, sol::type::number, sol::type_of(L, index), "expected finite integer in range");
+  std::forward<Handler>(handler)(L, index, sol::type::number, sol::type_of(L, index),
+                                 "expected finite integer in range");
   return false;
 }
 

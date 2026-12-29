@@ -54,21 +54,21 @@ void* SandboxBoundedAlloc(void* ud, void* ptr, const std::size_t osize, const st
     if (budget != nullptr) {
       budget->usedBytes = (budget->usedBytes >= oldBytes) ? (budget->usedBytes - oldBytes) : 0U;
     }
+    // NOLINTNEXTLINE(cppcoreguidelines-no-malloc) -- Lua lua_Alloc C callback requires raw free
     std::free(ptr);
     return nullptr;
   }
-  if (budget != nullptr) {
-    const std::size_t nextBytes = (budget->usedBytes >= oldBytes) ? ((budget->usedBytes - oldBytes) + nsize) : nsize;
-    if (nextBytes > budget->maxBytes) {
-      return nullptr;
-    }
-    void* result = std::realloc(ptr, nsize);
-    if (result != nullptr) {
-      budget->usedBytes = nextBytes;
-    }
-    return result;
+  const std::size_t nextBytes =
+      (budget != nullptr && budget->usedBytes >= oldBytes) ? ((budget->usedBytes - oldBytes) + nsize) : nsize;
+  if (budget != nullptr && nextBytes > budget->maxBytes) {
+    return nullptr;
   }
-  return std::realloc(ptr, nsize);
+  // NOLINTNEXTLINE(cppcoreguidelines-no-malloc) -- Lua lua_Alloc C callback requires raw realloc
+  void* result = std::realloc(ptr, nsize);
+  if (budget != nullptr && result != nullptr) {
+    budget->usedBytes = nextBytes;
+  }
+  return result;
 }
 
 void SandboxInstructionHook(lua_State* L, lua_Debug* /*ar*/) {

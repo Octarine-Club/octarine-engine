@@ -114,37 +114,16 @@ TTF_Font* FontStore::GetScaled(const std::string& id, const float scale) const {
   constexpr int kMaxScaleKey = 800;
   constexpr int kUnitScaleMin = 99;
   constexpr int kUnitScaleMax = 101;
-  constexpr std::size_t kMaxScaledCacheEntries = 256;
 
   const int scaleKey = std::clamp(static_cast<int>(std::lround(scale * 100.0F)), kMinScaleKey, kMaxScaleKey);
   if (scaleKey >= kUnitScaleMin && scaleKey <= kUnitScaleMax) {
     return baseFont;
   }
-  const auto key = std::make_pair(id, scaleKey);
-  if (const auto it = scaled_fonts_.find(key); it != scaled_fonts_.end()) {
-    scaled_lru_.splice(scaled_lru_.begin(), scaled_lru_, it->second.lruIt);
-    return it->second.font;
+  bool createdNew = false;
+  TTF_Font* copy = GetOrCreateScaledCopy(id, scaleKey, createdNew);
+  if (createdNew && copy != nullptr) {
+    AttachScaledFallbacks(id, scaleKey);
   }
-  float baseSize = GetBaseSize(id);
-  if (baseSize <= 0.0F) {
-    baseSize = TTF_GetFontSize(baseFont);
-  }
-  if (baseSize <= 0.0F) {
-    return baseFont;
-  }
-  if (scaled_fonts_.size() >= kMaxScaledCacheEntries) {
-    EvictOldestScaledFont();
-  }
-  TTF_Font* copy = TTF_CopyFont(baseFont);
-  if (copy == nullptr) {
-    return baseFont;
-  }
-  TTF_ClearFallbackFonts(copy);
-  const float normalizedScale = static_cast<float>(scaleKey) / 100.0F;
-  TTF_SetFontSize(copy, baseSize * normalizedScale);
-  scaled_lru_.push_front(key);
-  scaled_fonts_.emplace(key, ScaledFontEntry{copy, scaled_lru_.begin()});
-  AttachScaledFallbacks(id, copy, normalizedScale);
   return copy;
 }
 
@@ -320,16 +299,70 @@ bool FontStore::WouldCreateFallbackCycle(const std::string& baseFontId, const st
   return false;
 }
 
-// NOLINTNEXTLINE(misc-no-recursion)
-void FontStore::AttachScaledFallbacks(const std::string& baseFontId, TTF_Font* scaledBase, const float scale) const {
-  if (scaledBase == nullptr) return;
-  const auto fbIt = fallback_ids_.find(baseFontId);
-  if (fbIt == fallback_ids_.end()) return;
+TTF_Font* FontStore::GetOrCreateScaledCopy(const std::string& id, const int scaleKey, bool& createdNew) const {
+  createdNew = false;
+  TTF_Font* baseFont = Get(id);
+  if (baseFont == nullptr) {
+    return nullptr;
+  }
+  constexpr std::size_t kMaxScaledCacheEntries = 256;
+  const auto key = std::make_pair(id, scaleKey);
+  if (const auto it = scaled_fonts_.find(key); it != scaled_fonts_.end()) {
+    scaled_lru_.splice(scaled_lru_.begin(), scaled_lru_, it->second.lruIt);
+    return it->second.font;
+  }
+  float baseSize = GetBaseSize(id);
+  if (baseSize <= 0.0F) {
+    baseSize = TTF_GetFontSize(baseFont);
+  }
+  if (baseSize <= 0.0F) {
+    return baseFont;
+  }
+  if (scaled_fonts_.size() >= kMaxScaledCacheEntries) {
+    EvictOldestScaledFont();
+  }
+  TTF_Font* copy = TTF_CopyFont(baseFont);
+  if (copy == nullptr) {
+    return baseFont;
+  }
+  TTF_ClearFallbackFonts(copy);
+  const float normalizedScale = static_cast<float>(scaleKey) / 100.0F;
+  TTF_SetFontSize(copy, baseSize * normalizedScale);
+  scaled_lru_.push_front(key);
+  scaled_fonts_.emplace(key, ScaledFontEntry{copy, scaled_lru_.begin()});
+  createdNew = true;
+  return copy;
+}
+
+void FontStore::AttachScaledFallbacksForNode(const std::string& curId, const int scaleKey,
+                                             std::vector<std::string>& worklist, std::set<std::string>& visited) const {
+  const auto fbIt = fallback_ids_.find(curId);
+  const auto curKey = std::make_pair(curId, scaleKey);
+  if (fbIt == fallback_ids_.end() || !scaled_fonts_.contains(curKey)) return;
+
   for (const std::string& fbId : fbIt->second) {
-    TTF_Font* scaledFb = GetScaled(fbId, scale);
-    if (scaledFb != nullptr && scaledFb != scaledBase) {
-      TTF_AddFallbackFont(scaledBase, scaledFb);
+    bool createdFb = false;
+    TTF_Font* scaledFb = GetOrCreateScaledCopy(fbId, scaleKey, createdFb);
+    const auto curIt = scaled_fonts_.find(curKey);
+    if (curIt == scaled_fonts_.end() || curIt->second.font == nullptr) {
+      return;
     }
+    if (scaledFb != nullptr && scaledFb != curIt->second.font) {
+      TTF_AddFallbackFont(curIt->second.font, scaledFb);
+    }
+    if (createdFb && scaledFb != nullptr && visited.insert(fbId).second) {
+      worklist.push_back(fbId);
+    }
+  }
+}
+
+void FontStore::AttachScaledFallbacks(const std::string& baseFontId, const int scaleKey) const {
+  std::vector<std::string> worklist{baseFontId};
+  std::set<std::string> visited{baseFontId};
+
+  for (std::size_t idx = 0; idx < worklist.size(); ++idx) {
+    const std::string curId = worklist[idx];
+    AttachScaledFallbacksForNode(curId, scaleKey, worklist, visited);
   }
 }
 

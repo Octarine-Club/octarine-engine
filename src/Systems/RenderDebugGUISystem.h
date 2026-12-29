@@ -53,7 +53,7 @@ class RenderDebugGUISystem {
   static bool HasActiveScriptErrorToast();
 
  private:
-  static void DrawDebugOverlays(Registry* registry, const EngineOptions& engineOptions, bool showGameOverlays,
+  static void DrawDebugOverlays(Registry* registry, EngineOptions& engineOptions, bool showGameOverlays,
                                 bool projectLoaded, float deltaTime);
   static void EntityInfoWindow(const Registry* registry);
   static void ScriptErrorToastWindow();

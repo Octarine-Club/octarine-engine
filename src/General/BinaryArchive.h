@@ -97,15 +97,16 @@ class BinaryWriter {
 
   template <typename T, typename WriteElemFn>
   [[nodiscard]] bool WriteVector(const std::vector<T>& items, WriteElemFn&& fn) {
+    auto&& writeElem = std::forward<WriteElemFn>(fn);
     if (items.size() > std::numeric_limits<std::uint32_t>::max()) {
       return false;
     }
     WriteU32(static_cast<std::uint32_t>(items.size()));
-    if constexpr (std::is_convertible_v<decltype(fn(*this, std::declval<const T&>())), bool>) {
-      return std::ranges::all_of(items, [&](const auto& item) { return static_cast<bool>(fn(*this, item)); });
+    if constexpr (std::is_convertible_v<decltype(writeElem(*this, std::declval<const T&>())), bool>) {
+      return std::ranges::all_of(items, [&](const auto& item) { return static_cast<bool>(writeElem(*this, item)); });
     } else {
       for (const auto& item : items) {
-        fn(*this, item);
+        writeElem(*this, item);
       }
       return true;
     }
@@ -251,6 +252,7 @@ class BinaryReader {
   template <typename T, typename ReadElemFn>
   [[nodiscard]] bool ReadVector(std::vector<T>& out, ReadElemFn&& fn,
                                 std::size_t maxElements = kDefaultMaxVectorElements) {
+    auto&& readElem = std::forward<ReadElemFn>(fn);
     std::uint32_t count = 0;
     if (!ReadU32(count) || static_cast<std::size_t>(count) > maxElements) {
       return false;
@@ -260,7 +262,7 @@ class BinaryReader {
     out.reserve(std::min<std::size_t>(count, Remaining()));
     for (std::uint32_t i = 0; i < count; ++i) {
       T elem{};
-      if (!fn(*this, elem)) {
+      if (!readElem(*this, elem)) {
         out.clear();
         return false;
       }

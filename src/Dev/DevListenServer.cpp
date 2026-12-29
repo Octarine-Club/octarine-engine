@@ -164,12 +164,12 @@ struct PendingCommand {
   std::shared_ptr<ReplySlot> slot;
 };
 
-// The subset of Impl the connection helpers touch, passed by reference so the free helpers need
-// not name the private DevListenServer::Impl type.
+// The subset of Impl the connection helpers touch, passed via non-owning pointers so the free
+// helpers need not name the private DevListenServer::Impl type.
 struct ListenerContext {
-  std::mutex& queue_mutex;
-  std::deque<PendingCommand>& queue;
-  std::atomic<bool>& stop_requested;
+  std::mutex* queue_mutex{nullptr};
+  std::deque<PendingCommand>* queue{nullptr};
+  std::atomic<bool>* stop_requested{nullptr};
 };
 
 bool IsMainThreadOp(OpCode op) {
@@ -210,11 +210,11 @@ namespace {
 void ParkAndReply(socket_t cs, ListenerContext& ctx, OpCode op, std::vector<char> body) {
   auto slot = std::make_shared<ReplySlot>();
   {
-    std::scoped_lock lk(ctx.queue_mutex);
-    ctx.queue.push_back(PendingCommand{op, std::move(body), slot});
+    std::scoped_lock lk(*ctx.queue_mutex);
+    ctx.queue->push_back(PendingCommand{op, std::move(body), slot});
   }
   std::unique_lock<std::mutex> lk(slot->m);
-  while (!slot->done && !ctx.stop_requested.load(std::memory_order_acquire)) {
+  while (!slot->done && !ctx.stop_requested->load(std::memory_order_acquire)) {
     slot->cv.wait_for(lk, std::chrono::milliseconds(kPumpWaitMs));
   }
   if (slot->done) {
@@ -386,7 +386,7 @@ bool DevListenServer::Start(const ServerOptions& opts) {
 
   impl_->listener = std::thread([this]() {
     socket_t ls = impl_->listen_sock;
-    ListenerContext ctx{impl_->queue_mutex, impl_->queue, impl_->stop_requested};
+    ListenerContext ctx{&impl_->queue_mutex, &impl_->queue, &impl_->stop_requested};
     while (!impl_->stop_requested.load(std::memory_order_acquire)) {
       // Wait up to kSelectTimeoutMs for a pending connection, then re-check stop_requested. This
       // is what makes Stop() prompt and deadlock-free: no blocking accept() to interrupt.

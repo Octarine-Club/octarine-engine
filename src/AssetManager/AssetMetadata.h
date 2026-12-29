@@ -39,9 +39,11 @@ struct FontSizeEntry {
   float size{kDefaultFontSize};
 
   FontSizeEntry() = default;
-  // Implicit conversion from float keeps `meta.sizes = {12.0f, 16.0f}` ergonomic at call sites.
-  // NOLINTNEXTLINE(google-explicit-constructor)
+  // Implicit conversion from float keeps `meta.sizes = {12.0F, 16.0F}` ergonomic at call sites
+  // (exercised by tests/AssetPipelineTest.cpp).
+  // NOLINTBEGIN(google-explicit-constructor,cppcoreguidelines-explicit-constructor,misc-explicit-constructor) -- above
   FontSizeEntry(float s) : size(s) {}
+  // NOLINTEND(google-explicit-constructor,cppcoreguidelines-explicit-constructor,misc-explicit-constructor)
   FontSizeEntry(std::optional<std::string> i, float s) : id(std::move(i)), size(s) {}
 
   bool operator==(float s) const { return size == s; }

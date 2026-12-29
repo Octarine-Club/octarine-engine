@@ -84,8 +84,6 @@ void CheckRotation2D() {
   const glm::vec2 diagonal = octarine::RotatedHalfExtents(half, Rotation2D::FromRadians(kQuarterTurn / 2.0F));
   Check(diagonal.x > half.x && diagonal.y > half.x, "a diagonal box grows its enclosing AABB");
 }
-}  // namespace
-
 // AngleUnits is a boundary conversion, not a storage change: radians mode is the identity, and
 // degrees mode round-trips without drifting.
 void CheckAngleUnits() {
@@ -105,6 +103,7 @@ void CheckAngleUnits() {
   Check(std::fabs(AngleUnits::ToAuthored(AngleUnits::ToRadians(137.5F)) - 137.5F) < 1e-3F,
         "degrees round-trip is stable");
 }
+}  // namespace
 
 OCTARINE_TEST_SUITE(SystemLogicTest) {
   CheckRotation2D();

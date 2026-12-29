@@ -48,7 +48,6 @@ using octarine::particles::EmitShapeType;
 using octarine::particles::EmitterClock;
 using octarine::particles::EmitterLayerDef;
 using octarine::particles::FloatKeyframe;
-using octarine::particles::LayerAuthoringData;
 using octarine::particles::ParticleBlock2D;
 using octarine::particles::ParticleBlockHeight;
 using octarine::particles::ParticleEffectDef;

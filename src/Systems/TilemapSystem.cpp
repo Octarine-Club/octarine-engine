@@ -26,7 +26,6 @@
 
 using octarine::tilemap::ActiveChunk;
 using octarine::tilemap::ChunkTemplate;
-using octarine::tilemap::FloorDiv;
 using octarine::tilemap::GlobalTileToChunk;
 using octarine::tilemap::GlobalTileToLocalTile;
 using octarine::tilemap::kTileChannel6;
@@ -1270,14 +1269,16 @@ glm::vec2 TilemapSystem::ResolveAABB(const float worldX, const float worldY, con
                               [this](const int32_t gx, const int32_t gy) { return GetTileByGlobalCoord(gx, gy); });
 }
 
+namespace {
 template <typename Fn>
-void ForEachProjectTemplate(octarine::tilemap::TilemapData& data, Fn&& fn) {
+void ForEachProjectTemplate(octarine::tilemap::TilemapData& data, const Fn& fn) {
   for (auto& tmpl : data.templates) fn(tmpl);
   for (auto& [_, vars] : data.templateVariants) {
     for (auto& var : vars) fn(var);
   }
   fn(data.borderTemplate);
 }
+}  // namespace
 
 void TilemapSystem::ApplyStaticLayerMaterials() {
   if (static_layer_materials_.empty()) return;

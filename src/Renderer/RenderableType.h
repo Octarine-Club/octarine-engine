@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-enum RenderableType : std::uint8_t {
+enum class RenderableType : std::uint8_t {
   SPRITE = 0,
   SQUARE_PRIMITIVE = 1,
   CIRCLE_PRIMITIVE = 2,

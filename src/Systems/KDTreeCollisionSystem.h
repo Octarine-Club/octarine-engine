@@ -46,7 +46,7 @@ enum class ColliderShape : uint8_t {
 
 inline bool IsFiniteFloat(float f) noexcept {
   volatile float vf = f;
-  uint32_t b;
+  uint32_t b = 0;
   float v = vf;
   std::memcpy(&b, &v, sizeof(b));
   return (b & 0x7F800000U) < 0x7F800000U;
@@ -239,8 +239,8 @@ struct Box {
   }
 
   [[nodiscard]] bool intersectsInDimension(const Box& other, const int dim) const {
-    if (dim == 0) return !(maxX < other.minX || minX > other.maxX);
-    if (dim == 1) return !(maxY < other.minY || minY > other.maxY);
+    if (dim == 0) return maxX >= other.minX && minX <= other.maxX;
+    if (dim == 1) return maxY >= other.minY && minY <= other.maxY;
     return false;
   }
 

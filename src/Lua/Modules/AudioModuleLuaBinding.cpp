@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Audio/AudioGainRegistry.h"
@@ -148,7 +149,7 @@ void WithAudioBus(LuaBindingContext& ctx, const std::string& bus, Fn&& fn, const
     return;
   }
   if (auto* audioSys = TryGetAudioSystem(ctx)) {
-    fn(*audioSys, *parsed);
+    std::forward<Fn>(fn)(*audioSys, *parsed);
   }
 }
 

@@ -341,11 +341,10 @@ void TestFlipbookUvBoundsAndNonFiniteSanitization() {
   bp.explicitCount = 2U;
   static_cast<void>(world.Burst(fx, bp));
 
-  std::uint64_t dummyTex = 1ULL;
   ParticleRenderOptions opts{};
-  opts.textureLookupUserData = &dummyTex;
-  opts.textureLookupFn = [](const void* ud, const std::uint32_t /*slot*/) noexcept -> SDL_Texture* {
-    return reinterpret_cast<SDL_Texture*>(const_cast<void*>(ud));
+  opts.textureLookupFn = [](const void* /*ud*/, const std::uint32_t /*slot*/) noexcept -> SDL_Texture* {
+    static std::uint64_t dummyTex = 1ULL;
+    return reinterpret_cast<SDL_Texture*>(&dummyTex);
   };
 
   ParticleRenderStaging staging{};

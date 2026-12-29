@@ -863,8 +863,8 @@ void FuzzRenderPrimitives(FuzzedDataProvider& fdp) {
   const float d1 = ConsumeAdversarialFloat(fdp);
   const float d2 = ConsumeAdversarialFloat(fdp);
   const float band = ConsumeAdversarialFloat(fdp);
-  const uint64_t k1 = RenderKey::ComputeSortKey(l1, d1, SPRITE, nullptr, 0, 0, band, true);
-  const uint64_t k2 = RenderKey::ComputeSortKey(l2, d2, SPRITE, nullptr, 0, 0, band, true);
+  const uint64_t k1 = RenderKey::ComputeSortKey(l1, d1, RenderableType::SPRITE, nullptr, 0, 0, band, true);
+  const uint64_t k2 = RenderKey::ComputeSortKey(l2, d2, RenderableType::SPRITE, nullptr, 0, 0, band, true);
   if (l1 < l2) {
     FuzzCheck(k1 < k2, "ComputeSortKey layer ordering violated");
   } else if (l1 == l2 && std::isfinite(d1) && std::isfinite(d2) && std::isfinite(band) && band > 0.0F && d1 <= d2) {

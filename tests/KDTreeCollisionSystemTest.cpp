@@ -237,10 +237,8 @@ void TestMultiShapeCollisions() {
   }
 }
 
-}  // namespace
-
 // Exercises rapid async collision start/consume/teardown sequences under TSan.
-static void RunAsyncTeardownStep(const bool waitAndConsume, const bool checkOverlap) {
+void RunAsyncTeardownStep(const bool waitAndConsume, const bool checkOverlap) {
   Registry reg;
   auto bus = std::make_unique<EventBus>();
   EngineContext ctx;
@@ -269,7 +267,7 @@ static void RunAsyncTeardownStep(const bool waitAndConsume, const bool checkOver
   }
 }
 
-static void TestAsyncTeardownLifecycle() {
+void TestAsyncTeardownLifecycle() {
   for (int i = 0; i < 64; ++i) {
     // Case A: wait + consume + immediate destroy
     RunAsyncTeardownStep(true, i == 0);
@@ -277,6 +275,8 @@ static void TestAsyncTeardownLifecycle() {
     RunAsyncTeardownStep(false, false);
   }
 }
+
+}  // namespace
 
 OCTARINE_TEST_SUITE(KDTreeCollisionSystemTest) {
   // --- Entering pair is emitted on first contact.

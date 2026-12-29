@@ -308,7 +308,7 @@ bool IsGeneratedAtlasArtifact(const fs::path& path) {
 
 template <typename InsertFn>
 void ScanCatalogFile(const fs::path& path, sol::state& lua, const std::optional<ScaleMode> defaultScaleMode,
-                     InsertFn&& insert) {
+                     const InsertFn& insert) {
   if (path.extension() == ".meta" || IsGeneratedAtlasArtifact(path)) return;
   const std::optional<AssetType> type = ClassifyByExtension(path);
   if (!type) return;
@@ -440,7 +440,7 @@ std::optional<fs::path> ResolveContainedScanDir(const fs::path& root, const fs::
 
 template <typename InsertFn>
 void WalkCatalogTree(const fs::path& scanRoot, sol::state& lua, const std::optional<ScaleMode> defaultScaleMode,
-                     const bool scanningProjectRoot, InsertFn&& insert) {
+                     const bool scanningProjectRoot, const InsertFn& insert) {
   std::error_code ec;
   for (auto it = fs::recursive_directory_iterator(scanRoot, fs::directory_options::skip_permission_denied, ec);
        it != fs::recursive_directory_iterator(); it.increment(ec)) {
@@ -456,6 +456,16 @@ void WalkCatalogTree(const fs::path& scanRoot, sol::state& lua, const std::optio
     if (!it->is_regular_file(ec)) continue;
     ScanCatalogFile(it->path(), lua, defaultScaleMode, insert);
   }
+}
+
+std::string ResolveManifestRelativePath(const std::string& fullPath, const std::filesystem::path& root) {
+  const std::filesystem::path normFull = std::filesystem::path(fullPath).lexically_normal();
+  std::filesystem::path rel = normFull.lexically_relative(root);
+  std::error_code ec;
+  if (rel.empty() || *rel.begin() == "..") {
+    rel = std::filesystem::relative(normFull, root, ec);
+  }
+  return (ec || rel.empty() || *rel.begin() == "..") ? fullPath : rel.generic_string();
 }
 }  // namespace
 
@@ -674,16 +684,6 @@ void AssetCatalog::DumpToLog() const {
   for (const auto& [id, entry] : entries_) {
     Logger::Info(std::string("  catalog[") + toAssetTypeString(entry.type) + "] " + id + " -> " + entry.fullPath);
   }
-}
-
-std::string ResolveManifestRelativePath(const std::string& fullPath, const std::filesystem::path& root) {
-  const std::filesystem::path normFull = std::filesystem::path(fullPath).lexically_normal();
-  std::filesystem::path rel = normFull.lexically_relative(root);
-  std::error_code ec;
-  if (rel.empty() || *rel.begin() == "..") {
-    rel = std::filesystem::relative(normFull, root, ec);
-  }
-  return (ec || rel.empty() || *rel.begin() == "..") ? fullPath : rel.generic_string();
 }
 
 bool AssetCatalog::WriteManifest(const std::string& outPath, const std::string& basePath) const {

@@ -120,8 +120,9 @@ sol::table UnwrapObservableShallow(const sol::table& tbl) {
   return tbl;
 }
 
+namespace {
 // Recursively copies data tables while stripping observable proxies and non-serializable types.
-// NOLINTNEXTLINE(misc-no-recursion)
+// NOLINTNEXTLINE(misc-no-recursion) -- bounded depth (<= 24) deep copy of Lua observable tables with cycle set
 sol::object UnwrapObservableDataDeepImpl(sol::state& lua, const sol::object& val, const int depth,
                                          std::unordered_set<const void*>& visited) {
   if (!val.valid() || val == sol::lua_nil || depth > 24) return sol::lua_nil;
@@ -142,6 +143,7 @@ sol::object UnwrapObservableDataDeepImpl(sol::state& lua, const sol::object& val
   visited.erase(raw.pointer());
   return copy;
 }
+}  // namespace
 
 sol::object UnwrapObservableDataDeep(sol::state& lua, const sol::object& val) {
   std::unordered_set<const void*> visited;
@@ -238,10 +240,8 @@ void AppendJsonIssuesArray(std::ostringstream& ss, const std::vector<UILayoutIss
 
 }  // namespace octarine::ui_preview_detail
 
-using octarine::ui_preview_detail::AppendCallbackCommentHeader;
 using octarine::ui_preview_detail::AppendJsonIssuesArray;
 using octarine::ui_preview_detail::AppendJsonStringList;
-using octarine::ui_preview_detail::ApplyMockTableFields;
 using octarine::ui_preview_detail::AreSameDiskPath;
 using octarine::ui_preview_detail::BuildDefaultScalarValue;
 using octarine::ui_preview_detail::BuildSeededArrayForPattern;
@@ -253,9 +253,7 @@ using octarine::ui_preview_detail::LoadSandboxedMockScript;
 using octarine::ui_preview_detail::MockSeedVariant;
 using octarine::ui_preview_detail::MockSourceModeName;
 using octarine::ui_preview_detail::PinLuaRegistryObject;
-using octarine::ui_preview_detail::ReadFileOrAssetText;
 using octarine::ui_preview_detail::RecordMockMtime;
-using octarine::ui_preview_detail::ResolveEffectivePresetTable;
 using octarine::ui_preview_detail::ResolveMockDiskPath;
 using octarine::ui_preview_detail::SeedFieldsIntoTableWithVariant;
 using octarine::ui_preview_detail::TryGetActiveViewContext;
@@ -1081,6 +1079,7 @@ void SeedFieldsIntoTableWithVariant(sol::state& lua, const Registry* reg, sol::t
   }
 }
 
+namespace {
 std::string PickSortedFirstPresetKey(const sol::table& presets) {
   std::vector<std::string> sortedKeys;
   for (const auto& [k, v] : presets) {
@@ -1089,6 +1088,7 @@ std::string PickSortedFirstPresetKey(const sol::table& presets) {
   std::ranges::sort(sortedKeys);
   return sortedKeys.empty() ? std::string() : sortedKeys.front();
 }
+}  // namespace
 
 sol::table ResolveEffectivePresetTable(const sol::table& rootTbl, const std::string& requestedPreset,
                                        std::string& outPresetKey) {

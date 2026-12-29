@@ -1,5 +1,6 @@
 #include "General/ZipWriter.h"
 
+#define ZLIB_CONST
 #include <zlib.h>
 
 #include <algorithm>
@@ -136,7 +137,7 @@ bool DeflateRaw(const void* data, std::size_t size, std::vector<std::uint8_t>& o
     return false;
   }
   outCompressed.resize(static_cast<std::size_t>(bound));
-  strm.next_in = const_cast<Bytef*>(static_cast<const Bytef*>(data));
+  strm.next_in = static_cast<const Bytef*>(data);
   strm.avail_in = static_cast<uInt>(size);
   strm.next_out = outCompressed.data();
   strm.avail_out = static_cast<uInt>(outCompressed.size());

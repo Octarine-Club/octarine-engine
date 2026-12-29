@@ -33,6 +33,8 @@
 
 namespace octarine::debug {
 
+namespace {
+
 void* SettingsReadOpen(ImGuiContext*, ImGuiSettingsHandler*, const char* name) {
   if (std::strcmp(name, "OpenState") == 0) {
     return reinterpret_cast<void*>(1);
@@ -67,6 +69,8 @@ void SettingsWriteAll(ImGuiContext*, ImGuiSettingsHandler* handler, ImGuiTextBuf
   buf->append(serialized.c_str());
   buf->append("\n");
 }
+
+}  // namespace
 
 void InstallImGuiSettingsHandler(Registry& registry) {
   ImGuiContext* ctx = ImGui::GetCurrentContext();
@@ -245,7 +249,7 @@ void RenderDebugGUISystem::EnsureBuiltInsInstalled(Registry& registry) {
   }
 }
 
-void RenderDebugGUISystem::DrawDebugOverlays(Registry* registry, const EngineOptions& engineOptions,
+void RenderDebugGUISystem::DrawDebugOverlays(Registry* registry, EngineOptions& engineOptions,
                                              const bool showGameOverlays, const bool projectLoaded,
                                              const float deltaTime) {
   if (!showGameOverlays) {
@@ -274,7 +278,7 @@ void RenderDebugGUISystem::DrawDebugOverlays(Registry* registry, const EngineOpt
     EntityInfoWindow(registry);
   }
   if (engineOptions.showImGuiDemoWindow) {
-    ImGui::ShowDemoWindow(&const_cast<EngineOptions&>(engineOptions).showImGuiDemoWindow);
+    ImGui::ShowDemoWindow(&engineOptions.showImGuiDemoWindow);
   }
 
   octarine::debug::DrawDebugViewportGizmos(*registry);

@@ -173,6 +173,12 @@ class AudioSystem {
     bool device_lost = false;
     int device_recovery_count = 0;
 
+    AudioSystemState() = default;
+    AudioSystemState(const AudioSystemState&) = delete;
+    AudioSystemState& operator=(const AudioSystemState&) = delete;
+    AudioSystemState(AudioSystemState&&) = delete;
+    AudioSystemState& operator=(AudioSystemState&&) = delete;
+
     void StopIfMatchingGeneration(const AudioTrackCache::Entry& entry);
     void DestroyMixerResources();
     ~AudioSystemState();
@@ -189,7 +195,7 @@ class AudioSystem {
   void SyncBusGroupGains() const;
   [[nodiscard]] bool IsBusEffectivelyPaused(AudioBus bus) const noexcept;
   [[nodiscard]] bool IsTrackPausedInSlot(const MIX_Track* track) const noexcept;
-  [[nodiscard]] bool IsTrackLiveOrPaused(const MIX_Track* track) const noexcept;
+  [[nodiscard]] bool IsTrackLiveOrPaused(MIX_Track* track) const noexcept;
   [[nodiscard]] AudioBus ResolveSourceBus(const std::string& clipId) const;
   void CreateBusGroupsAndPool();
   bool RecoverAudioDevice();

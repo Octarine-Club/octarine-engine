@@ -22,7 +22,7 @@ class ContextImpl final {
 
   void Update(std::tuple<Internal::resolve_yield_t<TComponents>...> components) {
     components_ = std::apply(
-        []<typename... T0>(T0&&... comps) {
+        []<typename... T0>(T0&... comps) {
           return std::make_tuple([&]() {
             if constexpr (std::is_pointer_v<std::remove_reference_t<T0>>) {
               return comps;
@@ -135,12 +135,8 @@ class ComponentQuery final {
 
   template <typename Func>
   void ForEach(Func&& func) {
-    if constexpr (std::is_invocable_v<Func, ContextFacade&, Entity, TComponents&...> ||
-                  std::is_invocable_v<Func, ContextFacade&, TComponents&...>) {
-      ForEachWithFacade(std::forward<Func>(func));
-    } else {
-      archetype_query_.ForEach(std::forward<Func>(func));
-    }
+    auto&& f = std::forward<Func>(func);
+    ForEachDispatch(f);
   }
 
   template <typename Func>
@@ -160,10 +156,20 @@ class ComponentQuery final {
   [[nodiscard]] size_t GetCount() const { return archetype_query_.GetTotalEntityCount(); }
 
  private:
+  template <typename Func>
+  void ForEachDispatch(Func& func) {
+    if constexpr (std::is_invocable_v<Func&, ContextFacade&, Entity, TComponents&...> ||
+                  std::is_invocable_v<Func&, ContextFacade&, TComponents&...>) {
+      ForEachWithFacade(func);
+    } else {
+      archetype_query_.ForEach(func);
+    }
+  }
+
   // ContextFacade-based iteration doesn't support optional components yet. Systems using
   // Opt<T> must use the simpler void(Entity, T&, U*...) or void(T&, U*...) signatures.
   template <typename Func>
-  void ForEachWithFacade(Func&& func) {
+  void ForEachWithFacade(Func& func) {
     static_assert(!(... || Internal::is_optional_v<TComponents>),
                   "Optional components are not yet supported in ContextFacade-based ForEach.");
     Internal::ContextImpl<TComponents...> contextImpl;
@@ -174,7 +180,7 @@ class ComponentQuery final {
     archetype_query_.ForEach([&](Entity entity, TComponents&... comps) {
       contextImpl.Update(std::forward_as_tuple(comps...));
       facade.SetEntity(entity);
-      if constexpr (std::is_invocable_v<Func, ContextFacade&, Entity, TComponents&...>) {
+      if constexpr (std::is_invocable_v<Func&, ContextFacade&, Entity, TComponents&...>) {
         func(facade, entity, comps...);
       } else {
         func(facade, comps...);

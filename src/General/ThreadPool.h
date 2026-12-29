@@ -44,7 +44,7 @@ class ThreadPool {
   // Runs fn(batchIndex, begin, end) over contiguous sub-ranges in parallel across the pool.
   // fn must be thread-safe for disjoint writes and must not be called from a worker thread.
   template <typename Fn>
-  static void ParallelChunks(size_t count, Fn&& fn) {
+  static void ParallelChunks(size_t count, const Fn& fn) {
     if (count == 0) return;
 
     const size_t numBatches = IsForceSerial() ? 1 : std::min(count, Instance().AvailableConcurrency());
@@ -71,18 +71,18 @@ class ThreadPool {
 
     const size_t per = (count + numBatches - 1) / numBatches;
     struct Context {
-      std::remove_reference_t<Fn>& fn;
-      Barrier& barrier;
+      const Fn* fn{nullptr};
+      Barrier* barrier{nullptr};
       size_t count{0};
       size_t per{0};
-    } ctx{fn, barrier, count, per};
+    } ctx{&fn, &barrier, count, per};
 
     Instance().SubmitBatch(numBatches - 1, [&ctx](const size_t b) {
       return [&ctx, b] {
         const size_t begin = b * ctx.per;
         const size_t end = std::min(begin + ctx.per, ctx.count);
-        ctx.fn(b, begin, end);
-        ctx.barrier.Signal();
+        (*ctx.fn)(b, begin, end);
+        ctx.barrier->Signal();
       };
     });
 
@@ -107,12 +107,13 @@ class ThreadPool {
 
   template <typename TaskFactory>
   void SubmitBatch(const size_t taskCount, TaskFactory&& factory) {
+    auto&& makeTask = std::forward<TaskFactory>(factory);
     if (taskCount == 0) return;
     {
       std::scoped_lock lk(jobs_mutex_);
       EnsureCapacityLocked(taskCount);
       for (size_t i = 0; i < taskCount; ++i) {
-        EnqueueLocked(factory(i));
+        EnqueueLocked(makeTask(i));
       }
     }
     if (taskCount == 1) {

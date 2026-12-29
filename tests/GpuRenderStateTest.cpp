@@ -57,9 +57,6 @@ using octarine::test::CheckEq;
 
 namespace {
 
-alignas(64) char g_matTexA[64];
-alignas(64) char g_matTexB[64];
-
 bool RunLua(sol::state& lua, const std::string& script) {
   const auto res = lua.safe_script(script, sol::script_pass_on_error);
   if (!res.valid()) {
@@ -252,22 +249,24 @@ void TestSoftwareFallbackAndBindResetSafety() {
 
 void TestRenderKeyMaterialSortingAndBatchingInvariants() {
   std::cout << "[RenderKey & RenderQueue: material sorting, layer default material, and batch stats]\n";
-  auto* texA = reinterpret_cast<SDL_Texture*>(g_matTexA);
-  auto* texB = reinterpret_cast<SDL_Texture*>(g_matTexB);
+  alignas(64) char matTexA[64]{};
+  alignas(64) char matTexB[64]{};
+  auto* texA = reinterpret_cast<SDL_Texture*>(matTexA);
+  auto* texB = reinterpret_cast<SDL_Texture*>(matTexB);
 
   // Precedence: layer > depthBand > materialId > type > blendMode > batchKey
-  const std::uint64_t kLayer0Mat2 = RenderKey::ComputeSortKey(0, 0.0f, SPRITE, texA, 0, 2);
-  const std::uint64_t kLayer1Mat0 = RenderKey::ComputeSortKey(1, 0.0f, SPRITE, texA, 0, 0);
+  const std::uint64_t kLayer0Mat2 = RenderKey::ComputeSortKey(0, 0.0f, RenderableType::SPRITE, texA, 0, 2);
+  const std::uint64_t kLayer1Mat0 = RenderKey::ComputeSortKey(1, 0.0f, RenderableType::SPRITE, texA, 0, 0);
   Check(kLayer1Mat0 > kLayer0Mat2, "layer outranks materialId");
 
-  const std::uint64_t kBand0Mat5 = RenderKey::ComputeSortKey(0, 0.0f, SPRITE, texA, 0, 5);
-  const std::uint64_t kBand1Mat1 = RenderKey::ComputeSortKey(0, 32.0f, SPRITE, texA, 0, 1);
+  const std::uint64_t kBand0Mat5 = RenderKey::ComputeSortKey(0, 0.0f, RenderableType::SPRITE, texA, 0, 5);
+  const std::uint64_t kBand1Mat1 = RenderKey::ComputeSortKey(0, 32.0f, RenderableType::SPRITE, texA, 0, 1);
   Check(kBand1Mat1 > kBand0Mat5, "depthBand outranks materialId");
 
-  const std::uint64_t kMat1AddTexB =
-      RenderKey::ComputeSortKey(0, 0.0f, TILE_CHUNK, texB, static_cast<std::uint8_t>(BlendMode::Add), 1);
+  const std::uint64_t kMat1AddTexB = RenderKey::ComputeSortKey(0, 0.0f, RenderableType::TILE_CHUNK, texB,
+                                                               static_cast<std::uint8_t>(BlendMode::Add), 1);
   const std::uint64_t kMat2BlendTexA =
-      RenderKey::ComputeSortKey(0, 0.0f, SPRITE, texA, static_cast<std::uint8_t>(BlendMode::Blend), 2);
+      RenderKey::ComputeSortKey(0, 0.0f, RenderableType::SPRITE, texA, static_cast<std::uint8_t>(BlendMode::Blend), 2);
   Check(kMat2BlendTexA > kMat1AddTexB, "materialId outranks type, blendMode, and texture hash within a depthBand");
 
   // Alternating materials coalescing within a band
@@ -1402,8 +1401,10 @@ void TestWorldPostBloomAndRawTextureHeadless() {
           "destroying world post material resets world_post_material_id_");
 
   const auto m1b = reg.CreateMaterial(sh);
-  auto* fakeTexA = reinterpret_cast<SDL_Texture*>(g_matTexA);
-  auto* fakeTexB = reinterpret_cast<SDL_Texture*>(g_matTexB);
+  alignas(64) char matTexA[64]{};
+  alignas(64) char matTexB[64]{};
+  auto* fakeTexA = reinterpret_cast<SDL_Texture*>(matTexA);
+  auto* fakeTexB = reinterpret_cast<SDL_Texture*>(matTexB);
 
   Check(!reg.SetMaterialRawTexture(0, 0, fakeTexA), "SetMaterialRawTexture rejects id 0");
   Check(!reg.SetMaterialRawTexture(m4, MaterialRegistry::kMaxExtraSamplers, fakeTexA),

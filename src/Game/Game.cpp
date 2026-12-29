@@ -119,7 +119,8 @@
 #include "UI/UIPreviewer.h"
 #endif
 
-inline bool LoadGame(sol::state& lua, const AssetManager& assetManager, const GameConfig& gameConfig) {
+namespace {
+bool LoadGame(sol::state& lua, const AssetManager& assetManager, const GameConfig& gameConfig) {
   const auto filePath = assetManager.GetFullPath(gameConfig.GetStartupScript());
 
   Logger::Info("Loading entry script: " + filePath);
@@ -155,6 +156,7 @@ inline bool LoadGame(sol::state& lua, const AssetManager& assetManager, const Ga
   Logger::Info("Just opened entry script: " + filePath);
   return true;
 }
+}  // namespace
 
 Game::Game() {
   registry_ = std::make_unique<Registry>();

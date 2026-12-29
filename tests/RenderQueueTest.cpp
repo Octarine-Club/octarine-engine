@@ -59,10 +59,17 @@ std::uint64_t Key(const unsigned int layer, const float depth, const RenderableT
   return RenderKey::ComputeSortKey(layer, depth, type, batchKey, static_cast<std::uint8_t>(blend));
 }
 
-// Fake texture handles — ComputeSortKey only hashes the pointer value. 64-byte alignment keeps
+// Fake texture handles - ComputeSortKey only hashes the pointer value. 64-byte alignment keeps
 // the two values apart in the bits the hash actually reads (it shifts off the low 4).
-alignas(64) char g_texMemA[64];
-alignas(64) char g_texMemB[64];
+SDL_Texture* FakeTexA() noexcept {
+  alignas(64) static char mem[64]{};
+  return reinterpret_cast<SDL_Texture*>(mem);
+}
+
+SDL_Texture* FakeTexB() noexcept {
+  alignas(64) static char mem[64]{};
+  return reinterpret_cast<SDL_Texture*>(mem);
+}
 
 void TestUIPrimitiveRendering() {
   std::cout << "[ui_primitive] RenderUIPrimitiveSystem emplaces layout-driven primitives\n";
@@ -570,8 +577,8 @@ void TestPerLayerYSortConfiguration() {
   Renderer::set_layer_y_sort(rq, 2, false);
   rq.SetLayerYSort(3, true, 64.0f);
 
-  auto* tex1 = reinterpret_cast<SDL_Texture*>(g_texMemA);
-  auto* tex2 = reinterpret_cast<SDL_Texture*>(g_texMemB);
+  SDL_Texture* tex1 = FakeTexA();
+  SDL_Texture* tex2 = FakeTexB();
   for (int i = 0; i < 32; ++i) {
     SDL_Texture* t = (i % 2 == 0) ? tex1 : tex2;
     auto& flatCmd = rq.EmplaceSprite(2, static_cast<float>(i * 53 - 400), t);
@@ -585,10 +592,10 @@ void TestPerLayerYSortConfiguration() {
   rq.Clear();
   CheckEq(rq.EmplaceSprite(3, 5.0f, tex1).destX, 0.0f, "layer 3 emplace ok");
   rq.Clear();
-  const auto kBandA =
-      RenderKey::ComputeSortKey(3, 5.0f, SPRITE, tex1, 0, 0, rq.GetLayerYSort(3).bandPx, rq.GetLayerYSort(3).enabled);
-  const auto kBandB =
-      RenderKey::ComputeSortKey(3, 60.0f, SPRITE, tex1, 0, 0, rq.GetLayerYSort(3).bandPx, rq.GetLayerYSort(3).enabled);
+  const auto kBandA = RenderKey::ComputeSortKey(3, 5.0f, RenderableType::SPRITE, tex1, 0, 0, rq.GetLayerYSort(3).bandPx,
+                                                rq.GetLayerYSort(3).enabled);
+  const auto kBandB = RenderKey::ComputeSortKey(3, 60.0f, RenderableType::SPRITE, tex1, 0, 0,
+                                                rq.GetLayerYSort(3).bandPx, rq.GetLayerYSort(3).enabled);
   CheckEq(kBandA, kBandB, "custom 64px Y-sort band groups depth 5 and 60 together");
 }
 
@@ -827,11 +834,11 @@ void TestExtremeDepthAndNegativeLayerClamp() {
   std::cout << "[sortkey+layers] Extreme finite depth saturates cleanly & negative layers clamp to 0\n";
   // Extreme finite depth values must saturate in the 17-bit depthBand without int64 cast overflow
   // or bleeding into layer bits.
-  const std::uint64_t hiKey = RenderKey::ComputeSortKey(0u, 1e30f, SPRITE, nullptr);
-  const std::uint64_t loKey = RenderKey::ComputeSortKey(0u, -1e30f, SPRITE, nullptr);
-  const std::uint64_t maxTinyBand =
-      RenderKey::ComputeSortKey(0u, std::numeric_limits<float>::max(), SPRITE, nullptr, 0u, 0u, 1e-35f, true);
-  const std::uint64_t layer1Key = RenderKey::ComputeSortKey(1u, -1e30f, SPRITE, nullptr);
+  const std::uint64_t hiKey = RenderKey::ComputeSortKey(0u, 1e30f, RenderableType::SPRITE, nullptr);
+  const std::uint64_t loKey = RenderKey::ComputeSortKey(0u, -1e30f, RenderableType::SPRITE, nullptr);
+  const std::uint64_t maxTinyBand = RenderKey::ComputeSortKey(0u, std::numeric_limits<float>::max(),
+                                                              RenderableType::SPRITE, nullptr, 0u, 0u, 1e-35f, true);
+  const std::uint64_t layer1Key = RenderKey::ComputeSortKey(1u, -1e30f, RenderableType::SPRITE, nullptr);
   Check(hiKey > loKey, "extreme positive finite depth sorts after extreme negative finite depth");
   CheckEq(hiKey >> 48U, static_cast<std::uint64_t>(0), "extreme depth does not bleed into layer field");
   CheckEq(maxTinyBand >> 48U, static_cast<std::uint64_t>(0), "overflowed depth/band quotient stays in layer 0");
@@ -940,12 +947,13 @@ void TestParticleBatchSortAndBlendPremultiplied() {
   CheckEq(octarine::ToSdlBlendMode(BlendMode::BlendPremultiplied), SDL_BLENDMODE_BLEND_PREMULTIPLIED,
           "ToSdlBlendMode(BlendPremultiplied) == SDL_BLENDMODE_BLEND_PREMULTIPLIED");
 
-  const void* texA = g_texMemA;
-  const void* texB = g_texMemB;
-  Check(Key(0, 0.0f, TILE_CHUNK, texA, BlendMode::Blend) < Key(0, 0.0f, PARTICLE_BATCH, texA, BlendMode::Blend),
+  SDL_Texture* texA = FakeTexA();
+  SDL_Texture* texB = FakeTexB();
+  Check(Key(0, 0.0f, RenderableType::TILE_CHUNK, texA, BlendMode::Blend) <
+            Key(0, 0.0f, RenderableType::PARTICLE_BATCH, texA, BlendMode::Blend),
         "PARTICLE_BATCH (8) sorts after TILE_CHUNK (7) within same band/material");
-  Check(Key(0, 0.0f, PARTICLE_BATCH, texB, BlendMode::Add) <
-            Key(0, 0.0f, PARTICLE_BATCH, texA, BlendMode::BlendPremultiplied),
+  Check(Key(0, 0.0f, RenderableType::PARTICLE_BATCH, texB, BlendMode::Add) <
+            Key(0, 0.0f, RenderableType::PARTICLE_BATCH, texA, BlendMode::BlendPremultiplied),
         "BlendPremultiplied (5) outranks texture hash and sorts after Add (2)");
 
   RenderQueue rq(32);
@@ -961,7 +969,8 @@ void TestParticleBatchSortAndBlendPremultiplied() {
 
   rq.Sort();
   auto it = rq.begin();
-  CheckEq(it->type, PARTICLE_BATCH, "first sorted key is PARTICLE_BATCH");
+  CheckEq(static_cast<int>(it->type), static_cast<int>(RenderableType::PARTICLE_BATCH),
+          "first sorted key is PARTICLE_BATCH");
   CheckEq(it->payload.particleBatch.vertexCount, 300, "layer 2 Add sorts before layer 2 BlendPremultiplied");
   ++it;
   CheckEq(it->payload.particleBatch.vertexCount, 200, "layer 2 BlendPremultiplied sorts before layer 5");
@@ -1152,34 +1161,45 @@ void TestParticleBatchSoftwareRendering() {
 }  // namespace
 
 OCTARINE_TEST_SUITE(RenderQueueTest) {
-  const void* texA = g_texMemA;
-  const void* texB = g_texMemB;
+  SDL_Texture* texA = FakeTexA();
+  SDL_Texture* texB = FakeTexB();
 
   std::cout << "[sortkey] field precedence\n";
   {
-    Check(Key(1, 0.0f, SPRITE, nullptr) > Key(0, 1000000.0f, SPRITE, nullptr), "layer outranks any depth difference");
-    Check(Key(0, 2.0f * RenderKey::kDefaultYBandPx, SPRITE, nullptr) > Key(0, 0.0f, SPRITE, nullptr),
+    Check(Key(1, 0.0f, RenderableType::SPRITE, nullptr) > Key(0, 1000000.0f, RenderableType::SPRITE, nullptr),
+          "layer outranks any depth difference");
+    Check(Key(0, 2.0f * RenderKey::kDefaultYBandPx, RenderableType::SPRITE, nullptr) >
+              Key(0, 0.0f, RenderableType::SPRITE, nullptr),
           "deeper band sorts later within a layer");
-    CheckEq(Key(0, 0.25f * RenderKey::kDefaultYBandPx, SPRITE, nullptr),
-            Key(0, 0.75f * RenderKey::kDefaultYBandPx, SPRITE, nullptr), "depths inside one band share a key");
-    Check(Key(0, -2.0f * RenderKey::kDefaultYBandPx, SPRITE, nullptr) < Key(0, 0.0f, SPRITE, nullptr),
+    CheckEq(Key(0, 0.25f * RenderKey::kDefaultYBandPx, RenderableType::SPRITE, nullptr),
+            Key(0, 0.75f * RenderKey::kDefaultYBandPx, RenderableType::SPRITE, nullptr),
+            "depths inside one band share a key");
+    Check(Key(0, -2.0f * RenderKey::kDefaultYBandPx, RenderableType::SPRITE, nullptr) <
+              Key(0, 0.0f, RenderableType::SPRITE, nullptr),
           "negative depth sorts before zero (band bias)");
-    Check(RenderKey::ComputeSortKey(0, 0.0f, SPRITE, nullptr, 0, 1) >
-              RenderKey::ComputeSortKey(0, 0.0f, TILE_CHUNK, nullptr, 0, 0),
+    Check(RenderKey::ComputeSortKey(0, 0.0f, RenderableType::SPRITE, nullptr, 0, 1) >
+              RenderKey::ComputeSortKey(0, 0.0f, RenderableType::TILE_CHUNK, nullptr, 0, 0),
           "materialId clusters within depth band before type/blend/texture");
-    Check(Key(0, 0.0f, SPRITE, nullptr) != Key(0, 0.0f, SQUARE_PRIMITIVE, nullptr), "type participates in the key");
-    Check(Key(0, 0.0f, SPRITE, nullptr) != Key(0, 0.0f, CIRCLE_PRIMITIVE, nullptr), "circle type participates in key");
-    Check(Key(0, 0.0f, SPRITE, nullptr) != Key(0, 0.0f, LINE_PRIMITIVE, nullptr), "line type participates in key");
-    Check(Key(0, 0.0f, SPRITE, nullptr) != Key(0, 0.0f, TRIANGLE_PRIMITIVE, nullptr),
+    Check(Key(0, 0.0f, RenderableType::SPRITE, nullptr) != Key(0, 0.0f, RenderableType::SQUARE_PRIMITIVE, nullptr),
+          "type participates in the key");
+    Check(Key(0, 0.0f, RenderableType::SPRITE, nullptr) != Key(0, 0.0f, RenderableType::CIRCLE_PRIMITIVE, nullptr),
+          "circle type participates in key");
+    Check(Key(0, 0.0f, RenderableType::SPRITE, nullptr) != Key(0, 0.0f, RenderableType::LINE_PRIMITIVE, nullptr),
+          "line type participates in key");
+    Check(Key(0, 0.0f, RenderableType::SPRITE, nullptr) != Key(0, 0.0f, RenderableType::TRIANGLE_PRIMITIVE, nullptr),
           "triangle type participates in key");
-    Check(Key(0, 0.0f, SPRITE, nullptr) != Key(0, 0.0f, CAPSULE_PRIMITIVE, nullptr),
+    Check(Key(0, 0.0f, RenderableType::SPRITE, nullptr) != Key(0, 0.0f, RenderableType::CAPSULE_PRIMITIVE, nullptr),
           "capsule type participates in key");
-    Check(Key(0, 0.0f, SPRITE, texA) != Key(0, 0.0f, SPRITE, texB), "distinct textures get distinct batch hashes");
-    CheckEq(Key(0, 0.0f, SPRITE, texA), Key(0, 0.0f, SPRITE, texA), "key is deterministic");
+    Check(Key(0, 0.0f, RenderableType::SPRITE, texA) != Key(0, 0.0f, RenderableType::SPRITE, texB),
+          "distinct textures get distinct batch hashes");
+    CheckEq(Key(0, 0.0f, RenderableType::SPRITE, texA), Key(0, 0.0f, RenderableType::SPRITE, texA),
+            "key is deterministic");
     // Blend sits above the texture hash inside the batch bits, so every same-blend run clusters
-    // before texture clustering — regardless of which texture pointers are involved.
-    Check(Key(0, 0.0f, SPRITE, texA, BlendMode::Blend) < Key(0, 0.0f, SPRITE, texB, BlendMode::Add) &&
-              Key(0, 0.0f, SPRITE, texB, BlendMode::Blend) < Key(0, 0.0f, SPRITE, texA, BlendMode::Add),
+    // before texture clustering - regardless of which texture pointers are involved.
+    Check(Key(0, 0.0f, RenderableType::SPRITE, texA, BlendMode::Blend) <
+                  Key(0, 0.0f, RenderableType::SPRITE, texB, BlendMode::Add) &&
+              Key(0, 0.0f, RenderableType::SPRITE, texB, BlendMode::Blend) <
+                  Key(0, 0.0f, RenderableType::SPRITE, texA, BlendMode::Add),
           "blend mode outranks texture hash");
   }
 
@@ -1223,12 +1243,12 @@ OCTARINE_TEST_SUITE(RenderQueueTest) {
     // and texture every other entry. After Sort the queue must contain exactly one blend boundary
     // and one texture boundary inside each blend run.
     const BlendMode blends[2] = {BlendMode::Blend, BlendMode::Add};
-    const void* textures[2] = {texA, texB};
+    SDL_Texture* textures[2] = {texA, texB};
     for (int i = 0; i < 16; ++i) {
       const BlendMode blend = blends[i % 2];
-      const void* texture = textures[(i / 2) % 2];
+      SDL_Texture* texture = textures[(i / 2) % 2];
       auto& cmd = queue.EmplaceSprite(0, 0.0f, texture, blend);
-      cmd.texture = static_cast<SDL_Texture*>(const_cast<void*>(texture));
+      cmd.texture = texture;
       cmd.blendMode = octarine::ToSdlBlendMode(blend);
     }
     queue.Sort();

@@ -42,6 +42,18 @@ void ConfigureMacMetalLayerVSync(SDL_Renderer* sdlRenderer, const bool enabled) 
                                                              enabled);
 }
 #endif
+
+bool HasPngExtension(std::string_view path) {
+  constexpr std::string_view kPngExt = ".png";
+  if (path.size() < kPngExt.size()) return false;
+  const std::string_view tail = path.substr(path.size() - kPngExt.size());
+  for (std::size_t i = 0; i < kPngExt.size(); ++i) {
+    if (static_cast<char>(std::tolower(static_cast<unsigned char>(tail[i]))) != kPngExt[i]) {
+      return false;
+    }
+  }
+  return true;
+}
 }  // namespace
 
 bool Renderer::CreateScene(SDL_Renderer* sdlRenderer, const int width, const int height) {
@@ -436,18 +448,6 @@ void Renderer::ApplyVSync(SDL_Renderer* sdlRenderer, const bool enabled) {
 #endif
 }
 
-bool HasPngExtension(std::string_view path) {
-  constexpr std::string_view kPngExt = ".png";
-  if (path.size() < kPngExt.size()) return false;
-  const std::string_view tail = path.substr(path.size() - kPngExt.size());
-  for (std::size_t i = 0; i < kPngExt.size(); ++i) {
-    if (static_cast<char>(std::tolower(static_cast<unsigned char>(tail[i]))) != kPngExt[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
 bool Renderer::CaptureScene(SDL_Renderer* sdlRenderer, const std::string& path) const {
   if (scene_texture_ == nullptr) {
     Logger::Error("Renderer::CaptureScene: no scene texture to capture");
@@ -645,13 +645,13 @@ class GeometryBatcher {
  public:
   GeometryBatcher(std::vector<SDL_Vertex>& verts, std::vector<int>& indices, DrawStateCache& state,
                   MaterialRegistry* materials, SDL_Texture* whiteTex = nullptr)
-      : verts_(verts), indices_(indices), state_(state), materials_(materials), white_tex_(whiteTex) {
-    verts_.clear();
-    indices_.clear();
+      : verts_(&verts), indices_(&indices), state_(&state), materials_(materials), white_tex_(whiteTex) {
+    verts_->clear();
+    indices_->clear();
   }
 
   void SetWhiteTexture(SDL_Texture* whiteTex) noexcept { white_tex_ = whiteTex; }
-  void InvalidateDrawColor() noexcept { state_.InvalidateDrawColor(); }
+  void InvalidateDrawColor() noexcept { state_->InvalidateDrawColor(); }
 
   void SetMaterial(SDL_Renderer* renderer, const std::uint8_t materialId) {
     if (materialId != batch_material_) {
@@ -663,11 +663,11 @@ class GeometryBatcher {
   void PushSprite(SDL_Renderer* renderer, const SpriteCommand& cmd, const QuadGradient* gradient = nullptr) {
     if (cmd.texture == nullptr) return;
     if (kind_ != BatchKind::Sprite || batch_tex_ != cmd.texture || batch_blend_ != cmd.blendMode ||
-        verts_.size() + 4 > kMaxBatchVerts) {
+        verts_->size() + 4 > kMaxBatchVerts) {
       Flush(renderer);
       if (!ResolveTextureInvSize(cmd.texture)) {
         BindActiveMaterial(renderer);
-        DrawSprite(renderer, state_, cmd);
+        DrawSprite(renderer, *state_, cmd);
         return;
       }
       kind_ = BatchKind::Sprite;
@@ -697,11 +697,11 @@ class GeometryBatcher {
   void PushText(SDL_Renderer* renderer, const TextCommand& cmd) {
     if (cmd.texture == nullptr) return;
     if (kind_ != BatchKind::Sprite || batch_tex_ != cmd.texture || batch_blend_ != SDL_BLENDMODE_BLEND ||
-        verts_.size() + 4 > kMaxBatchVerts) {
+        verts_->size() + 4 > kMaxBatchVerts) {
       Flush(renderer);
       if (!ResolveTextureInvSize(cmd.texture)) {
         BindActiveMaterial(renderer);
-        DrawText(renderer, state_, cmd);
+        DrawText(renderer, *state_, cmd);
         return;
       }
       kind_ = BatchKind::Sprite;
@@ -732,8 +732,8 @@ class GeometryBatcher {
     if (batch_material_ == 0 && effectiveThickness * renderScale <= kHairlineScaleThreshold) {
       Flush(renderer);
       BindActiveMaterial(renderer);
-      state_.ApplyDrawBlend(renderer, cmd.blendMode);
-      state_.ApplyDrawColor(renderer, cmd.color);
+      state_->ApplyDrawBlend(renderer, cmd.blendMode);
+      state_->ApplyDrawColor(renderer, cmd.color);
       SDL_RenderLine(renderer, cmd.start.x, cmd.start.y, cmd.end.x, cmd.end.y);
       return;
     }
@@ -772,15 +772,15 @@ class GeometryBatcher {
     if (cmd.filled) {
       EnsureUntextured(renderer, cmd.blendMode, 3);
       const SDL_FColor fcol = ToSdlFColor(cmd.color);
-      const int base = static_cast<int>(verts_.size());
-      const size_t startIdx = verts_.size();
-      verts_.push_back({cmd.p1, fcol, {0.0f, 0.0f}});
-      verts_.push_back({cmd.p2, fcol, {0.0f, 0.0f}});
-      verts_.push_back({cmd.p3, fcol, {0.0f, 0.0f}});
+      const int base = static_cast<int>(verts_->size());
+      const size_t startIdx = verts_->size();
+      verts_->push_back({cmd.p1, fcol, {0.0f, 0.0f}});
+      verts_->push_back({cmd.p2, fcol, {0.0f, 0.0f}});
+      verts_->push_back({cmd.p3, fcol, {0.0f, 0.0f}});
       if (batch_material_ != 0) NormalizeBatchUvs(startIdx);
-      indices_.push_back(base);
-      indices_.push_back(base + 1);
-      indices_.push_back(base + 2);
+      indices_->push_back(base);
+      indices_->push_back(base + 1);
+      indices_->push_back(base + 2);
       return;
     }
 
@@ -791,8 +791,8 @@ class GeometryBatcher {
         std::abs(twiceArea) < 0.0001f) {
       Flush(renderer);
       BindActiveMaterial(renderer);
-      state_.ApplyDrawBlend(renderer, cmd.blendMode);
-      state_.ApplyDrawColor(renderer, cmd.color);
+      state_->ApplyDrawBlend(renderer, cmd.blendMode);
+      state_->ApplyDrawColor(renderer, cmd.color);
       const SDL_FPoint points[4] = {cmd.p1, cmd.p2, cmd.p3, cmd.p1};
       SDL_RenderLines(renderer, points, 4);
       return;
@@ -865,7 +865,7 @@ class GeometryBatcher {
     if (vCount > kMaxBatchVerts) {
       Flush(renderer);
       BindActiveMaterial(renderer);
-      DrawTileChunk(renderer, state_, cmd);
+      DrawTileChunk(renderer, *state_, cmd);
       return;
     }
     if (cmd.texture == nullptr) {
@@ -874,11 +874,11 @@ class GeometryBatcher {
       return;
     }
     if (kind_ != BatchKind::Sprite || batch_tex_ != cmd.texture || batch_blend_ != cmd.blendMode ||
-        verts_.size() + vCount > kMaxBatchVerts) {
+        verts_->size() + vCount > kMaxBatchVerts) {
       Flush(renderer);
       if (!ResolveTextureInvSize(cmd.texture)) {
         BindActiveMaterial(renderer);
-        DrawTileChunk(renderer, state_, cmd);
+        DrawTileChunk(renderer, *state_, cmd);
         return;
       }
       kind_ = BatchKind::Sprite;
@@ -917,9 +917,9 @@ class GeometryBatcher {
       activeTex = white_tex_;
     }
     if (activeTex != nullptr) {
-      state_.ApplyTextureState(renderer, activeTex, SDL_Color{255, 255, 255, 255}, cmd.blendMode);
+      state_->ApplyTextureState(renderer, activeTex, SDL_Color{255, 255, 255, 255}, cmd.blendMode);
     } else {
-      state_.ApplyDrawBlend(renderer, cmd.blendMode);
+      state_->ApplyDrawBlend(renderer, cmd.blendMode);
     }
 
     if (cmd.vertexCount <= kMaxChunkVerts) {
@@ -935,27 +935,27 @@ class GeometryBatcher {
   }
 
   void Flush(SDL_Renderer* renderer) {
-    if (verts_.empty()) return;
+    if (verts_->empty()) return;
     BindActiveMaterial(renderer);
     if (kind_ == BatchKind::Sprite) {
-      state_.ApplyTextureState(renderer, batch_tex_, SDL_Color{255, 255, 255, 255}, batch_blend_);
-      SDL_RenderGeometry(renderer, batch_tex_, verts_.data(), static_cast<int>(verts_.size()), indices_.data(),
-                         static_cast<int>(indices_.size()));
+      state_->ApplyTextureState(renderer, batch_tex_, SDL_Color{255, 255, 255, 255}, batch_blend_);
+      SDL_RenderGeometry(renderer, batch_tex_, verts_->data(), static_cast<int>(verts_->size()), indices_->data(),
+                         static_cast<int>(indices_->size()));
     } else if (kind_ == BatchKind::Untextured) {
       // SDL 3.4's GPU 2D renderer uses its color-only vertex shader and bypasses SDL_GPURenderState
       // on untextured draws, so bind a persistent 1x1 white texture whenever a custom material is active.
       if (batch_material_ != 0 && white_tex_ != nullptr) {
-        state_.ApplyTextureState(renderer, white_tex_, SDL_Color{255, 255, 255, 255}, batch_blend_);
-        SDL_RenderGeometry(renderer, white_tex_, verts_.data(), static_cast<int>(verts_.size()), indices_.data(),
-                           static_cast<int>(indices_.size()));
+        state_->ApplyTextureState(renderer, white_tex_, SDL_Color{255, 255, 255, 255}, batch_blend_);
+        SDL_RenderGeometry(renderer, white_tex_, verts_->data(), static_cast<int>(verts_->size()), indices_->data(),
+                           static_cast<int>(indices_->size()));
       } else {
-        state_.ApplyDrawBlend(renderer, batch_blend_);
-        SDL_RenderGeometry(renderer, nullptr, verts_.data(), static_cast<int>(verts_.size()), indices_.data(),
-                           static_cast<int>(indices_.size()));
+        state_->ApplyDrawBlend(renderer, batch_blend_);
+        SDL_RenderGeometry(renderer, nullptr, verts_->data(), static_cast<int>(verts_->size()), indices_->data(),
+                           static_cast<int>(indices_->size()));
       }
     }
-    verts_.clear();
-    indices_.clear();
+    verts_->clear();
+    indices_->clear();
     kind_ = BatchKind::None;
   }
 
@@ -969,11 +969,11 @@ class GeometryBatcher {
 
   void AppendIndexedGeometry(const SDL_Vertex* vertices, const int vertexCount, const int* indices,
                              const int indexCount) {
-    const int base = static_cast<int>(verts_.size());
-    verts_.insert(verts_.end(), vertices, vertices + vertexCount);
-    indices_.reserve(indices_.size() + static_cast<size_t>(indexCount));
+    const int base = static_cast<int>(verts_->size());
+    verts_->insert(verts_->end(), vertices, vertices + vertexCount);
+    indices_->reserve(indices_->size() + static_cast<size_t>(indexCount));
     for (int i = 0; i < indexCount; ++i) {
-      indices_.push_back(base + indices[i]);
+      indices_->push_back(base + indices[i]);
     }
   }
 
@@ -1003,7 +1003,7 @@ class GeometryBatcher {
   }
 
   void EnsureUntextured(SDL_Renderer* renderer, const SDL_BlendMode blend, const size_t neededVerts) {
-    if (kind_ != BatchKind::Untextured || batch_blend_ != blend || verts_.size() + neededVerts > kMaxBatchVerts) {
+    if (kind_ != BatchKind::Untextured || batch_blend_ != blend || verts_->size() + neededVerts > kMaxBatchVerts) {
       Flush(renderer);
       kind_ = BatchKind::Untextured;
       batch_blend_ = blend;
@@ -1031,8 +1031,8 @@ class GeometryBatcher {
     if (batch_material_ == 0 && effectiveThickness * renderScale <= kHairlineScaleThreshold) {
       Flush(renderer);
       BindActiveMaterial(renderer);
-      state_.ApplyDrawBlend(renderer, cmd.blendMode);
-      state_.ApplyDrawColor(renderer, cmd.color);
+      state_->ApplyDrawBlend(renderer, cmd.blendMode);
+      state_->ApplyDrawColor(renderer, cmd.color);
       SDL_FPoint points[kMaxCircleSegments + 1];
       glm::vec2 unitDir{1.0f, 0.0f};
       for (int i = 0; i < segments; ++i) {
@@ -1075,8 +1075,8 @@ class GeometryBatcher {
     if (batch_material_ == 0 && effectiveThickness * renderScale <= kHairlineScaleThreshold) {
       Flush(renderer);
       BindActiveMaterial(renderer);
-      state_.ApplyDrawBlend(renderer, cmd.blendMode);
-      state_.ApplyDrawColor(renderer, cmd.color);
+      state_->ApplyDrawBlend(renderer, cmd.blendMode);
+      state_->ApplyDrawColor(renderer, cmd.color);
       SDL_FPoint points[kMaxCapsuleVerts + 1];
       for (int i = 0; i < totalVerts; ++i) {
         points[i] = {centers[i].x + cmd.radius * normals[i].x, centers[i].y + cmd.radius * normals[i].y};
@@ -1121,17 +1121,17 @@ class GeometryBatcher {
   void AppendQuad(const SDL_FPoint p0, const SDL_FPoint p1, const SDL_FPoint p2, const SDL_FPoint p3,
                   const SDL_FColor& c0, const SDL_FColor& c1, const SDL_FColor& c2, const SDL_FColor& c3,
                   const float u0, const float v0, const float u1, const float v1) {
-    const int base = static_cast<int>(verts_.size());
-    verts_.push_back({p0, c0, {u0, v0}});
-    verts_.push_back({p1, c1, {u1, v0}});
-    verts_.push_back({p2, c2, {u1, v1}});
-    verts_.push_back({p3, c3, {u0, v1}});
-    indices_.push_back(base);
-    indices_.push_back(base + 1);
-    indices_.push_back(base + 2);
-    indices_.push_back(base);
-    indices_.push_back(base + 2);
-    indices_.push_back(base + 3);
+    const int base = static_cast<int>(verts_->size());
+    verts_->push_back({p0, c0, {u0, v0}});
+    verts_->push_back({p1, c1, {u1, v0}});
+    verts_->push_back({p2, c2, {u1, v1}});
+    verts_->push_back({p3, c3, {u0, v1}});
+    indices_->push_back(base);
+    indices_->push_back(base + 1);
+    indices_->push_back(base + 2);
+    indices_->push_back(base);
+    indices_->push_back(base + 2);
+    indices_->push_back(base + 3);
   }
 
   void AppendQuad(const SDL_FPoint p0, const SDL_FPoint p1, const SDL_FPoint p2, const SDL_FPoint p3,
@@ -1140,54 +1140,55 @@ class GeometryBatcher {
   }
 
   void AppendFan(const SDL_FColor& col, const SDL_FPoint center, const SDL_FPoint* ringPts, const int count) {
-    const size_t startIdx = verts_.size();
+    const size_t startIdx = verts_->size();
     const int base = static_cast<int>(startIdx);
-    verts_.push_back({center, col, {0.0f, 0.0f}});
+    verts_->push_back({center, col, {0.0f, 0.0f}});
     for (int i = 0; i < count; ++i) {
-      verts_.push_back({ringPts[i], col, {0.0f, 0.0f}});
+      verts_->push_back({ringPts[i], col, {0.0f, 0.0f}});
     }
     if (batch_material_ != 0) NormalizeBatchUvs(startIdx);
     for (int i = 0; i < count; ++i) {
-      indices_.push_back(base);
-      indices_.push_back(base + i + 1);
-      indices_.push_back(base + ((i + 1 == count) ? 1 : (i + 2)));
+      indices_->push_back(base);
+      indices_->push_back(base + i + 1);
+      indices_->push_back(base + ((i + 1 == count) ? 1 : (i + 2)));
     }
   }
 
   void AppendRingStrip(const SDL_FColor& col, const SDL_FPoint* outerPts, const SDL_FPoint* innerPts, const int count) {
-    const size_t startIdx = verts_.size();
+    const size_t startIdx = verts_->size();
     const int base = static_cast<int>(startIdx);
     for (int i = 0; i < count; ++i) {
-      verts_.push_back({outerPts[i], col, {0.0f, 0.0f}});
-      verts_.push_back({innerPts[i], col, {0.0f, 0.0f}});
+      verts_->push_back({outerPts[i], col, {0.0f, 0.0f}});
+      verts_->push_back({innerPts[i], col, {0.0f, 0.0f}});
       const int next = (i + 1 == count) ? 0 : (i + 1);
-      indices_.push_back(base + 2 * i);
-      indices_.push_back(base + 2 * i + 1);
-      indices_.push_back(base + 2 * next);
-      indices_.push_back(base + 2 * next);
-      indices_.push_back(base + 2 * i + 1);
-      indices_.push_back(base + 2 * next + 1);
+      indices_->push_back(base + 2 * i);
+      indices_->push_back(base + 2 * i + 1);
+      indices_->push_back(base + 2 * next);
+      indices_->push_back(base + 2 * next);
+      indices_->push_back(base + 2 * i + 1);
+      indices_->push_back(base + 2 * next + 1);
     }
     if (batch_material_ != 0) NormalizeBatchUvs(startIdx);
   }
 
   void NormalizeBatchUvs(const size_t startIdx) noexcept {
-    if (startIdx >= verts_.size()) return;
-    float minX = verts_[startIdx].position.x;
+    auto& verts = *verts_;
+    if (startIdx >= verts.size()) return;
+    float minX = verts[startIdx].position.x;
     float maxX = minX;
-    float minY = verts_[startIdx].position.y;
+    float minY = verts[startIdx].position.y;
     float maxY = minY;
-    for (size_t i = startIdx + 1; i < verts_.size(); ++i) {
-      minX = std::min(minX, verts_[i].position.x);
-      maxX = std::max(maxX, verts_[i].position.x);
-      minY = std::min(minY, verts_[i].position.y);
-      maxY = std::max(maxY, verts_[i].position.y);
+    for (size_t i = startIdx + 1; i < verts.size(); ++i) {
+      minX = std::min(minX, verts[i].position.x);
+      maxX = std::max(maxX, verts[i].position.x);
+      minY = std::min(minY, verts[i].position.y);
+      maxY = std::max(maxY, verts[i].position.y);
     }
     const float invW = (maxX > minX) ? (1.0f / (maxX - minX)) : 0.0f;
     const float invH = (maxY > minY) ? (1.0f / (maxY - minY)) : 0.0f;
-    for (size_t i = startIdx; i < verts_.size(); ++i) {
-      verts_[i].tex_coord.x = (verts_[i].position.x - minX) * invW;
-      verts_[i].tex_coord.y = (verts_[i].position.y - minY) * invH;
+    for (size_t i = startIdx; i < verts.size(); ++i) {
+      verts[i].tex_coord.x = (verts[i].position.x - minX) * invW;
+      verts[i].tex_coord.y = (verts[i].position.y - minY) * invH;
     }
   }
 
@@ -1197,9 +1198,9 @@ class GeometryBatcher {
     }
   }
 
-  std::vector<SDL_Vertex>& verts_;
-  std::vector<int>& indices_;
-  DrawStateCache& state_;
+  std::vector<SDL_Vertex>* verts_;
+  std::vector<int>* indices_;
+  DrawStateCache* state_;
   MaterialRegistry* materials_ = nullptr;
   SDL_Texture* white_tex_ = nullptr;
   BatchKind kind_ = BatchKind::None;
@@ -1216,31 +1217,31 @@ class GeometryBatcher {
 void DispatchRenderCommand(SDL_Renderer* renderer, const RenderQueue& renderQueue, const RenderKey& key,
                            GeometryBatcher& batcher, const float renderScale) {
   switch (key.type) {
-    case SPRITE:
+    case RenderableType::SPRITE:
       batcher.PushSprite(renderer, key.payload.sprite, renderQueue.GetGradient(key.gradientId));
       break;
-    case SQUARE_PRIMITIVE:
+    case RenderableType::SQUARE_PRIMITIVE:
       batcher.PushSquare(renderer, key.payload.square);
       break;
-    case TEXT:
+    case RenderableType::TEXT:
       batcher.PushText(renderer, key.payload.text);
       break;
-    case CIRCLE_PRIMITIVE:
+    case RenderableType::CIRCLE_PRIMITIVE:
       batcher.PushCircle(renderer, key.payload.circle, renderScale);
       break;
-    case LINE_PRIMITIVE:
+    case RenderableType::LINE_PRIMITIVE:
       batcher.PushLine(renderer, key.payload.line, renderScale);
       break;
-    case TRIANGLE_PRIMITIVE:
+    case RenderableType::TRIANGLE_PRIMITIVE:
       batcher.PushTriangle(renderer, key.payload.triangle, renderScale);
       break;
-    case CAPSULE_PRIMITIVE:
+    case RenderableType::CAPSULE_PRIMITIVE:
       batcher.PushCapsule(renderer, key.payload.capsule, renderScale);
       break;
-    case TILE_CHUNK:
+    case RenderableType::TILE_CHUNK:
       batcher.PushTileChunk(renderer, key.payload.tileChunk);
       break;
-    case PARTICLE_BATCH:
+    case RenderableType::PARTICLE_BATCH:
       batcher.DrawParticleBatch(renderer, key.payload.particleBatch);
       break;
     default:

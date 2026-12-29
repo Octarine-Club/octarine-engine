@@ -16,7 +16,13 @@ struct SDL_Renderer;
 // when a binding needs something new, not preemptively.
 class LuaBindingContext {
  public:
+  LuaBindingContext() = default;
   virtual ~LuaBindingContext() = default;
+
+  LuaBindingContext(const LuaBindingContext&) = delete;
+  LuaBindingContext& operator=(const LuaBindingContext&) = delete;
+  LuaBindingContext(LuaBindingContext&&) = delete;
+  LuaBindingContext& operator=(LuaBindingContext&&) = delete;
 
   [[nodiscard]] virtual Registry* GetRegistry() const = 0;
   [[nodiscard]] virtual SDL_Renderer* GetRenderer() const = 0;
