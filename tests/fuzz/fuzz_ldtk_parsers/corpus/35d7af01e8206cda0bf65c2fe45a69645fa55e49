@@ -1,0 +1,6 @@
+Title=T
+StartupScript=s.lua
+MinAspectRatio=NaN
+MaxAspectRatio=Inf
+HotReloadPollSeconds=NaN
+DefaultUIScale=1e308

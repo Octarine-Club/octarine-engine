@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<!-- header comment -->
+<OXML>
+  <Style src="theme.oss"/>
+  <Use name="Card" src="card.oxml"/>
+  <Param name="title" default="Main"/>
+  <view id="root" class="row" enabled>
+    <text font="ui_font">{title}</text>
+    <Image src="hero_icon" sprite="ui_bg" icon="star" sound-hover="hover_sfx" sound-click="none"/>
+    <button each="item, idx in {items}" text="A &amp; B &lt; C &gt; &quot;D&quot; &apos;E&apos;">Click</button>
+  </view>
+</OXML>

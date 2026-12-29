@@ -19,10 +19,59 @@
 #include <string_view>
 #include <unordered_map>
 #include <variant>
+#include <vector>
 
 #include "Game/EngineOptions.h"
 
 namespace octarine {
+
+struct WindowRect {
+  int x = 0;
+  int y = 0;
+  int w = 0;
+  int h = 0;
+  bool operator==(const WindowRect&) const = default;
+};
+
+struct DisplayBounds {
+  std::string name{};
+  WindowRect fullBounds{};
+  WindowRect usableBounds{};
+  float contentScale = 1.0F;
+  bool isPrimary = false;
+};
+
+struct DisplayModeSpec {
+  int width = 0;
+  int height = 0;
+  float refreshRate = 0.0F;
+  bool operator==(const DisplayModeSpec&) const = default;
+};
+
+struct FullscreenStatePlan {
+  WindowMode mode = WindowMode::Windowed;
+  bool fullscreen = false;
+  bool useExclusiveMode = false;
+  DisplayModeSpec requestedMode{};
+  std::optional<DisplayModeSpec> matchedMode{};
+};
+
+struct WindowPlacementPlan {
+  int displayIndex = -1;
+  WindowRect rect{};
+  bool maximize = false;
+  FullscreenStatePlan fullscreenPlan{};
+};
+
+struct CapturedWindowSnapshot {
+  bool fullscreen = false;
+  bool maximized = false;
+  bool resizable = true;
+  int displayIndex = -1;
+  std::string displayName{};
+  std::optional<DisplayModeSpec> exclusiveFullscreenMode{};
+  std::optional<WindowRect> normalBounds{};
+};
 
 // Persisted user preferences and runtime configuration.
 // Stored in the per-user save-data path (<SaveDataPath>/user_settings.ini).
@@ -118,6 +167,28 @@ struct UserSettings {
   // Restores saved window position, dimensions, display screen, maximized and fullscreen states.
   // No-op on mobile platforms (Android/iOS) or dummy video drivers.
   void ApplyToWindow(SDL_Window* window, int defaultWidth, int defaultHeight) const;
+
+  // Selects the target display index from a plain CPU list of available displays (-1 when empty).
+  [[nodiscard]] static int SelectTargetDisplay(const UserSettings& settings,
+                                               const std::vector<DisplayBounds>& displays) noexcept;
+
+  // Computes clamped desktop window placement and size from plain display and usable bounds.
+  [[nodiscard]] static WindowRect CalculateWindowRect(const UserSettings& settings, const WindowRect& displayBounds,
+                                                      const WindowRect& usableBounds, int defaultWidth,
+                                                      int defaultHeight) noexcept;
+
+  // Computes the fullscreen transition plan (and optional closest matching display mode).
+  [[nodiscard]] static FullscreenStatePlan PlanFullscreenState(
+      const UserSettings& settings, int defaultWidth, int defaultHeight,
+      const std::vector<DisplayModeSpec>& availableModes = {}) noexcept;
+
+  // Plans full window restoration (target display, fullscreen transition, and clamped window rect).
+  [[nodiscard]] static WindowPlacementPlan PlanWindowApplication(
+      const UserSettings& settings, const std::vector<DisplayBounds>& displays, int defaultWidth, int defaultHeight,
+      const std::vector<DisplayModeSpec>& targetDisplayModes = {}) noexcept;
+
+  // Applies a captured desktop window state snapshot to this settings instance.
+  void ApplyCapturedWindowSnapshot(const CapturedWindowSnapshot& snapshot);
 
   // Defines a setting key with its default value and expected type.
   // If a value for `key` was already loaded from disk, coerces it to match `defaultValue`'s type

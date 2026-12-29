@@ -211,6 +211,7 @@ set(OCTARINE_ENGINE_TEST_FILES
         LuaTableSerializerTest.cpp
         ParserRobustnessTest.cpp
         LdtkParsersFuzzRegressionTest.cpp
+        LdtkAndSettingsFuzzRegressionTest.cpp
         HotReloadTest.cpp
         FileSandboxTest.cpp
         UserSettingsTest.cpp

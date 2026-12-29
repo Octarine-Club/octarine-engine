@@ -1,0 +1,15 @@
+[engine]
+vsync = true
+presentation_mode = integer_scale
+texture_scale_mode = pixelart
+fps_target = 120
+[misc]
+window.x = -100
+window.y = 50
+display.mode = exclusive
+display.ui_scale = 1.25
+audio.master_volume = 0.5
+audio.muted = true
+engine.fps_target = 60
+engine.vsync = false
+custom_key = 42

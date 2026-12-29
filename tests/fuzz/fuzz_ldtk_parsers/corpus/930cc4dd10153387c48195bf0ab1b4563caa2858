@@ -1,0 +1,10 @@
+[engine]
+vsync = true
+tion_mode = integer_scale
+texture_scale_mode = pix1lart
+tar_fpsget = 120rgb(
+[if.mps_tar
+texture_scale_mode = bilinear
+fps_target = 120rg20
+engine.vsync = false
+custom_key = 42

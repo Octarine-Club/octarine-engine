@@ -1,0 +1,34 @@
+[window]
+x = 100
+y = 200
+width = 1280
+height = 720
+display_index = 0
+display_name = Built-in
+mode = windowed
+fullscreen = false
+maximized = false
+fullscreen_width = 1920
+fullscreen_height = 1080
+fullscreen_refresh_rate = 60.0
+presentation_mode = letterbox
+texture_scale_mode = nearest
+vsync = true
+resizable = true
+ui_scale = 1.25
+
+[audio]
+master_volume = 0.8
+muted = false
+
+[engine]
+fps_target = 120
+
+[settings]
+difficulty = 2
+sensitivity = 1.5
+subtitles = true
+profile_name = "Alice"
+window.x = 50
+audio.master_volume = 0.5
+engine.fps_target = 60

@@ -1,0 +1,20 @@
+/* block comment */
+// line comment
+:root {
+  --fg: #ff00aa;
+  --bg: rgba(10, 20, 30, 0.5);
+  --pad: 8px 12px 4px 6px;
+}
+view, button.primary.active#main_btn:hover {
+  background-color: var(--bg);
+  color: var(--fg);
+  border-color: #abc;
+  border-width: 2px;
+  opacity: 0.75;
+  padding: var(--pad);
+  width: 50%;
+  height: 1fr;
+}
+button:checked:hover { background-color: rgb(255, 128, 0); }
+button:checked:press { background-color: transparent; }
+button:disabled { opacity: 128; }

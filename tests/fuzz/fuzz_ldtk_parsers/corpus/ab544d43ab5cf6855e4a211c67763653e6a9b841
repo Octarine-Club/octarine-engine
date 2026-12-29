@@ -1,0 +1,1 @@
+{"defaultGridSize": 16, "defs": {"tilesets": [{"uit1": 1, "identifier": "T", "relPath": "t.png", "pxWid": -4, "pxHei": 64, "tileGridSize": 16}]}, "levels": [{"identifieSize": 16, "tilesetDefUid": 1, "intGridCsv": [1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1]}]}

@@ -1,0 +1,16 @@
+# project ini
+name = "My App"
+package_id = com.studio.myapp
+version_name = 1.0.0
+version_code = 42
+vendor = Studio
+description = "Line1\nLine2\tTabbed\\Slash\"Quote\""
+orientation = landscape
+fullscreen = true
+[section]
+; comment
+int_val = -9223372036854775807
+dbl_val = 3.14159e2
+bool_val = yes
+bad_line_no_eq
+= empty_key

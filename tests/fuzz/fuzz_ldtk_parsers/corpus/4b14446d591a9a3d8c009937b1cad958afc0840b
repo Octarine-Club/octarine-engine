@@ -1,0 +1,15 @@
+[engine]
+vsync = true
+presentation_mode = integer_scale
+texture_scale_mode = pix1lart
+fps_target = 120rgb(
+[mi.fps_tar
+texture_scale_mode = pix1larp
+fps_target = 120rgb(
+[misc]
+window .x= -100
+wind0refresh_rate== 
+engine.fps_target = 60engine.vsync = false
+custom_key = 20
+engine.vsync = false
+custom_key = 42

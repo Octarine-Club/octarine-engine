@@ -21,6 +21,9 @@ namespace {
 
 using Json = nlohmann::json;
 
+constexpr size_t kMaxSubChunksPerLevel = 256;
+constexpr size_t kMaxTotalTemplates = 4096;
+
 struct TilesetDef {
   int32_t uid = 0;
   TilesetDesc desc{};
@@ -71,6 +74,10 @@ int32_t SafeInt(const Json& obj, const char* key, const int32_t def = 0) {
   if (!obj.is_object()) return def;
   const auto it = obj.find(key);
   if (it == obj.end()) return def;
+  if (it->is_number_unsigned()) {
+    return static_cast<int32_t>(
+        std::min<uint64_t>(it->get<uint64_t>(), static_cast<uint64_t>(std::numeric_limits<int32_t>::max())));
+  }
   if (it->is_number_integer()) {
     return static_cast<int32_t>(std::clamp<int64_t>(it->get<int64_t>(), std::numeric_limits<int32_t>::min(),
                                                     std::numeric_limits<int32_t>::max()));
@@ -89,7 +96,10 @@ float SafeFloat(const Json& obj, const char* key, const float def = 0.0f) {
   const auto it = obj.find(key);
   if (it == obj.end() || !it->is_number()) return def;
   const double v = it->get<double>();
-  return std::isfinite(v) ? static_cast<float>(v) : def;
+  if (!std::isfinite(v) || std::abs(v) > static_cast<double>(std::numeric_limits<float>::max())) {
+    return def;
+  }
+  return static_cast<float>(v);
 }
 
 bool TryReadIntPair(const Json& obj, const char* key, int32_t& outX, int32_t& outY) {
@@ -114,7 +124,8 @@ bool TryReadFloatPair(const Json& obj, const char* key, float& outX, float& outY
   if (!(*it)[0].is_number() || !(*it)[1].is_number()) return false;
   const double vx = (*it)[0].get<double>();
   const double vy = (*it)[1].get<double>();
-  if (!std::isfinite(vx) || !std::isfinite(vy)) return false;
+  constexpr auto kMaxF = static_cast<double>(std::numeric_limits<float>::max());
+  if (!std::isfinite(vx) || !std::isfinite(vy) || std::abs(vx) > kMaxF || std::abs(vy) > kMaxF) return false;
   outX = static_cast<float>(vx);
   outY = static_cast<float>(vy);
   return true;
@@ -135,56 +146,32 @@ std::string ResolveRelativePath(const std::string& baseDir, const std::string& r
   return (NormalizeDirectoryPath(baseDir) / normalizedRel).lexically_normal().generic_string();
 }
 
-bool ProbePngHeaderSize(SDL_IOStream* io, float& outWidth, float& outHeight) {
+struct AtlasResolveContext {
+  const AssetManager* assetManager = nullptr;
+  TilesetAtlasResolverFn atlasLookup{};
+  TilesetDimensionsLookupFn dimensionsLookup{};
+};
+
+bool ProbePngHeaderSizeFromIO(SDL_IOStream* io, float& outWidth, float& outHeight) {
   if (io == nullptr) return false;
-  unsigned char hdr[24]{};
+  uint8_t hdr[24]{};
   const size_t got = SDL_ReadIO(io, hdr, sizeof(hdr));
   SDL_CloseIO(io);
-  constexpr unsigned char kPngSig[8] = {0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au};
-  if (got < sizeof(hdr) || !std::equal(std::begin(kPngSig), std::end(kPngSig), std::begin(hdr)) || hdr[12] != 'I' ||
-      hdr[13] != 'H' || hdr[14] != 'D' || hdr[15] != 'R') {
-    return false;
-  }
-  const uint32_t w = (static_cast<uint32_t>(hdr[16]) << 24u) | (static_cast<uint32_t>(hdr[17]) << 16u) |
-                     (static_cast<uint32_t>(hdr[18]) << 8u) | static_cast<uint32_t>(hdr[19]);
-  const uint32_t h = (static_cast<uint32_t>(hdr[20]) << 24u) | (static_cast<uint32_t>(hdr[21]) << 16u) |
-                     (static_cast<uint32_t>(hdr[22]) << 8u) | static_cast<uint32_t>(hdr[23]);
-  if (w == 0u || h == 0u) return false;
-  outWidth = static_cast<float>(w);
-  outHeight = static_cast<float>(h);
-  return true;
+  return LdtkParser::ProbePngHeaderSize(hdr, got, outWidth, outHeight);
 }
 
-void ResolveTilesetAtlasMetadata(TilesetDesc& desc, const std::string& rawRel, const AssetManager* assetManager) {
-  if (assetManager == nullptr) return;
-  const auto& catalog = assetManager->GetCatalog();
-  const CatalogEntry* entry = catalog.Find(desc.assetId);
-  if (entry == nullptr && !rawRel.empty()) {
-    entry = catalog.Find(std::filesystem::path(rawRel).stem().string());
-  }
-  if (entry == nullptr || !entry->atlasId.has_value() || !entry->atlasSlice.has_value()) {
+void ResolveTilesetAtlas(TilesetDesc& desc, const std::string& rawRel, const AtlasResolveContext& atlasCtx) {
+  if (atlasCtx.atlasLookup) {
+    (void)LdtkParser::ResolveTilesetAtlasMetadata(desc, rawRel, atlasCtx.atlasLookup, atlasCtx.dimensionsLookup);
     return;
   }
-  float atlasW = 0.0f;
-  float atlasH = 0.0f;
-  if (SDL_Texture* tex = assetManager->GetTexture(entry->id)) {
-    SDL_GetTextureSize(tex, &atlasW, &atlasH);
-  }
-  if ((atlasW <= 0.0f || atlasH <= 0.0f)) {
-    if (const CatalogEntry* atlasEntry = catalog.Find(*entry->atlasId)) {
-      ProbePngHeaderSize(assetManager->OpenAssetIO(atlasEntry->fullPath), atlasW, atlasH);
-    }
-  }
-  if (atlasW > 0.0f && atlasH > 0.0f) {
-    desc.assetId = entry->id;
-    desc.atlasSlice = *entry->atlasSlice;
-    desc.textureWidth = atlasW;
-    desc.textureHeight = atlasH;
+  if (atlasCtx.assetManager != nullptr) {
+    (void)LdtkParser::ResolveTilesetAtlasMetadata(desc, rawRel, atlasCtx.assetManager, atlasCtx.dimensionsLookup);
   }
 }
 
 std::unordered_map<int32_t, TilesetDef> ParseTilesetDefs(const Json& root, const std::string& ldtkDirRelPath,
-                                                         const AssetManager* assetManager, TilemapData& outData,
+                                                         const AtlasResolveContext& atlasCtx, TilemapData& outData,
                                                          int32_t& outFirstTileSize) {
   std::unordered_map<int32_t, TilesetDef> defs;
   outFirstTileSize = 0;
@@ -211,7 +198,7 @@ std::unordered_map<int32_t, TilesetDef> ParseTilesetDefs(const Json& root, const
     if (outFirstTileSize <= 0) {
       outFirstTileSize = def.desc.tileGridSize;
     }
-    ResolveTilesetAtlasMetadata(def.desc, rawRel, assetManager);
+    ResolveTilesetAtlas(def.desc, rawRel, atlasCtx);
     defs[def.uid] = def;
     if (!def.desc.assetId.empty()) {
       outData.tilesetAssets.emplace_back(def.desc.assetId, def.desc.relPath);
@@ -221,7 +208,7 @@ std::unordered_map<int32_t, TilesetDef> ParseTilesetDefs(const Json& root, const
 }
 
 TilesetDef ResolveLayerTileset(const Json& layer, const std::unordered_map<int32_t, TilesetDef>& tilesets,
-                               const std::string& ldtkDirRelPath, const AssetManager* assetManager) {
+                               const std::string& ldtkDirRelPath, const AtlasResolveContext& atlasCtx) {
   int32_t uid = SafeInt(layer, "__tilesetDefUid", -1);
   if (uid < 0 && layer.contains("tilesetDefUid") && !layer["tilesetDefUid"].is_null()) {
     uid = SafeInt(layer, "tilesetDefUid", -1);
@@ -236,7 +223,7 @@ TilesetDef ResolveLayerTileset(const Json& layer, const std::unordered_map<int32
   fallback.desc.assetId =
       rawRel.empty() ? std::string{"default_tileset"} : std::filesystem::path(rawRel).stem().string();
   fallback.desc.tileGridSize = std::max(1, SafeInt(layer, "__gridSize", kDefaultTileSize));
-  ResolveTilesetAtlasMetadata(fallback.desc, rawRel, assetManager);
+  ResolveTilesetAtlas(fallback.desc, rawRel, atlasCtx);
   return fallback;
 }
 
@@ -345,9 +332,15 @@ void ParseIntGridCsv(const Json& csv, const size_t maxCells, std::vector<uint8_t
                      const uint8_t overrideTileValue = 0) {
   const size_t count = std::min(csv.size(), maxCells);
   for (size_t i = 0; i < count; ++i) {
-    const int32_t val = csv[i].is_number_integer() ? csv[i].get<int32_t>() : 0;
+    int64_t val = 0;
+    if (csv[i].is_number_unsigned()) {
+      val = static_cast<int64_t>(std::min<uint64_t>(csv[i].get<uint64_t>(), 255u));
+    } else if (csv[i].is_number_integer()) {
+      val = csv[i].get<int64_t>();
+    }
     if (val != 0) {
-      outCollisions[i] = (overrideTileValue != 0) ? overrideTileValue : static_cast<uint8_t>(std::clamp(val, 0, 255));
+      outCollisions[i] =
+          (overrideTileValue != 0) ? overrideTileValue : static_cast<uint8_t>(std::clamp<int64_t>(val, 0, 255));
     }
   }
 }
@@ -394,6 +387,9 @@ void ParseFieldInstance(const Json& field, std::unordered_map<std::string, PropF
   }
   if (val.is_boolean()) {
     outFields[key] = val.get<bool>();
+  } else if (val.is_number_unsigned()) {
+    outFields[key] = static_cast<int64_t>(
+        std::min<uint64_t>(val.get<uint64_t>(), static_cast<uint64_t>(std::numeric_limits<int64_t>::max())));
   } else if (val.is_number_integer()) {
     outFields[key] = val.get<int64_t>();
   } else if (val.is_number_float()) {
@@ -458,7 +454,7 @@ void ApplyStringLevelField(const std::string& id, const std::string& val, ChunkT
 void ApplyKnownLevelField(const std::string& id, const Json& val, ChunkTemplate& outTemplate) {
   if ((id == "weight" || id == "Weight") && val.is_number()) {
     const double w = val.get<double>();
-    if (std::isfinite(w)) {
+    if (std::isfinite(w) && std::abs(w) <= static_cast<double>(std::numeric_limits<float>::max())) {
       outTemplate.weight = std::max(0.0f, static_cast<float>(w));
     }
   } else if ((id == "is_border" || id == "IsBorder") && val.is_boolean()) {
@@ -571,7 +567,7 @@ bool LevelHasExplicitCollisionLayer(const Json& layers, const std::vector<Collis
 }
 
 void ParseLevelLayer(const Json& layer, const std::unordered_map<int32_t, TilesetDef>& tilesets,
-                     const std::string& ldtkDirRelPath, const AssetManager* assetManager,
+                     const std::string& ldtkDirRelPath, const AtlasResolveContext& atlasCtx,
                      const bool hasExplicitCollisionLayer, const TilemapParseOptions& options, float& nextStaticDepth,
                      ParsedLevelRaw& outRaw) {
   const std::string id = SafeString(layer, "__identifier");
@@ -582,7 +578,7 @@ void ParseLevelLayer(const Json& layer, const std::unordered_map<int32_t, Tilese
     return;
   }
 
-  const TilesetDef ts = ResolveLayerTileset(layer, tilesets, ldtkDirRelPath, assetManager);
+  const TilesetDef ts = ResolveLayerTileset(layer, tilesets, ldtkDirRelPath, atlasCtx);
   if (MatchesAnySubstringCaseInsensitive(id, options.ysortLayerMatches)) {
     ParseYSortLayer(layer, ts, outRaw.tmpl);
     return;
@@ -601,7 +597,7 @@ void ParseLevelLayer(const Json& layer, const std::unordered_map<int32_t, Tilese
 
 ParsedLevelRaw ParseSingleLevel(const Json& level, const Json* externalLayerContainer,
                                 const std::unordered_map<int32_t, TilesetDef>& tilesets,
-                                const std::string& ldtkDirRelPath, const AssetManager* assetManager,
+                                const std::string& ldtkDirRelPath, const AtlasResolveContext& atlasCtx,
                                 const int32_t defaultTileSize, const TilemapParseOptions& options) {
   ParsedLevelRaw raw;
   raw.tmpl.identifier = SafeString(level, "identifier", "Level");
@@ -609,8 +605,11 @@ ParsedLevelRaw ParseSingleLevel(const Json& level, const Json* externalLayerCont
 
   raw.coord.worldX = SafeInt(level, "worldX", 0);
   raw.coord.worldY = SafeInt(level, "worldY", 0);
-  raw.coord.pxWid = std::max(defaultTileSize, SafeInt(level, "pxWid", kDefaultChunkGridSize * defaultTileSize));
-  raw.coord.pxHei = std::max(defaultTileSize, SafeInt(level, "pxHei", kDefaultChunkGridSize * defaultTileSize));
+  const int32_t defaultLevelPx = static_cast<int32_t>(
+      std::min<int64_t>(static_cast<int64_t>(kDefaultChunkGridSize) * static_cast<int64_t>(defaultTileSize),
+                        static_cast<int64_t>(std::numeric_limits<int32_t>::max())));
+  raw.coord.pxWid = std::max(defaultTileSize, SafeInt(level, "pxWid", defaultLevelPx));
+  raw.coord.pxHei = std::max(defaultTileSize, SafeInt(level, "pxHei", defaultLevelPx));
 
   raw.rawGridW = std::clamp(raw.coord.pxWid / defaultTileSize, 1, 512);
   raw.rawGridH = std::clamp(raw.coord.pxHei / defaultTileSize, 1, 512);
@@ -631,8 +630,8 @@ ParsedLevelRaw ParseSingleLevel(const Json& level, const Json* externalLayerCont
     // Iterate in reverse so background layers (last in LDtk's array) are parsed before foreground layers.
     for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
       if (it->is_object()) {
-        ParseLevelLayer(*it, tilesets, ldtkDirRelPath, assetManager, hasExplicitCollisionLayer, options,
-                        nextStaticDepth, raw);
+        ParseLevelLayer(*it, tilesets, ldtkDirRelPath, atlasCtx, hasExplicitCollisionLayer, options, nextStaticDepth,
+                        raw);
       }
     }
   }
@@ -845,8 +844,8 @@ ChunkTemplate BuildSubChunkTemplate(const ParsedLevelRaw& raw, const int32_t sx,
                                                              raw.tmpl.edgeEast, socketAnchorTileValue)
                                   : "__Internal";
 
-  const auto chunkPxW = static_cast<float>(baseGridW * raw.tmpl.tileSize);
-  const auto chunkPxH = static_cast<float>(baseGridH * raw.tmpl.tileSize);
+  const auto chunkPxW = static_cast<float>(static_cast<double>(baseGridW) * static_cast<double>(raw.tmpl.tileSize));
+  const auto chunkPxH = static_cast<float>(static_cast<double>(baseGridH) * static_cast<double>(raw.tmpl.tileSize));
   const float subX0 = static_cast<float>(sx) * chunkPxW;
   const float subY0 = static_cast<float>(sy) * chunkPxH;
 
@@ -857,25 +856,44 @@ ChunkTemplate BuildSubChunkTemplate(const ParsedLevelRaw& raw, const int32_t sx,
   return sub;
 }
 
-void AppendParsedLevelOrSlices(ParsedLevelRaw&& raw, const int32_t baseGridW, const int32_t baseGridH,
+bool AppendParsedLevelOrSlices(ParsedLevelRaw&& raw, const int32_t baseGridW, const int32_t baseGridH,
                                const TilemapParseOptions& options, std::vector<LevelRawCoord>& outCoords,
                                TilemapData& projectData) {
   const int32_t cols = options.sliceMultiChunkLevels ? std::max(1, raw.rawGridW / baseGridW) : 1;
   const int32_t rows = options.sliceMultiChunkLevels ? std::max(1, raw.rawGridH / baseGridH) : 1;
   if (cols <= 1 && rows <= 1) {
+    if (projectData.templates.size() >= kMaxTotalTemplates) {
+      Logger::Error("LdtkParser: exceeded maximum total chunk templates (" + std::to_string(kMaxTotalTemplates) + ")");
+      return false;
+    }
     CopyRawCollisionsToSingleChunk(raw, raw.tmpl);
     outCoords.push_back(raw.coord);
     projectData.templates.push_back(std::move(raw.tmpl));
-    return;
+    return true;
   }
 
-  const int32_t chunkPxW = baseGridW * projectData.tileSize;
-  const int32_t chunkPxH = baseGridH * projectData.tileSize;
+  const uint64_t subCount = static_cast<uint64_t>(cols) * static_cast<uint64_t>(rows);
+  if (subCount > kMaxSubChunksPerLevel || projectData.templates.size() + subCount > kMaxTotalTemplates) {
+    Logger::Error("LdtkParser: level '" + raw.tmpl.identifier + "' slice count (" + std::to_string(subCount) +
+                  ") exceeds limit");
+    return false;
+  }
+
+  const int64_t chunkPxW64 = static_cast<int64_t>(baseGridW) * static_cast<int64_t>(projectData.tileSize);
+  const int64_t chunkPxH64 = static_cast<int64_t>(baseGridH) * static_cast<int64_t>(projectData.tileSize);
+  const int32_t chunkPxW =
+      static_cast<int32_t>(std::min<int64_t>(chunkPxW64, static_cast<int64_t>(std::numeric_limits<int32_t>::max())));
+  const int32_t chunkPxH =
+      static_cast<int32_t>(std::min<int64_t>(chunkPxH64, static_cast<int64_t>(std::numeric_limits<int32_t>::max())));
   for (int32_t sy = 0; sy < rows; ++sy) {
     for (int32_t sx = 0; sx < cols; ++sx) {
       LevelRawCoord subCoord = raw.coord;
-      subCoord.worldX = raw.coord.worldX + sx * chunkPxW;
-      subCoord.worldY = raw.coord.worldY + sy * chunkPxH;
+      const int64_t worldX64 = static_cast<int64_t>(raw.coord.worldX) + static_cast<int64_t>(sx) * chunkPxW64;
+      const int64_t worldY64 = static_cast<int64_t>(raw.coord.worldY) + static_cast<int64_t>(sy) * chunkPxH64;
+      subCoord.worldX = static_cast<int32_t>(
+          std::clamp<int64_t>(worldX64, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()));
+      subCoord.worldY = static_cast<int32_t>(
+          std::clamp<int64_t>(worldY64, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()));
       subCoord.pxWid = chunkPxW;
       subCoord.pxHei = chunkPxH;
       outCoords.push_back(subCoord);
@@ -883,6 +901,7 @@ void AppendParsedLevelOrSlices(ParsedLevelRaw&& raw, const int32_t baseGridW, co
           BuildSubChunkTemplate(raw, sx, sy, cols, rows, baseGridW, baseGridH, options.socketAnchorTileValue));
     }
   }
+  return true;
 }
 
 void NormalizeLevelGridCoords(std::vector<ChunkTemplate>& templates, const std::vector<LevelRawCoord>& rawCoords,
@@ -897,19 +916,27 @@ void NormalizeLevelGridCoords(std::vector<ChunkTemplate>& templates, const std::
     minWorldY = std::min(minWorldY, rc.worldY);
   }
 
-  const int32_t chunkPxW = std::max(1, outData.chunkGridWidth * outData.tileSize);
-  const int32_t chunkPxH = std::max(1, outData.chunkGridHeight * outData.tileSize);
+  const int64_t chunkPxW =
+      std::max<int64_t>(1, static_cast<int64_t>(outData.chunkGridWidth) * static_cast<int64_t>(outData.tileSize));
+  const int64_t chunkPxH =
+      std::max<int64_t>(1, static_cast<int64_t>(outData.chunkGridHeight) * static_cast<int64_t>(outData.tileSize));
   int32_t maxGridX = 0;
   int32_t maxGridY = 0;
 
   for (size_t i = 0; i < templates.size(); ++i) {
-    templates[i].gridX = FloorDiv(rawCoords[i].worldX - minWorldX, chunkPxW);
-    templates[i].gridY = FloorDiv(rawCoords[i].worldY - minWorldY, chunkPxH);
+    const int64_t diffX = static_cast<int64_t>(rawCoords[i].worldX) - static_cast<int64_t>(minWorldX);
+    const int64_t diffY = static_cast<int64_t>(rawCoords[i].worldY) - static_cast<int64_t>(minWorldY);
+    templates[i].gridX = static_cast<int32_t>(
+        std::clamp<int64_t>(diffX / chunkPxW, 0, static_cast<int64_t>(std::numeric_limits<int32_t>::max())));
+    templates[i].gridY = static_cast<int32_t>(
+        std::clamp<int64_t>(diffY / chunkPxH, 0, static_cast<int64_t>(std::numeric_limits<int32_t>::max())));
     maxGridX = std::max(maxGridX, templates[i].gridX);
     maxGridY = std::max(maxGridY, templates[i].gridY);
   }
-  outData.gridCols = std::max(1, maxGridX + 1);
-  outData.gridRows = std::max(1, maxGridY + 1);
+  outData.gridCols = (maxGridX >= std::numeric_limits<int32_t>::max()) ? std::numeric_limits<int32_t>::max()
+                                                                       : std::max(1, maxGridX + 1);
+  outData.gridRows = (maxGridY >= std::numeric_limits<int32_t>::max()) ? std::numeric_limits<int32_t>::max()
+                                                                       : std::max(1, maxGridY + 1);
 }
 
 const CatalogEntry* FindLdtkCatalogEntry(const AssetManager* assetManager, const std::string& path) {
@@ -1038,9 +1065,15 @@ void ClassifyParsedLevel(ParsedLevelRaw&& raw, const TilemapParseOptions& option
   playableLevels.push_back(std::move(raw));
 }
 
+void RecordExternalDependency(std::vector<std::string>& deps, std::string&& extPath) {
+  if (!extPath.empty() && std::ranges::find(deps, extPath) == deps.end()) {
+    deps.push_back(std::move(extPath));
+  }
+}
+
 bool ParseAllLevels(const Json& levelsArray, const std::unordered_map<int, TilesetDef>& tilesets,
                     const std::string& ldtkDirRelPath, const std::string& ldtkDiskParentDir,
-                    const AssetManager* assetManager, const TilemapParseOptions& options, TilemapData& projectData) {
+                    const AtlasResolveContext& atlasCtx, const TilemapParseOptions& options, TilemapData& projectData) {
   std::vector<ParsedLevelRaw> playableLevels;
   bool foundExplicitBorder = false;
   int32_t minGridW = std::numeric_limits<int32_t>::max();
@@ -1051,17 +1084,14 @@ bool ParseAllLevels(const Json& levelsArray, const std::unordered_map<int, Tiles
     bool externalError = false;
     std::string extPath;
     const auto extJson =
-        LoadExternalLevelJson(level, ldtkDirRelPath, ldtkDiskParentDir, assetManager, externalError, &extPath);
+        LoadExternalLevelJson(level, ldtkDirRelPath, ldtkDiskParentDir, atlasCtx.assetManager, externalError, &extPath);
     if (externalError) {
       return false;
     }
-    if (!extPath.empty() &&
-        std::ranges::find(projectData.dependencyPaths, extPath) == projectData.dependencyPaths.end()) {
-      projectData.dependencyPaths.push_back(std::move(extPath));
-    }
+    RecordExternalDependency(projectData.dependencyPaths, std::move(extPath));
     const Json* extPtr = extJson.has_value() ? &(*extJson) : nullptr;
     ParsedLevelRaw raw =
-        ParseSingleLevel(level, extPtr, tilesets, ldtkDirRelPath, assetManager, projectData.tileSize, options);
+        ParseSingleLevel(level, extPtr, tilesets, ldtkDirRelPath, atlasCtx, projectData.tileSize, options);
     ClassifyParsedLevel(std::move(raw), options, projectData, playableLevels, minGridW, minGridH, foundExplicitBorder);
   }
 
@@ -1072,8 +1102,10 @@ bool ParseAllLevels(const Json& levelsArray, const std::unordered_map<int, Tiles
 
   std::vector<LevelRawCoord> rawCoords;
   for (auto& raw : playableLevels) {
-    AppendParsedLevelOrSlices(std::move(raw), projectData.chunkGridWidth, projectData.chunkGridHeight, options,
-                              rawCoords, projectData);
+    if (!AppendParsedLevelOrSlices(std::move(raw), projectData.chunkGridWidth, projectData.chunkGridHeight, options,
+                                   rawCoords, projectData)) {
+      return false;
+    }
   }
 
   if (!foundExplicitBorder) {
@@ -1091,7 +1123,7 @@ bool ParseAllLevels(const Json& levelsArray, const std::unordered_map<int, Tiles
 }
 
 std::optional<TilemapData> ParseLdtkJsonImpl(const std::string& jsonText, const std::string& ldtkDirRelPath,
-                                             const std::string& ldtkDiskParentDir, const AssetManager* assetManager,
+                                             const std::string& ldtkDiskParentDir, const AtlasResolveContext& atlasCtx,
                                              const TilemapParseOptions& options) {
   if (jsonText.empty()) {
     Logger::Error("LdtkParser: empty JSON string.");
@@ -1108,7 +1140,7 @@ std::optional<TilemapData> ParseLdtkJsonImpl(const std::string& jsonText, const 
   projectData.sourceFormat = "ldtk";
   projectData.tileSize = std::max(1, SafeInt(root, "defaultGridSize", kDefaultTileSize));
   int32_t firstTilesetGridSize = 0;
-  const auto tilesets = ParseTilesetDefs(root, ldtkDirRelPath, assetManager, projectData, firstTilesetGridSize);
+  const auto tilesets = ParseTilesetDefs(root, ldtkDirRelPath, atlasCtx, projectData, firstTilesetGridSize);
   if (firstTilesetGridSize > 0 && !root.contains("defaultGridSize")) {
     projectData.tileSize = firstTilesetGridSize;
   }
@@ -1119,7 +1151,7 @@ std::optional<TilemapData> ParseLdtkJsonImpl(const std::string& jsonText, const 
   }
 
   const TilemapParseOptions effectiveOpts = EffectiveOptions(options);
-  if (!ParseAllLevels(root["levels"], tilesets, ldtkDirRelPath, ldtkDiskParentDir, assetManager, effectiveOpts,
+  if (!ParseAllLevels(root["levels"], tilesets, ldtkDirRelPath, ldtkDiskParentDir, atlasCtx, effectiveOpts,
                       projectData)) {
     return std::nullopt;
   }
@@ -1128,11 +1160,126 @@ std::optional<TilemapData> ParseLdtkJsonImpl(const std::string& jsonText, const 
 
 }  // namespace
 
+bool LdtkParser::ProbePngHeaderSize(const uint8_t* data, const size_t size, float& outWidth,
+                                    float& outHeight) noexcept {
+  constexpr uint8_t kPngSig[8] = {0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au};
+  constexpr uint32_t kIhdrChunkLength = 13u;
+  constexpr uint32_t kMaxPngDimension = 0x7FFFFFFFu;
+  if (data == nullptr || size < 24u || !std::equal(std::begin(kPngSig), std::end(kPngSig), data) || data[12] != 'I' ||
+      data[13] != 'H' || data[14] != 'D' || data[15] != 'R') {
+    return false;
+  }
+  const uint32_t ihdrLen = (static_cast<uint32_t>(data[8]) << 24u) | (static_cast<uint32_t>(data[9]) << 16u) |
+                           (static_cast<uint32_t>(data[10]) << 8u) | static_cast<uint32_t>(data[11]);
+  if (ihdrLen != kIhdrChunkLength) {
+    return false;
+  }
+  const uint32_t w = (static_cast<uint32_t>(data[16]) << 24u) | (static_cast<uint32_t>(data[17]) << 16u) |
+                     (static_cast<uint32_t>(data[18]) << 8u) | static_cast<uint32_t>(data[19]);
+  const uint32_t h = (static_cast<uint32_t>(data[20]) << 24u) | (static_cast<uint32_t>(data[21]) << 16u) |
+                     (static_cast<uint32_t>(data[22]) << 8u) | static_cast<uint32_t>(data[23]);
+  if (w == 0u || h == 0u || w > kMaxPngDimension || h > kMaxPngDimension) {
+    return false;
+  }
+  outWidth = static_cast<float>(w);
+  outHeight = static_cast<float>(h);
+  return true;
+}
+
+namespace {
+bool IsValidAtlasSliceForDimensions(const SDL_FRect& slice, const float atlasW, const float atlasH) noexcept {
+  if (!std::isfinite(atlasW) || !std::isfinite(atlasH) || atlasW <= 0.0f || atlasH <= 0.0f) {
+    return false;
+  }
+  if (!std::isfinite(slice.x) || !std::isfinite(slice.y) || !std::isfinite(slice.w) || !std::isfinite(slice.h)) {
+    return false;
+  }
+  if (slice.w <= 0.0f || slice.h <= 0.0f || slice.x < 0.0f || slice.y < 0.0f) {
+    return false;
+  }
+  const double right = static_cast<double>(slice.x) + static_cast<double>(slice.w);
+  const double bottom = static_cast<double>(slice.y) + static_cast<double>(slice.h);
+  return right <= static_cast<double>(atlasW) && bottom <= static_cast<double>(atlasH);
+}
+std::optional<TilesetAtlasMetadata> LookupCatalogAtlasMetadata(const AssetCatalog& catalog, const std::string& assetId,
+                                                               const std::string& rel) {
+  const CatalogEntry* entry = catalog.Find(assetId);
+  if (entry == nullptr && !rel.empty()) {
+    entry = catalog.Find(std::filesystem::path(rel).stem().string());
+  }
+  if (entry == nullptr || !entry->atlasId.has_value() || !entry->atlasSlice.has_value()) {
+    return std::nullopt;
+  }
+  return TilesetAtlasMetadata{entry->id, *entry->atlasId, *entry->atlasSlice};
+}
+
+std::optional<TextureDimensions> LookupSdlOrPngAtlasDimensions(const AssetManager& assetManager,
+                                                               const AssetCatalog& catalog, const std::string& assetId,
+                                                               const std::string& atlasId) {
+  float atlasW = 0.0f;
+  float atlasH = 0.0f;
+  if (SDL_Texture* tex = assetManager.GetTexture(assetId)) {
+    SDL_GetTextureSize(tex, &atlasW, &atlasH);
+  }
+  if (atlasW <= 0.0f || atlasH <= 0.0f) {
+    if (const CatalogEntry* atlasEntry = catalog.Find(atlasId)) {
+      ProbePngHeaderSizeFromIO(assetManager.OpenAssetIO(atlasEntry->fullPath), atlasW, atlasH);
+    }
+  }
+  if (atlasW > 0.0f && atlasH > 0.0f) {
+    return TextureDimensions{atlasW, atlasH};
+  }
+  return std::nullopt;
+}
+}  // namespace
+
+bool LdtkParser::ResolveTilesetAtlasMetadata(TilesetDesc& desc, const std::string& rawRel,
+                                             const TilesetAtlasResolverFn& atlasLookup,
+                                             const TilesetDimensionsLookupFn& dimensionsLookup) {
+  if (!atlasLookup || !dimensionsLookup) {
+    return false;
+  }
+  const auto meta = atlasLookup(desc.assetId, rawRel);
+  if (!meta.has_value()) {
+    return false;
+  }
+  const auto dims = dimensionsLookup(meta->assetId, meta->atlasId);
+  if (!dims.has_value() || !IsValidAtlasSliceForDimensions(meta->atlasSlice, dims->width, dims->height)) {
+    return false;
+  }
+  if (!meta->assetId.empty()) {
+    desc.assetId = meta->assetId;
+  }
+  desc.atlasSlice = meta->atlasSlice;
+  desc.textureWidth = dims->width;
+  desc.textureHeight = dims->height;
+  return true;
+}
+
+bool LdtkParser::ResolveTilesetAtlasMetadata(TilesetDesc& desc, const std::string& rawRel,
+                                             const AssetManager* assetManager,
+                                             const TilesetDimensionsLookupFn& dimensionsLookup) {
+  if (assetManager == nullptr) {
+    return false;
+  }
+  const auto& catalog = assetManager->GetCatalog();
+  const TilesetAtlasResolverFn catalogLookup = [&catalog](const std::string& assetId, const std::string& rel) {
+    return LookupCatalogAtlasMetadata(catalog, assetId, rel);
+  };
+  const TilesetDimensionsLookupFn sdlDimLookup = [assetManager, &catalog](const std::string& assetId,
+                                                                          const std::string& atlasId) {
+    return LookupSdlOrPngAtlasDimensions(*assetManager, catalog, assetId, atlasId);
+  };
+  return ResolveTilesetAtlasMetadata(desc, rawRel, catalogLookup, dimensionsLookup ? dimensionsLookup : sdlDimLookup);
+}
+
 std::optional<TilemapData> LdtkParser::ParseFromJsonString(const std::string& jsonText,
                                                            const std::string& ldtkDirRelPath,
-                                                           const TilemapParseOptions& options) {
-  return ParseLdtkJsonImpl(jsonText, ldtkDirRelPath, /*ldtkDiskParentDir=*/ldtkDirRelPath, /*assetManager=*/nullptr,
-                           options);
+                                                           const TilemapParseOptions& options,
+                                                           const TilesetAtlasResolverFn& atlasLookup,
+                                                           const TilesetDimensionsLookupFn& dimensionsLookup) {
+  const AtlasResolveContext atlasCtx{nullptr, atlasLookup, dimensionsLookup};
+  return ParseLdtkJsonImpl(jsonText, ldtkDirRelPath, /*ldtkDiskParentDir=*/ldtkDirRelPath, atlasCtx, options);
 }
 
 std::optional<TilemapData> LdtkParser::ParseFromFile(const std::string& ldtkPath, const AssetManager* assetManager,
@@ -1151,7 +1298,8 @@ std::optional<TilemapData> LdtkParser::ParseFromFile(const std::string& ldtkPath
 
   const std::string ldtkDirRelPath = ResolveLdtkDirRelPath(ldtkPath, fullPath, assetManager);
   const std::string diskParent = std::filesystem::path(fullPath).parent_path().lexically_normal().string();
-  return ParseLdtkJsonImpl(*bytes, ldtkDirRelPath, diskParent, assetManager, options);
+  const AtlasResolveContext atlasCtx{assetManager, {}, {}};
+  return ParseLdtkJsonImpl(*bytes, ldtkDirRelPath, diskParent, atlasCtx, options);
 }
 
 }  // namespace octarine::tilemap
