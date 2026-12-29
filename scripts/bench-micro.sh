@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Build and run the headless C++ benchmark suite (OctarineBenchmarks), write JSON, and print a
-# markdown summary — or a diff against a baseline. No window, GPU, audio device, or game project
+# markdown summary - or a diff against a baseline. No window, GPU, audio device, or game project
 # is needed, so this is the entry point for agents verifying performance changes.
 #
 # Usage: scripts/bench-micro.sh [options]
 #   --tier T          ECS | Sys | Pipeline | Frame | Misc | all   (default: all)
 #   --filter REGEX    raw --benchmark_filter (overrides --tier)
-#   --quick           short min-time, skips Frame/MaxEntities (default)
-#   --full            longer min-time + 3 repetitions (median/cv), includes Frame/MaxEntities
-#   --hw-counters     sample hardware PMU counters (instructions, cycles, IPC)
+#   --quick           short min-time, skips Frame/MaxEntities* (default)
+#   --full            longer min-time + 3 repetitions (median/cv), includes Frame/MaxEntities*
+#   --hw-counters     sample hardware PMU counters (instructions, cycles, IPC, cache/branch misses)
 #   --repetitions N   override repetition count
 #   --baseline FILE   compare against a previous JSON (scripts/bench_compare.py)
 #   --out FILE        JSON output path (default: build/bench-results/<timestamp>[_label].json)
@@ -70,9 +70,14 @@ if [[ -z "$binary" ]]; then
 fi
 
 if [[ -z "$filter" ]]; then
+  extra_frame_pattern=""
+  if [[ -n "${OCTARINE_BENCH_EXTRA_FRAME_FILTER:-}" ]]; then
+    extra_frame_pattern="|${OCTARINE_BENCH_EXTRA_FRAME_FILTER}"
+  fi
+  quick_frame_filter="^Frame/(Sim|SimSync|Churn|Lua|CoreSim|CoreSimSync|CoreChurn|CoreLua${extra_frame_pattern})(/|$)"
   case "$tier" in
-    all) filter="^(ECS|Sys|Pipeline|Misc)/|^Frame/(Sim|SimSync|Churn|Lua|CoreSim|CoreSimSync|CoreChurn|CoreLua)/" ;;
-    Frame) filter="^Frame/(Sim|SimSync|Churn|Lua|CoreSim|CoreSimSync|CoreChurn|CoreLua)/" ;;
+    all) filter="^(ECS|Sys|Pipeline|Misc)/|${quick_frame_filter}" ;;
+    Frame) filter="${quick_frame_filter}" ;;
     ECS|Sys|Pipeline|Misc) filter="^$tier/" ;;
     *) echo "unknown tier: $tier" >&2; exit 2 ;;
   esac

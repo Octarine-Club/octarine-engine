@@ -9,14 +9,27 @@ namespace bench {
 void SetHwCountersEnabled(bool enabled) noexcept;
 [[nodiscard]] bool AreHwCountersEnabled() noexcept;
 
-struct HwSnapshot {
-  uint64_t instructions = 0;
-  uint64_t cycles = 0;
+struct HwCounterSample {
+  uint64_t value = 0;
+  uint64_t timeEnabled = 0;
+  uint64_t timeRunning = 0;
   bool valid = false;
 };
 
-// RAII scope to sample hardware performance counters (instructions, cycles, IPC)
-// via macOS proc_pid_rusage (RUSAGE_INFO_V4) or Linux perf_event_open.
+struct HwSnapshot {
+  uint64_t instructions = 0;
+  uint64_t cycles = 0;
+  HwCounterSample instructionsSample{};
+  HwCounterSample cyclesSample{};
+  HwCounterSample branchMisses{};
+  HwCounterSample llcMisses{};
+  HwCounterSample l1dMisses{};
+  bool valid = false;
+};
+
+// RAII scope to sample hardware performance counters (instructions, cycles, IPC,
+// plus Linux grouped L1D/LLC cache-miss and branch-miss PMU counters) via macOS
+// proc_pid_rusage (RUSAGE_INFO_V4) or Linux perf_event_open.
 class HwCounterScope {
  public:
   explicit HwCounterScope(double entitiesPerIteration = 0.0);

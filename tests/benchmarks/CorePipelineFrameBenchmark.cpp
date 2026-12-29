@@ -194,11 +194,12 @@ void BM_Frame_CoreSim(benchmark::State& state) {
 BENCHMARK(BM_Frame_CoreSim)->Name("Frame/CoreSim")->UseManualTime()->Apply(bench::EntitySweepSmall);
 
 void BM_Frame_CoreLua(benchmark::State& state) {
-  Registry registry;
-  auto bus = std::make_unique<EventBus>();
-
+  // Declare sol::state before Registry so ScriptComponent sol::function refs unwind while Lua is alive.
   sol::state lua;
   lua.open_libraries(sol::lib::base, sol::lib::math);
+
+  Registry registry;
+  auto bus = std::make_unique<EventBus>();
   SetupCoreContext(registry, *bus, &lua);
 
   ScriptSystem scriptSystem;
