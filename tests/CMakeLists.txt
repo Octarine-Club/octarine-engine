@@ -230,6 +230,8 @@ set(OCTARINE_ENGINE_TEST_FILES
         DebugMenuRegistryTest.cpp
         DebugThemeTest.cpp
         EngineIconTest.cpp
+        CoreMathFuzzRegressionTest.cpp
+        UIGlyphMetricsFuzzRegressionTest.cpp
 )
 if (NOT OCTARINE_SHIPPED)
     list(APPEND OCTARINE_ENGINE_TEST_FILES

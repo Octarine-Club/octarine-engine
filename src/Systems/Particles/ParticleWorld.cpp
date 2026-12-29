@@ -783,7 +783,8 @@ void ParticleWorld::PopulateBlockBatch(const EmitterLayerDef& layer, const std::
 std::uint32_t ParticleWorld::ComputeEmitAllowance(const EmitterLayerDef& layer, const std::uint16_t layerIdx,
                                                   const std::uint16_t emitterSlot,
                                                   const std::uint32_t requested) const noexcept {
-  if (!layer.IsActive() || layer.qualityMinTier > qualityTier_ || (reducedFlash_ && layer.reducedFlash.disableLayer)) {
+  if (!layer.IsActive() || layer.qualityMinTier > qualityTier_ || (reducedFlash_ && layer.reducedFlash.disableLayer) ||
+      activeParticleCount_ >= maxActiveCap_) {
     return 0U;
   }
   std::uint32_t allowed = std::min(requested, maxActiveCap_ - activeParticleCount_);

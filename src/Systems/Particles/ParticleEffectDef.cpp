@@ -33,11 +33,12 @@ constexpr float kEpsilon = 1e-5F;
       if (interp == CurveInterp::Step) {
         return a.value;
       }
-      const float span = b.t - a.t;
-      if (span <= kEpsilon) {
+      const double span = static_cast<double>(b.t) - static_cast<double>(a.t);
+      if (span <= static_cast<double>(kEpsilon)) {
         return b.value;
       }
-      const float frac = (t - a.t) / span;
+      const float frac =
+          static_cast<float>(std::clamp((static_cast<double>(t) - static_cast<double>(a.t)) / span, 0.0, 1.0));
       return a.value + ((b.value - a.value) * frac);
     }
   }
@@ -63,11 +64,12 @@ constexpr float kEpsilon = 1e-5F;
       if (interp == CurveInterp::Step) {
         return a.color;
       }
-      const float span = b.t - a.t;
-      if (span <= kEpsilon) {
+      const double span = static_cast<double>(b.t) - static_cast<double>(a.t);
+      if (span <= static_cast<double>(kEpsilon)) {
         return b.color;
       }
-      const float frac = (t - a.t) / span;
+      const float frac =
+          static_cast<float>(std::clamp((static_cast<double>(t) - static_cast<double>(a.t)) / span, 0.0, 1.0));
       return SDL_FColor{
           a.color.r + ((b.color.r - a.color.r) * frac),
           a.color.g + ((b.color.g - a.color.g) * frac),
@@ -304,9 +306,26 @@ void ParticleEffectRegistry::BakeFloatLut(const std::vector<FloatKeyframe>& keys
     return;
   }
   const auto byTime = [](const FloatKeyframe& a, const FloatKeyframe& b) noexcept { return a.t < b.t; };
+  const bool hasNonFiniteT =
+      std::ranges::any_of(keys, [](const FloatKeyframe& k) noexcept { return !std::isfinite(k.t); });
   std::vector<FloatKeyframe> sorted;
   const std::vector<FloatKeyframe>* src = &keys;
-  if (!std::is_sorted(keys.begin(), keys.end(), byTime)) {
+  if (hasNonFiniteT) {
+    sorted.reserve(keys.size());
+    for (const FloatKeyframe& k : keys) {
+      if (std::isfinite(k.t)) {
+        sorted.push_back(k);
+      }
+    }
+    if (sorted.empty()) {
+      out.FillConstant(defaultValue);
+      return;
+    }
+    if (!std::is_sorted(sorted.begin(), sorted.end(), byTime)) {
+      std::stable_sort(sorted.begin(), sorted.end(), byTime);
+    }
+    src = &sorted;
+  } else if (!std::is_sorted(keys.begin(), keys.end(), byTime)) {
     sorted = keys;
     std::stable_sort(sorted.begin(), sorted.end(), byTime);
     src = &sorted;
@@ -327,9 +346,26 @@ void ParticleEffectRegistry::BakeColorLut(const std::vector<ColorKeyframe>& keys
     return;
   }
   const auto byTime = [](const ColorKeyframe& a, const ColorKeyframe& b) noexcept { return a.t < b.t; };
+  const bool hasNonFiniteT =
+      std::ranges::any_of(keys, [](const ColorKeyframe& k) noexcept { return !std::isfinite(k.t); });
   std::vector<ColorKeyframe> sorted;
   const std::vector<ColorKeyframe>* src = &keys;
-  if (!std::is_sorted(keys.begin(), keys.end(), byTime)) {
+  if (hasNonFiniteT) {
+    sorted.reserve(keys.size());
+    for (const ColorKeyframe& k : keys) {
+      if (std::isfinite(k.t)) {
+        sorted.push_back(k);
+      }
+    }
+    if (sorted.empty()) {
+      out.FillConstant(SDL_FColor{1.0F, 1.0F, 1.0F, 1.0F});
+      return;
+    }
+    if (!std::is_sorted(sorted.begin(), sorted.end(), byTime)) {
+      std::stable_sort(sorted.begin(), sorted.end(), byTime);
+    }
+    src = &sorted;
+  } else if (!std::is_sorted(keys.begin(), keys.end(), byTime)) {
     sorted = keys;
     std::stable_sort(sorted.begin(), sorted.end(), byTime);
     src = &sorted;
