@@ -33,6 +33,7 @@
 #include "General/DiagnosticBundle.h"
 #include "General/FileSandbox.h"
 #include "General/Logger.h"
+#include "General/LuaProfiler.h"
 #include "General/PerformanceTracker.h"
 #include "General/SimRandom.h"
 #include "General/ThreadPool.h"
@@ -2528,10 +2529,62 @@ void BindDiagnosticBundle(sol::state& lua, LuaBindingContext& ctx) {
                                    return CaptureScreenshotLua(ts, ctx, callbackObj);
                                  });
 }
+void BindPerfProfiling(sol::state& lua) {
+  LuaSchemaRegistry::SetFunction(
+      lua, "get_monotonic_ns", []() -> std::int64_t { return static_cast<std::int64_t>(octarine::NowMonotonicNs()); });
+
+  // Register schemas for LuaProfiler intrinsics while binding directly to avoid polluting
+  // sol2 transition counters with profiler scope push/pop calls.
+#ifndef OCTARINE_SHIPPED
+  LuaSchemaRegistry::RegisterFunctionSchema(
+      "perf_scope_begin", octarine::lua_schema::LuaFunctionSchema{
+                              .params = {{.name = "name", .type = "string", .optional = false, .variadic = false}},
+                          });
+  LuaSchemaRegistry::RegisterFunctionSchema(
+      "perf_scope_end", octarine::lua_schema::LuaFunctionSchema{
+                            .params = {{.name = "name", .type = "string", .optional = true, .variadic = false}},
+                        });
+  LuaSchemaRegistry::RegisterFunctionSchema("perf_lua_dump_summary",
+                                            octarine::lua_schema::LuaFunctionSchema{.returns = {"string"}});
+  LuaSchemaRegistry::RegisterFunctionSchema("perf_lua_is_active",
+                                            octarine::lua_schema::LuaFunctionSchema{.returns = {"boolean"}});
+#endif
+
+#ifdef OCTARINE_PROFILING
+  lua.set_function("perf_scope_begin", [](const std::string_view name) {
+    if (octarine::LuaProfiler::IsActive()) {
+      octarine::LuaProfiler::Instance().BeginScope(name);
+    }
+  });
+  lua.set_function("perf_scope_end", [](const sol::optional<std::string_view>& name) {
+    if (octarine::LuaProfiler::IsActive()) {
+      octarine::LuaProfiler::Instance().EndScope(name.value_or(std::string_view{}));
+    }
+  });
+  lua.set_function("perf_lua_dump_summary", []() -> std::string {
+    auto& profiler = octarine::LuaProfiler::Instance();
+    if (!octarine::LuaProfiler::IsActive() && !profiler.HasRecordedData()) {
+      return {};
+    }
+    const std::string summary = profiler.FormatSummary();
+    if (!summary.empty()) {
+      Logger::Info(summary);
+    }
+    return summary;
+  });
+  lua.set_function("perf_lua_is_active", []() -> bool { return octarine::LuaProfiler::IsActive(); });
+#else
+  lua.set_function("perf_scope_begin", [](const std::string_view /*name*/) {});
+  lua.set_function("perf_scope_end", [](const sol::optional<std::string_view>& /*name*/) {});
+  lua.set_function("perf_lua_dump_summary", []() -> std::string { return {}; });
+  lua.set_function("perf_lua_is_active", []() -> bool { return false; });
+#endif
+}
 }  // namespace
 
 void LuaModuleBinding<GameModule>::install(sol::state& lua, LuaBindingContext& ctx) {
   BindDiagnostics(lua, ctx);
+  BindPerfProfiling(lua);
   BindDiagnosticBundle(lua, ctx);
   BindSubsteppingAndDt(lua, ctx);
   BindExecutionEnvironment(lua, ctx);

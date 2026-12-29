@@ -291,6 +291,36 @@ if (NOT OCTARINE_ENABLE_PROFILING)
     )
 endif ()
 
+# Standalone LuaProfiler unit test: always compiles with OCTARINE_PROFILING so active profiler
+# code paths are tested even in default non-profiling player-debug builds.
+set(_octarine_lua_profiler_test_sources LuaProfilerTest.cpp)
+if (NOT OCTARINE_ENABLE_PROFILING)
+    list(APPEND _octarine_lua_profiler_test_sources "${PROJECT_SOURCE_DIR}/src/General/LuaProfiler.cpp")
+else ()
+    file(READ "${PROJECT_SOURCE_DIR}/src/CMakeLists.txt" _octarine_src_cmake_text)
+    string(FIND "${_octarine_src_cmake_text}" "General/LuaProfiler.cpp" _octarine_lua_prof_in_core)
+    if (_octarine_lua_prof_in_core EQUAL -1)
+        list(APPEND _octarine_lua_profiler_test_sources "${PROJECT_SOURCE_DIR}/src/General/LuaProfiler.cpp")
+    endif ()
+endif ()
+octarine_add_test(OctarineLuaProfilerTest LuaProfilerTest
+        SOURCES ${_octarine_lua_profiler_test_sources}
+        DEFINES OCTARINE_PROFILING OCTARINE_LUA_PROFILER_CORE_TEST
+        INCLUDES "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/libs" "${PROJECT_SOURCE_DIR}/tests"
+        LIBS octarine_core nlohmann_json::nlohmann_json
+)
+
+# Runtime binding & stub parity test linking octarine_engine with the build's default profiling mode.
+set(_octarine_lua_profiler_stub_sources LuaProfilerTest.cpp)
+if (OCTARINE_ENABLE_PROFILING AND _octarine_lua_prof_in_core EQUAL -1)
+    list(APPEND _octarine_lua_profiler_stub_sources "${PROJECT_SOURCE_DIR}/src/General/LuaProfiler.cpp")
+endif ()
+octarine_add_test(OctarineLuaProfilerStubTest LuaProfilerStubTest
+        SOURCES ${_octarine_lua_profiler_stub_sources}
+        INCLUDES "${PROJECT_SOURCE_DIR}/tests"
+        LIBS octarine_engine
+)
+
 # Dedicated shipped-semantics asset layer (OCTARINE_SHIPPED=ON, OCTARINE_ALLOW_LOOSE_ASSETS=OFF)
 # so ShippedPakSmokeTest exercises the exact shipped OpenAssetIO / AssetCatalog / DecryptLuaBytes
 # branches even when ctest runs under the player-debug or asan-ubsan presets.
@@ -381,6 +411,8 @@ set(_octarine_all_test_targets
         OctarineEngineTests
         OctarineZeroAllocFrameTest
         OctarineTraceAndTimingTest
+        OctarineLuaProfilerTest
+        OctarineLuaProfilerStubTest
         OctarineShippedPakSmokeTest
 )
 if (TARGET OctarineTraceAndTimingNoProfilingTest)

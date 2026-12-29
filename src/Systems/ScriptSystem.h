@@ -9,8 +9,38 @@
 #include "General/Logger.h"
 #include "Lua/Bindings/LuaComponentRegistry.h"
 
+#ifdef OCTARINE_PROFILING
+#include <string_view>
+
+#include "Components/NameComponent.h"
+#include "ECS/Registry.h"
+#include "General/LuaProfiler.h"
+#endif
+
 #ifdef OCTARINE_WITH_IMGUI
 #include "sol_ImGui.h"
+#endif
+
+#ifdef OCTARINE_PROFILING
+namespace octarine::detail {
+[[nodiscard]] inline octarine::LuaProfiler::ScopedScriptCallback MakeScriptProfileScope(
+    const ContextFacade& context, const ScriptComponent& script, const std::string_view callbackKind) noexcept {
+  if (!octarine::LuaProfiler::IsActive()) {
+    return {};
+  }
+  std::string_view label;
+  if (const auto* registry = context.GetRegistry(); registry != nullptr) {
+    if (const auto* nameComp = registry->TryGetComponentPtr<NameComponent>(context.GetEntity());
+        nameComp != nullptr && !nameComp->name.empty()) {
+      label = nameComp->name;
+    }
+  }
+  if (label.empty() && !script.sourcePath.empty()) {
+    label = script.sourcePath;
+  }
+  return {label, context.GetEntity().GetId(), callbackKind};
+}
+}  // namespace octarine::detail
 #endif
 
 class ScriptSystem {
@@ -26,12 +56,16 @@ class ScriptSystem {
   }
 
   void operator()(const ContextFacade& context, ScriptComponent& script) const {
-    const sol::protected_function& callback =
-        (script.fixedUpdateFunction != sol::lua_nil) ? script.fixedUpdateFunction : script.updateFunction;
+    const bool hasFixed = (script.fixedUpdateFunction != sol::lua_nil);
+    const sol::protected_function& callback = hasFixed ? script.fixedUpdateFunction : script.updateFunction;
     if (callback == sol::lua_nil) {
       return;
     }
 
+#ifdef OCTARINE_PROFILING
+    const auto profScope =
+        octarine::detail::MakeScriptProfileScope(context, script, hasFixed ? "fixed_update" : "update");
+#endif
     sol::object entityObj = script.GetOrCacheEntity(callback.lua_state(), context.GetEntity());
     if (auto result = callback(script.script_table, entityObj, context.GetDeltaTime()); !result.valid()) {
       const sol::error err = result;
@@ -83,6 +117,9 @@ class ScriptPresentationSystem {
       return;
     }
 
+#ifdef OCTARINE_PROFILING
+    const auto profScope = octarine::detail::MakeScriptProfileScope(context, script, "frame_update");
+#endif
     sol::object entityObj = script.GetOrCacheEntity(script.frameUpdateFunction.lua_state(), context.GetEntity());
     if (auto result = script.frameUpdateFunction(script.script_table, entityObj, context.GetDeltaTime());
         !result.valid()) {

@@ -19,6 +19,9 @@
 #include "Components/UIStyleStateComponent.h"
 #include "ECS/Entity.h"
 #include "General/Color.h"
+#ifdef OCTARINE_PROFILING
+#include "General/LuaProfiler.h"
+#endif
 #include "Lua/Bindings/LuaBinding.h"
 #include "Lua/LuaSafeNumbers.h"
 
@@ -317,6 +320,153 @@ inline int ProtectedFieldProbe(lua_State* L) {
   return 1;
 }
 
+#ifdef OCTARINE_PROFILING
+// Named functor template so sol2's __PRETTY_FUNCTION__-based user_gc_metatable key includes
+// the full <Fn, Ret, Args...> specialization and never collides across bindings on Clang.
+template <typename Fn, typename Ret, typename... Args>
+struct ProfiledCallable {
+  Fn callable;
+  std::uint32_t slotId;
+
+  Ret operator()(Args... args) {
+    if constexpr (std::is_void_v<Ret>) {
+      if (!octarine::LuaProfiler::IsActive()) {
+        callable(std::forward<Args>(args)...);
+        return;
+      }
+      const octarine::LuaProfiler::ScopedSolCall guard(slotId);
+      callable(std::forward<Args>(args)...);
+    } else {
+      if (!octarine::LuaProfiler::IsActive()) {
+        return callable(std::forward<Args>(args)...);
+      }
+      const octarine::LuaProfiler::ScopedSolCall guard(slotId);
+      return callable(std::forward<Args>(args)...);
+    }
+  }
+};
+
+template <typename Sig>
+struct ProfiledWrapTraits : std::false_type {};
+
+template <typename R, typename... Args>
+struct ProfiledWrapTraits<R (*)(Args...)> : std::true_type {
+  template <typename Fn>
+  static auto Wrap(Fn&& fn, const std::uint32_t slotId) {
+    return ProfiledCallable<std::decay_t<Fn>, R, Args...>{std::forward<Fn>(fn), slotId};
+  }
+};
+
+template <typename R, typename... Args>
+struct ProfiledWrapTraits<R (*)(Args...) noexcept> : std::true_type {
+  template <typename Fn>
+  static auto Wrap(Fn&& fn, const std::uint32_t slotId) {
+    return ProfiledCallable<std::decay_t<Fn>, R, Args...>{std::forward<Fn>(fn), slotId};
+  }
+};
+
+template <typename R, typename C, typename... Args>
+struct ProfiledWrapTraits<R (C::*)(Args...)> : std::true_type {
+  template <typename Fn>
+  static auto Wrap(Fn&& fn, const std::uint32_t slotId) {
+    return ProfiledCallable<std::decay_t<Fn>, R, Args...>{std::forward<Fn>(fn), slotId};
+  }
+};
+
+template <typename R, typename C, typename... Args>
+struct ProfiledWrapTraits<R (C::*)(Args...) const> : std::true_type {
+  template <typename Fn>
+  static auto Wrap(Fn&& fn, const std::uint32_t slotId) {
+    return ProfiledCallable<std::decay_t<Fn>, R, Args...>{std::forward<Fn>(fn), slotId};
+  }
+};
+
+template <typename R, typename C, typename... Args>
+struct ProfiledWrapTraits<R (C::*)(Args...) noexcept> : std::true_type {
+  template <typename Fn>
+  static auto Wrap(Fn&& fn, const std::uint32_t slotId) {
+    return ProfiledCallable<std::decay_t<Fn>, R, Args...>{std::forward<Fn>(fn), slotId};
+  }
+};
+
+template <typename R, typename C, typename... Args>
+struct ProfiledWrapTraits<R (C::*)(Args...) const noexcept> : std::true_type {
+  template <typename Fn>
+  static auto Wrap(Fn&& fn, const std::uint32_t slotId) {
+    return ProfiledCallable<std::decay_t<Fn>, R, Args...>{std::forward<Fn>(fn), slotId};
+  }
+};
+
+template <typename Fn>
+auto WrapSingleCallable(Fn&& fn, const std::uint32_t slotId) {
+  using U = std::decay_t<Fn>;
+  if constexpr (!std::is_same_v<U, lua_CFunction> && ProfiledWrapTraits<U>::value) {
+    return ProfiledWrapTraits<U>::Wrap(std::forward<Fn>(fn), slotId);
+  } else if constexpr (!std::is_same_v<U, lua_CFunction> && std::is_function_v<std::remove_pointer_t<U>>) {
+    using PtrType = std::add_pointer_t<std::remove_pointer_t<U>>;
+    return ProfiledWrapTraits<PtrType>::Wrap(std::forward<Fn>(fn), slotId);
+  } else if constexpr (HasCallOperator<U>) {
+    using OpPtr = decltype(&U::operator());
+    if constexpr (ProfiledWrapTraits<OpPtr>::value) {
+      return ProfiledWrapTraits<OpPtr>::Wrap(std::forward<Fn>(fn), slotId);
+    } else {
+      return std::forward<Fn>(fn);
+    }
+  } else {
+    return std::forward<Fn>(fn);
+  }
+}
+
+template <typename... Fns, std::size_t... Is>
+auto WrapOverloadSetImpl(sol::overload_set<Fns...> ov, const std::uint32_t slotId, std::index_sequence<Is...>) {
+  return sol::overload(WrapSingleCallable(std::get<Is>(std::move(ov.functions)), slotId)...);
+}
+
+template <typename... Fns>
+auto WrapOverloadSetPack(sol::overload_set<Fns...> ov, const std::uint32_t slotId) {
+  return WrapOverloadSetImpl(std::move(ov), slotId, std::index_sequence_for<Fns...>{});
+}
+
+struct ProfiledLuaCFunctionBox {
+  lua_CFunction fn;
+  std::uint32_t slotId;
+};
+
+inline int ProfiledLuaCFunctionTrampoline(lua_State* L) {
+  const auto* box = static_cast<const ProfiledLuaCFunctionBox*>(lua_touserdata(L, lua_upvalueindex(1)));
+  if (box == nullptr || box->fn == nullptr) {
+    return 0;
+  }
+  if (!octarine::LuaProfiler::IsActive()) {
+    return box->fn(L);
+  }
+  // Keep only trivial POD locals across box->fn(L): Lua is compiled as C (setjmp/longjmp), so
+  // unwinding past a non-trivial C++ destructor on luaL_error/luaL_check* is undefined behavior.
+  const std::uint32_t slotId = box->slotId;
+  const bool timed = octarine::LuaProfiler::IsSolTimingEnabled();
+  const std::uint64_t startNs = timed ? octarine::NowMonotonicNs() : 0ULL;
+  const int rc = box->fn(L);
+  std::uint64_t elapsedNs = 0ULL;
+  if (timed) {
+    const std::uint64_t endNs = octarine::NowMonotonicNs();
+    elapsedNs = (endNs > startNs) ? (endNs - startNs) : 0ULL;
+  }
+  octarine::LuaProfiler::RecordSolCallFast(slotId, elapsedNs);
+  return rc;
+}
+
+inline void BindProfiledLuaCFunction(lua_State* L, const sol::table& targetTable, const std::string& name,
+                                     const lua_CFunction fn, const std::uint32_t slotId) {
+  targetTable.push(L);
+  auto* box = static_cast<ProfiledLuaCFunctionBox*>(lua_newuserdatauv(L, sizeof(ProfiledLuaCFunctionBox), 0));
+  box->fn = fn;
+  box->slotId = slotId;
+  lua_pushcclosure(L, &ProfiledLuaCFunctionTrampoline, 1);
+  lua_setfield(L, -2, name.c_str());
+  lua_pop(L, 1);
+}
+#endif
+
 }  // namespace detail
 
 class LuaSchemaRegistry {
@@ -392,19 +542,42 @@ class LuaSchemaRegistry {
       ApplySchemaOverrides(schema, paramNames, returnTypeOverride);
       RegisterFunctionSchema(std::string(name), std::move(schema));
     }
+#ifdef OCTARINE_PROFILING
+    const std::uint32_t slotId = octarine::LuaProfiler::Instance().RegisterSolSlot(name);
+    if constexpr (std::is_same_v<std::decay_t<Fn>, lua_CFunction>) {
+      detail::BindProfiledLuaCFunction(lua.lua_state(), lua.globals(), std::string(name), fn, slotId);
+    } else if constexpr (detail::IsSolOverloadSet<std::decay_t<Fn>>::value) {
+      lua.set_function(std::string(name), detail::WrapOverloadSetPack(std::forward<Fn>(fn), slotId));
+    } else {
+      lua.set_function(std::string(name), detail::WrapSingleCallable(std::forward<Fn>(fn), slotId));
+    }
+#else
     lua.set_function(std::string(name), std::forward<Fn>(fn));
+#endif
   }
 
   template <typename Fn>
   static void SetFunction(sol::table& tbl, std::string_view tablePrefix, std::string_view name, Fn&& fn,
                           std::initializer_list<std::string_view> paramNames = {},
                           std::string_view returnTypeOverride = {}) {
+    const std::string qualifiedName = std::string(tablePrefix) + "." + std::string(name);
     LuaFunctionSchema schema;
     if (detail::TryExtractFunctionSchema(fn, schema, false)) {
       ApplySchemaOverrides(schema, paramNames, returnTypeOverride);
-      RegisterFunctionSchema(std::string(tablePrefix) + "." + std::string(name), std::move(schema));
+      RegisterFunctionSchema(qualifiedName, std::move(schema));
     }
+#ifdef OCTARINE_PROFILING
+    const std::uint32_t slotId = octarine::LuaProfiler::Instance().RegisterSolSlot(qualifiedName);
+    if constexpr (std::is_same_v<std::decay_t<Fn>, lua_CFunction>) {
+      detail::BindProfiledLuaCFunction(tbl.lua_state(), tbl, std::string(name), fn, slotId);
+    } else if constexpr (detail::IsSolOverloadSet<std::decay_t<Fn>>::value) {
+      tbl.set_function(std::string(name), detail::WrapOverloadSetPack(std::forward<Fn>(fn), slotId));
+    } else {
+      tbl.set_function(std::string(name), detail::WrapSingleCallable(std::forward<Fn>(fn), slotId));
+    }
+#else
     tbl.set_function(std::string(name), std::forward<Fn>(fn));
+#endif
   }
 
   template <typename Fn>
