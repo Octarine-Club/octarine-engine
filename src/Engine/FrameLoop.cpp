@@ -49,6 +49,7 @@
 #include "Systems/InputSystem.h"
 #include "Systems/KDTreeCollisionSystem.h"
 #include "Systems/Particles/ParticleWorld.h"
+#include "Systems/RenderTextSystem.h"
 #include "Systems/TilemapSystem.h"
 #include "Systems/UIButtonSystem.h"
 #include "UI/UIRuntime.h"
@@ -108,7 +109,8 @@ void SyncLuaWindowGlobals(sol::state* lua, const int w, const int h) {
 std::optional<SDL_FRect> PrepareSceneTargetForWindow(Renderer& renderer, SDL_Renderer* sdlRenderer,
                                                      GameConfig& gameConfig, sol::state* lua,
                                                      [[maybe_unused]] Registry* registry,
-                                                     const bool isHeadlessOrCapture) {
+                                                     const bool isHeadlessOrCapture, const int offscreenW = 0,
+                                                     const int offscreenH = 0) {
   if (sdlRenderer == nullptr) return std::nullopt;
   bool hasSimViewport = false;
   int simW = 0;
@@ -136,10 +138,12 @@ std::optional<SDL_FRect> PrepareSceneTargetForWindow(Renderer& renderer, SDL_Ren
     renderer.EnsureSceneTargetSize(sdlRenderer, targetW, targetH);
     return std::nullopt;
   }
-  int outPixelW = 0;
-  int outPixelH = 0;
-  if (!SDL_GetRenderOutputSize(sdlRenderer, &outPixelW, &outPixelH) || outPixelW <= 0 || outPixelH <= 0) {
-    return std::nullopt;
+  int outPixelW = offscreenW;
+  int outPixelH = offscreenH;
+  if (outPixelW <= 0 || outPixelH <= 0) {
+    if (!SDL_GetRenderOutputSize(sdlRenderer, &outPixelW, &outPixelH) || outPixelW <= 0 || outPixelH <= 0) {
+      return std::nullopt;
+    }
   }
 
   const auto& opts = gameConfig.GetEngineOptions();
@@ -168,8 +172,20 @@ std::optional<SDL_FRect> PrepareSceneTargetForWindow(Renderer& renderer, SDL_Ren
 }
 
 void SyncViewportRectFromWindow(SDL_Window* window, SDL_Renderer* sdlRenderer, const GameConfig& config,
-                                Registry* registry, ViewportInfo& viewportInfo) {
-  if (window == nullptr) return;
+                                Registry* registry, ViewportInfo& viewportInfo, const int offscreenW = 0,
+                                const int offscreenH = 0) {
+  if (window == nullptr) {
+    if (offscreenW > 0 && offscreenH > 0) {
+      const PresentationMode framingMode = ResolveFramingModeForPreview(config, registry);
+      const SDL_FRect rect =
+          Renderer::ComputeCompositeRect(config.windowWidth, config.windowHeight, offscreenW, offscreenH, framingMode);
+      viewportInfo.x = rect.x;
+      viewportInfo.y = rect.y;
+      viewportInfo.width = rect.w;
+      viewportInfo.height = rect.h;
+    }
+    return;
+  }
   int windowW = 0;
   int windowH = 0;
   SDL_GetWindowSize(window, &windowW, &windowH);
@@ -404,7 +420,8 @@ void FrameLoop::SyncSceneTargetAndScale(GameConfig& config) {
   constexpr bool pendingCap = false;
 #endif
   const bool isHeadlessOrCapture = IsHeadlessRuntime() || !capture_path_.empty() || pendingCap;
-  PrepareSceneTargetForWindow(*renderer_, runtime_->SdlRenderer(), config, &lua_, registry_, isHeadlessOrCapture);
+  PrepareSceneTargetForWindow(*renderer_, runtime_->SdlRenderer(), config, &lua_, registry_, isHeadlessOrCapture,
+                              runtime_->OffscreenWidth(), runtime_->OffscreenHeight());
   if (auto* ctx = registry_->TryGet<EngineContext>()) {
     ctx->sceneRenderScale = renderer_->GetRenderScale();
     ctx->sceneRenderScaleX = renderer_->GetRenderScaleX();
@@ -421,7 +438,8 @@ void FrameLoop::Begin() {
   if (auto* gameConfig = registry_->TryGet<GameConfig>()) {
     SyncSceneTargetAndScale(*gameConfig);
     if (auto* viewportInfo = registry_->TryGet<ViewportInfo>()) {
-      SyncViewportRectFromWindow(runtime_->Window(), runtime_->SdlRenderer(), *gameConfig, registry_, *viewportInfo);
+      SyncViewportRectFromWindow(runtime_->Window(), runtime_->SdlRenderer(), *gameConfig, registry_, *viewportInfo,
+                                 runtime_->OffscreenWidth(), runtime_->OffscreenHeight());
     }
   }
   int count = 0;
@@ -1420,7 +1438,8 @@ int FrameLoop::Update(const float deltaTime) {
 void FrameLoop::UpdateViewportInfo([[maybe_unused]] const bool showDebugGUI) {
   auto& viewportInfo = registry_->Get<ViewportInfo>();
   const auto& gameConfig = registry_->Get<GameConfig>();
-  SyncViewportRectFromWindow(runtime_->Window(), runtime_->SdlRenderer(), gameConfig, registry_, viewportInfo);
+  SyncViewportRectFromWindow(runtime_->Window(), runtime_->SdlRenderer(), gameConfig, registry_, viewportInfo,
+                             runtime_->OffscreenWidth(), runtime_->OffscreenHeight());
 
   const bool effectiveFocused = window_focused_ && !window_minimized_ && !external_overlay_active_;
 #ifdef OCTARINE_WITH_IMGUI
@@ -1531,8 +1550,141 @@ void FrameLoop::CheckHeadlessCapture() {
   ++frame_index_;
 }
 
+namespace {
+#ifdef OCTARINE_PROFILING
+bool IsTruthyEnvValue(const std::string_view value) noexcept {
+  return value == "1" || value == "true" || value == "TRUE" || value == "True" || value == "yes" || value == "YES" ||
+         value == "on" || value == "ON";
+}
+
+bool ReadBoolEnvNoexcept(const char* name) noexcept {
+#ifdef _MSC_VER
+  char buf[32]{};
+  size_t len = 0;
+  if (getenv_s(&len, buf, sizeof(buf), name) != 0 || len <= 1) {
+    return false;
+  }
+  return IsTruthyEnvValue(std::string_view(buf, len - 1));
+#else
+  const char* value = std::getenv(name);
+  return value != nullptr && IsTruthyEnvValue(std::string_view(value));
+#endif
+}
+
+bool IsGpuSyncTimingEnabled() noexcept {
+  static const bool kEnabled = ReadBoolEnvNoexcept("OCTARINE_GPU_SYNC_TIMING");
+  return kEnabled;
+}
+
+bool IsProfileRenderQueueEnabled() noexcept {
+  static const bool kEnabled = ReadBoolEnvNoexcept("OCTARINE_PROFILE_RENDER_QUEUE");
+  return kEnabled;
+}
+
+void PublishRenderQueueStatsCounters(const RenderQueueStats& rqStats) {
+  PROFILE_COUNTER_SET("RenderQueue: Commands", static_cast<long long>(rqStats.commandCount));
+  PROFILE_COUNTER_SET("RenderQueue: Batches", static_cast<long long>(rqStats.drawBatches));
+  PROFILE_COUNTER_SET("RenderQueue: TextureSwitches", static_cast<long long>(rqStats.textureSwitches));
+  PROFILE_COUNTER_SET("RenderQueue: BlendSwitches", static_cast<long long>(rqStats.blendSwitches));
+  PROFILE_COUNTER_SET("RenderQueue: ClipSwitches", static_cast<long long>(rqStats.clipSwitches));
+  PROFILE_COUNTER_SET("RenderQueue: MaterialSwitches", static_cast<long long>(rqStats.materialSwitches));
+  PROFILE_COUNTER_SET("RenderQueue: TopologySwitches", static_cast<long long>(rqStats.topologySwitches));
+  PROFILE_COUNTER_SET("RenderQueue: Vertices", static_cast<long long>(rqStats.totalVertices));
+  PROFILE_COUNTER_SET("RenderQueue: Indices", static_cast<long long>(rqStats.totalIndices));
+  PROFILE_COUNTER_SET("RenderQueue: KeysPerBatchX100",
+                      static_cast<long long>(std::llround(rqStats.keysPerBatch * 100.0)));
+}
+
+void PublishParticleCounters(Registry* registry) {
+  if (registry == nullptr) return;
+  if (const auto* particleWorld = registry->TryGet<octarine::particles::ParticleWorld>()) {
+    PROFILE_COUNTER_SET("Particles: LastBatchCount", static_cast<long long>(particleWorld->LastBatchCount()));
+    PROFILE_COUNTER_SET("Particles: DroppedQuads", static_cast<long long>(particleWorld->DroppedQuads()));
+  }
+}
+
+void PublishTextTexCountersOnly(Registry* registry) {
+  if (registry == nullptr) return;
+  if (auto* textCache = registry->TryGet<TextRenderCache>()) {
+    PROFILE_COUNTER_SET("Render: TextTexCreates", static_cast<long long>(textCache->FrameTexCreates()));
+    PROFILE_COUNTER_SET("Render: TextTexBytes", static_cast<long long>(textCache->FrameTexBytes()));
+    textCache->ResetFrameStats();
+  }
+}
+
+void PublishRenderFrameStatsCounters(Renderer* renderer, Registry* registry) {
+  if (renderer == nullptr) return;
+  renderer->FinalizeFrameStats();
+  RenderFrameStats stats = renderer->GetFrameStats();
+  if (registry != nullptr) {
+    if (const auto* materials = registry->TryGet<MaterialRegistry>()) {
+      const auto& matStats = materials->GetFrameStats();
+      stats.gpuStateBinds = matStats.gpuStateBinds;
+      stats.gpuStateRebuilds = matStats.gpuStateRebuilds;
+      stats.uboUploads = matStats.uboUploads;
+      stats.uboUploadBytes = matStats.uboUploadBytes;
+    }
+    if (auto* textCache = registry->TryGet<TextRenderCache>()) {
+      stats.textTexCreates = textCache->FrameTexCreates();
+      stats.textTexBytes = textCache->FrameTexBytes();
+      textCache->ResetFrameStats();
+    }
+  }
+  PROFILE_COUNTER_SET("Render: SdlDrawGeometry", static_cast<long long>(stats.sdlDrawGeometry));
+  PROFILE_COUNTER_SET("Render: SdlDrawTexture", static_cast<long long>(stats.sdlDrawTexture));
+  PROFILE_COUNTER_SET("Render: SdlDrawLines", static_cast<long long>(stats.sdlDrawLines));
+  PROFILE_COUNTER_SET("Render: MaxVertsSplits", static_cast<long long>(stats.maxVertsSplits));
+  PROFILE_COUNTER_SET("Render: RtSwitches", static_cast<long long>(stats.rtSwitches));
+  PROFILE_COUNTER_SET("Render: RtClears", static_cast<long long>(stats.rtClears));
+  PROFILE_COUNTER_SET("Render: FullscreenPasses", static_cast<long long>(stats.fullscreenPasses));
+  PROFILE_COUNTER_SET("Render: GpuStateBinds", static_cast<long long>(stats.gpuStateBinds));
+  PROFILE_COUNTER_SET("Render: GpuStateRebuilds", static_cast<long long>(stats.gpuStateRebuilds));
+  PROFILE_COUNTER_SET("Render: UboUploads", static_cast<long long>(stats.uboUploads));
+  PROFILE_COUNTER_SET("Render: UboUploadBytes", static_cast<long long>(stats.uboUploadBytes));
+  PROFILE_COUNTER_SET("Render: TextTexCreates", static_cast<long long>(stats.textTexCreates));
+  PROFILE_COUNTER_SET("Render: TextTexBytes", static_cast<long long>(stats.textTexBytes));
+  PROFILE_COUNTER_SET("Render: EstimatedOverdrawX100", static_cast<long long>(stats.estimatedOverdrawX100));
+}
+
+void MaybeWaitGpuIdleAfterPresent(EngineRuntime* runtime) {
+  if (runtime == nullptr || runtime->GpuDevice() == nullptr) {
+    return;
+  }
+  if (!IsGpuSyncTimingEnabled() && !Renderer::IsGpuSyncPassesEnabled()) {
+    return;
+  }
+  PerfUtils::ScopedTimer gpuWaitTimer("Render: GpuWaitIdle");
+  if (runtime->SdlRenderer() != nullptr) {
+    SDL_FlushRenderer(runtime->SdlRenderer());
+  }
+  SDL_WaitForGPUIdle(runtime->GpuDevice());
+}
+#endif
+
+void PublishRenderTimingSnapshot(Registry* registry, const bool collectTiming, const double sortMs, const double drawMs,
+                                 const Uint64 renderStartNs) noexcept {
+  if (!collectTiming || registry == nullptr) {
+    return;
+  }
+  if (auto* ctx = registry->TryGet<EngineContext>()) {
+    ctx->renderTiming.sortMs = sortMs;
+    ctx->renderTiming.drawMs = drawMs;
+    ctx->renderTiming.totalMs = static_cast<double>(SDL_GetTicksNS() - renderStartNs) * 1e-6;
+  }
+}
+}  // namespace
+
 void FrameLoop::Render(const float deltaTime) {
   PROFILE_NAMED_SCOPE("Game::Render (total)");
+#ifdef OCTARINE_PROFILING
+  constexpr bool collectRenderTiming = true;
+#else
+  const bool collectRenderTiming = (registry_ != nullptr && registry_->IsSystemTimingEnabled());
+#endif
+  const Uint64 renderStartNs = collectRenderTiming ? SDL_GetTicksNS() : 0U;
+  double sortMs = 0.0;
+  double drawMs = 0.0;
+
   perf_tracker_.RecordFrame(deltaTime, registry_->GetUserEntityCount());
   auto& renderQueue = registry_->Get<RenderQueue>();
   auto& gameConfig = registry_->Get<GameConfig>();
@@ -1547,81 +1699,108 @@ void FrameLoop::Render(const float deltaTime) {
   constexpr bool forceCaptureRender = false;
 #endif
   const bool captureRequested = !capture_path_.empty() || !pendingPanelCapture.empty() || forceCaptureRender;
-  const bool isHeadless = game_->IsHeadless() || gameConfig.GetEngineOptions().headless;
+  const bool isGpuOffscreen = (runtime_ != nullptr && runtime_->IsGpuOffscreen());
+  const bool isHeadless = !isGpuOffscreen && (game_->IsHeadless() || gameConfig.GetEngineOptions().headless);
   if (isHeadless && !captureRequested) {
+#ifdef OCTARINE_PROFILING
+    if (IsProfileRenderQueueEnabled()) {
+      const Uint64 sortStartNs = SDL_GetTicksNS();
+      {
+        PerfUtils::ScopedTimer sortTimer("Render: Sort");
+        renderQueue.Sort();
+      }
+      sortMs = static_cast<double>(SDL_GetTicksNS() - sortStartNs) * 1e-6;
+      const auto rqStats = AnalyzeRenderQueue(renderQueue, renderer_->GetRenderScale());
+      PublishRenderQueueStatsCounters(rqStats);
+    }
+    PublishParticleCounters(registry_);
+    PublishTextTexCountersOnly(registry_);
+#endif
     CapturePendingSafeScreenshots(false);
     DispatchCompletedSafeScreenshots();
     PROFILE_COUNTERS_REPORT();
     renderQueue.Clear();
     CheckHeadlessCapture();
+    PublishRenderTimingSnapshot(registry_, collectRenderTiming, sortMs, drawMs, renderStartNs);
     return;
   }
 
   const auto compositeRect = PrepareSceneTargetForWindow(
       *renderer_, runtime_->SdlRenderer(), gameConfig, &lua_, registry_,
-      isHeadless || !capture_path_.empty() || !pendingPanelCapture.empty() || forceCaptureRender);
+      !isGpuOffscreen && (isHeadless || !capture_path_.empty() || !pendingPanelCapture.empty() || forceCaptureRender),
+      runtime_->OffscreenWidth(), runtime_->OffscreenHeight());
   if (auto* ctx = registry_->TryGet<EngineContext>()) {
     ctx->sceneRenderScale = renderer_->GetRenderScale();
     ctx->sceneRenderScaleX = renderer_->GetRenderScaleX();
     ctx->sceneRenderScaleY = renderer_->GetRenderScaleY();
   }
 
+#ifdef OCTARINE_PROFILING
+  if (auto* materials = registry_->TryGet<MaterialRegistry>()) {
+    materials->ResetFrameStats();
+  }
+#endif
   renderer_->BeginScene(runtime_->SdlRenderer());
 
-#ifdef OCTARINE_PROFILING
+  const Uint64 sortStartNs = collectRenderTiming ? SDL_GetTicksNS() : 0U;
   {
-    PerfUtils::ScopedTimer sortTimer("Render: Sort");
+    PROFILE_NAMED_SCOPE("Render: Sort");
     renderQueue.Sort();
   }
+  if (collectRenderTiming) {
+    sortMs = static_cast<double>(SDL_GetTicksNS() - sortStartNs) * 1e-6;
+  }
+#ifdef OCTARINE_PROFILING
   const auto rqStats = AnalyzeRenderQueue(renderQueue, renderer_->GetRenderScale());
-  PROFILE_COUNTER_SET("RenderQueue: Batches", static_cast<long long>(rqStats.drawBatches));
-  PROFILE_COUNTER_SET("RenderQueue: TextureSwitches", static_cast<long long>(rqStats.textureSwitches));
-  PROFILE_COUNTER_SET("RenderQueue: Vertices", static_cast<long long>(rqStats.totalVertices));
+  PublishRenderQueueStatsCounters(rqStats);
+#endif
+
+  const Uint64 drawStartNs = collectRenderTiming ? SDL_GetTicksNS() : 0U;
   {
-    PerfUtils::ScopedTimer drawTimer("Render: Draw");
+    PROFILE_NAMED_SCOPE("Render: Draw");
     renderer_->DrawQueue(renderQueue, runtime_->SdlRenderer());
   }
-#else
-  renderQueue.Sort();
-  renderer_->DrawQueue(renderQueue, runtime_->SdlRenderer());
-#endif
+  if (collectRenderTiming) {
+    drawMs = static_cast<double>(SDL_GetTicksNS() - drawStartNs) * 1e-6;
+  }
 
   if (gameConfig.GetEngineOptions().drawColliders) {
     draw_collider_system_.Draw(registry_);
   }
 
-  const bool clearBackbuffer = ShouldClearBackbuffer(runtime_->SdlRenderer(), gameConfig, compositeRect);
-
-#ifdef OCTARINE_PROFILING
   {
-    PerfUtils::ScopedTimer compositeTimer("Render: Composite");
-    renderer_->EndScene(runtime_->SdlRenderer(), clearBackbuffer);
-    FinishPendingPanelCapture(renderer_, runtime_->SdlRenderer(), registry_, pendingPanelCapture);
-    CapturePendingSafeScreenshots(true);
-    UpdateViewportInfo(gameConfig.GetEngineOptions().showDebugGUI);
-    CompositeSceneToTarget(renderer_, runtime_->SdlRenderer(), registry_, compositeRect);
-  }
-#else
-  renderer_->EndScene(runtime_->SdlRenderer(), clearBackbuffer);
-  FinishPendingPanelCapture(renderer_, runtime_->SdlRenderer(), registry_, pendingPanelCapture);
-  CapturePendingSafeScreenshots(true);
-  UpdateViewportInfo(gameConfig.GetEngineOptions().showDebugGUI);
-  CompositeSceneToTarget(renderer_, runtime_->SdlRenderer(), registry_, compositeRect);
+    PROFILE_NAMED_SCOPE("Render: Composite");
+#ifndef OCTARINE_SHIPPED
+    if (isGpuOffscreen) {
+      FinishPendingPanelCapture(renderer_, runtime_->SdlRenderer(), registry_, pendingPanelCapture);
+      CapturePendingSafeScreenshots(true);
+      static_cast<void>(renderer_->CompositeSceneOffscreen(runtime_->SdlRenderer()));
+    } else
 #endif
+    {
+      const bool clearBackbuffer = ShouldClearBackbuffer(runtime_->SdlRenderer(), gameConfig, compositeRect);
+      renderer_->EndScene(runtime_->SdlRenderer(), clearBackbuffer);
+      FinishPendingPanelCapture(renderer_, runtime_->SdlRenderer(), registry_, pendingPanelCapture);
+      CapturePendingSafeScreenshots(true);
+      UpdateViewportInfo(gameConfig.GetEngineOptions().showDebugGUI);
+      CompositeSceneToTarget(renderer_, runtime_->SdlRenderer(), registry_, compositeRect);
+    }
+  }
 
-  if (!game_->IsBenchMode()) {
+  if (!isGpuOffscreen && !game_->IsBenchMode()) {
 #ifdef OCTARINE_WITH_IMGUI
     RenderDebugGUISystem::Render(registry_, runtime_->SdlRenderer(), deltaTime);
 #endif
   }
 
-#ifdef OCTARINE_PROFILING
   {
-    PerfUtils::ScopedTimer presentTimer("Render: Present");
+    PROFILE_NAMED_SCOPE("Render: Present");
     renderer_->Present(runtime_->SdlRenderer());
   }
-#else
-  renderer_->Present(runtime_->SdlRenderer());
+#ifdef OCTARINE_PROFILING
+  MaybeWaitGpuIdleAfterPresent(runtime_);
+  PublishRenderFrameStatsCounters(renderer_, registry_);
+  PublishParticleCounters(registry_);
 #endif
   DispatchCompletedSafeScreenshots();
   // Emit per-frame counters as COUNTER lines so headless bench runs can capture them
@@ -1630,6 +1809,7 @@ void FrameLoop::Render(const float deltaTime) {
   renderQueue.Clear();
 
   CheckHeadlessCapture();
+  PublishRenderTimingSnapshot(registry_, collectRenderTiming, sortMs, drawMs, renderStartNs);
 }
 
 float FrameLoop::WaitTime() {

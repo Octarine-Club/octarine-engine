@@ -7,7 +7,9 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -22,6 +24,7 @@
 #include "General/AngleUnit.h"
 #include "General/Constants.h"
 #include "General/Logger.h"
+#include "General/PerfUtils.h"
 #include "General/Rotation2D.h"
 #include "Renderer/MaterialRegistry.h"
 
@@ -30,6 +33,79 @@ constexpr Uint8 kSceneClearGrey = 24;
 constexpr Uint8 kWindowClearBlack = 0;
 constexpr int kMaxRenderTargetDim = 8192;
 constexpr float kHairlineScaleThreshold = 1.05F;
+
+#ifndef OCTARINE_SHIPPED
+bool ReadRendererEnvFlagNoexcept(const char* name) noexcept {
+#ifdef _MSC_VER
+  char buf[32]{};
+  size_t len = 0;
+  if (getenv_s(&len, buf, sizeof(buf), name) != 0 || len <= 1) {
+    return false;
+  }
+  return Renderer::ParseAblationEnvFlag(std::string_view(buf, len - 1));
+#else
+  const char* env = std::getenv(name);
+  return env != nullptr && Renderer::ParseAblationEnvFlag(std::string_view(env));
+#endif
+}
+
+bool EqualsAsciiCaseInsensitive(const std::string_view a, const std::string_view b) noexcept {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::optional<Renderer::PostProcessAblationFlags>& AblationOverrideStorage() noexcept {
+  static std::optional<Renderer::PostProcessAblationFlags> overrideFlags{};
+  return overrideFlags;
+}
+#endif
+
+#ifdef OCTARINE_PROFILING
+std::optional<bool>& GpuSyncPassesOverrideStorage() noexcept {
+  static std::optional<bool> overrideEnabled{};
+  return overrideEnabled;
+}
+
+void WaitGpuIdleForPass(SDL_Renderer* sdlRenderer, SDL_GPUDevice* gpuDev, const char* timerName) {
+  if (gpuDev == nullptr || sdlRenderer == nullptr) {
+    return;
+  }
+  PerfUtils::ScopedTimer gpuPassTimer(timerName);
+  SDL_FlushRenderer(sdlRenderer);
+  SDL_WaitForGPUIdle(gpuDev);
+}
+
+double ComputeIndexedTriangleArea(const SDL_Vertex* vertices, const int vertexCount, const int* indices,
+                                  const int indexCount, const float scaleX, const float scaleY) noexcept {
+  if (vertices == nullptr || indices == nullptr || vertexCount <= 0 || indexCount < 3) {
+    return 0.0;
+  }
+  double area = 0.0;
+  const double scaleArea = static_cast<double>(std::abs(scaleX)) * static_cast<double>(std::abs(scaleY));
+  for (int i = 0; i + 2 < indexCount; i += 3) {
+    const int i0 = indices[i];
+    const int i1 = indices[i + 1];
+    const int i2 = indices[i + 2];
+    if (i0 < 0 || i0 >= vertexCount || i1 < 0 || i1 >= vertexCount || i2 < 0 || i2 >= vertexCount) {
+      continue;
+    }
+    const auto& p0 = vertices[i0].position;
+    const auto& p1 = vertices[i1].position;
+    const auto& p2 = vertices[i2].position;
+    const double cross = static_cast<double>(p1.x - p0.x) * static_cast<double>(p2.y - p0.y) -
+                         static_cast<double>(p1.y - p0.y) * static_cast<double>(p2.x - p0.x);
+    area += 0.5 * std::abs(cross);
+  }
+  return area * scaleArea;
+}
+#endif
 
 #if defined(__APPLE__) && TARGET_OS_OSX
 void ConfigureMacMetalLayerVSync(SDL_Renderer* sdlRenderer, const bool enabled) {
@@ -217,7 +293,66 @@ bool Renderer::EnsureBloomTargets(SDL_Renderer* sdlRenderer, const float resolut
   return true;
 }
 
+#ifndef OCTARINE_SHIPPED
+bool Renderer::ParseAblationEnvFlag(const std::string_view value) noexcept {
+  return value == "1" || EqualsAsciiCaseInsensitive(value, "true") || EqualsAsciiCaseInsensitive(value, "yes") ||
+         EqualsAsciiCaseInsensitive(value, "on");
+}
+
+Renderer::PostProcessAblationFlags Renderer::ParsePostProcessAblations(
+    const std::string_view disableBloomEnv, const std::string_view disableWorldPostEnv,
+    const std::string_view disableAccessPostEnv) noexcept {
+  PostProcessAblationFlags flags{};
+  flags.disableBloom = ParseAblationEnvFlag(disableBloomEnv);
+  flags.disableWorldPost = ParseAblationEnvFlag(disableWorldPostEnv);
+  flags.disableAccessPost = ParseAblationEnvFlag(disableAccessPostEnv);
+  return flags;
+}
+
+Renderer::PostProcessAblationFlags Renderer::GetPostProcessAblations() noexcept {
+  if (const auto& overrideFlags = AblationOverrideStorage(); overrideFlags.has_value()) {
+    return *overrideFlags;
+  }
+  static const PostProcessAblationFlags kCached = []() noexcept {
+    PostProcessAblationFlags flags{};
+    flags.disableBloom = ReadRendererEnvFlagNoexcept("OCTARINE_DISABLE_BLOOM");
+    flags.disableWorldPost = ReadRendererEnvFlagNoexcept("OCTARINE_DISABLE_WORLD_POST");
+    flags.disableAccessPost = ReadRendererEnvFlagNoexcept("OCTARINE_DISABLE_ACCESS_POST");
+    return flags;
+  }();
+  return kCached;
+}
+
+void Renderer::SetPostProcessAblationsOverrideForTest(
+    const std::optional<PostProcessAblationFlags> overrideFlags) noexcept {
+  AblationOverrideStorage() = overrideFlags;
+}
+#endif
+
+#ifdef OCTARINE_PROFILING
+bool Renderer::IsGpuSyncPassesEnabled() noexcept {
+  if (const auto& overrideEnabled = GpuSyncPassesOverrideStorage(); overrideEnabled.has_value()) {
+    return *overrideEnabled;
+  }
+#ifndef OCTARINE_SHIPPED
+  static const bool kCached = ReadRendererEnvFlagNoexcept("OCTARINE_GPU_SYNC_PASSES");
+  return kCached;
+#else
+  return false;
+#endif
+}
+
+void Renderer::SetGpuSyncPassesOverrideForTest(const std::optional<bool> overrideEnabled) noexcept {
+  GpuSyncPassesOverrideStorage() = overrideEnabled;
+}
+#endif
+
 void Renderer::RunBloomPass(SDL_Renderer* sdlRenderer) const {
+#ifndef OCTARINE_SHIPPED
+  if (GetPostProcessAblations().disableBloom) {
+    return;
+  }
+#endif
   if (sdlRenderer == nullptr || scene_texture_ == nullptr || material_registry_ == nullptr ||
       !material_registry_->IsGpuSupported() || !material_registry_->IsBloomConfigured()) {
     return;
@@ -234,6 +369,13 @@ void Renderer::RunBloomPass(SDL_Renderer* sdlRenderer) const {
     material_registry_->BindMaterial(sdlRenderer, matId);
     SDL_RenderTexture(sdlRenderer, src, nullptr, nullptr);
     material_registry_->ResetMaterial(sdlRenderer);
+#ifdef OCTARINE_PROFILING
+    ++frame_stats_.rtSwitches;
+    ++frame_stats_.rtClears;
+    ++frame_stats_.sdlDrawTexture;
+    ++frame_stats_.fullscreenPasses;
+    frame_stats_.coveredPixels += static_cast<double>(bloom_width_) * static_cast<double>(bloom_height_);
+#endif
   };
 
   SDL_SetRenderScale(sdlRenderer, 1.0F, 1.0F);
@@ -243,6 +385,9 @@ void Renderer::RunBloomPass(SDL_Renderer* sdlRenderer) const {
   material_registry_->SetMaterialRawTexture(cfg.compositeMat, 0U, bloom_tex_a_, SDL_SCALEMODE_LINEAR);
   ApplyFullscreenPass(sdlRenderer, cfg.compositeMat);
   SDL_SetRenderTarget(sdlRenderer, scene_texture_);
+#ifdef OCTARINE_PROFILING
+  ++frame_stats_.rtSwitches;
+#endif
   SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
 }
 
@@ -251,17 +396,40 @@ void Renderer::RunWorldPostPasses(SDL_Renderer* sdlRenderer, const bool runBloom
       !material_registry_->IsGpuSupported()) {
     return;
   }
-  if (runBloom) {
-    RunBloomPass(sdlRenderer);
+#ifndef OCTARINE_SHIPPED
+  const auto ablations = GetPostProcessAblations();
+  const bool doBloom = runBloom && !ablations.disableBloom;
+  const bool doWorldPost = runWorldPost && !ablations.disableWorldPost;
+#else
+  const bool doBloom = runBloom;
+  const bool doWorldPost = runWorldPost;
+#endif
+#ifdef OCTARINE_PROFILING
+  SDL_GPUDevice* syncGpuDev = IsGpuSyncPassesEnabled() ? SDL_GetGPURendererDevice(sdlRenderer) : nullptr;
+  if (doBloom || doWorldPost) {
+    WaitGpuIdleForPass(sdlRenderer, syncGpuDev, "Render: GpuWaitWorld");
   }
-  if (runWorldPost) {
+#endif
+  if (doBloom) {
+    RunBloomPass(sdlRenderer);
+#ifdef OCTARINE_PROFILING
+    WaitGpuIdleForPass(sdlRenderer, syncGpuDev, "Render: GpuWaitBloom");
+#endif
+  }
+  if (doWorldPost) {
     const std::uint8_t worldMat = material_registry_->GetWorldPostProcessMaterial();
     if (worldMat != 0U) {
       ApplyFullscreenPass(sdlRenderer, worldMat);
+#ifdef OCTARINE_PROFILING
+      WaitGpuIdleForPass(sdlRenderer, syncGpuDev, "Render: GpuWaitWorldPost");
+#endif
     }
   }
   material_registry_->ResetMaterial(sdlRenderer);
   SDL_SetRenderTarget(sdlRenderer, scene_texture_);
+#ifdef OCTARINE_PROFILING
+  ++frame_stats_.rtSwitches;
+#endif
   SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
 }
 
@@ -314,37 +482,101 @@ bool Renderer::ApplyFullscreenPass(SDL_Renderer* sdlRenderer, const std::uint8_t
   SDL_SetRenderTarget(sdlRenderer, scene_texture_);
   SDL_RenderTexture(sdlRenderer, post_scene_texture_, nullptr, nullptr);
   SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
+#ifdef OCTARINE_PROFILING
+  frame_stats_.rtSwitches += 2U;
+  ++frame_stats_.rtClears;
+  frame_stats_.sdlDrawTexture += 2U;
+  frame_stats_.fullscreenPasses += 2U;
+  frame_stats_.coveredPixels += 2.0 * static_cast<double>(target_width_) * static_cast<double>(target_height_);
+#endif
   return true;
 }
 
 void Renderer::BeginScene(SDL_Renderer* sdlRenderer) const {
+#ifdef OCTARINE_PROFILING
+  frame_stats_.Reset();
+#endif
   SDL_SetRenderTarget(sdlRenderer, scene_texture_);
   SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
   SDL_SetRenderDrawColor(sdlRenderer, kSceneClearGrey, kSceneClearGrey, kSceneClearGrey, Constants::kUint8Max);
   SDL_RenderClear(sdlRenderer);
+#ifdef OCTARINE_PROFILING
+  ++frame_stats_.rtSwitches;
+  ++frame_stats_.rtClears;
+#endif
 }
 
 void Renderer::EndScene(SDL_Renderer* sdlRenderer, const bool clearBackbuffer) const {
   SDL_SetRenderScale(sdlRenderer, 1.0F, 1.0F);
   SDL_SetRenderTarget(sdlRenderer, nullptr);
   SDL_SetRenderScale(sdlRenderer, 1.0F, 1.0F);
+#ifdef OCTARINE_PROFILING
+  ++frame_stats_.rtSwitches;
+#endif
   if (clearBackbuffer) {
     SDL_SetRenderDrawColor(sdlRenderer, kWindowClearBlack, kWindowClearBlack, kWindowClearBlack, Constants::kUint8Max);
     SDL_RenderClear(sdlRenderer);
+#ifdef OCTARINE_PROFILING
+    ++frame_stats_.rtClears;
+#endif
   }
 }
 
 void Renderer::CompositeSceneToWindow(SDL_Renderer* sdlRenderer, const SDL_FRect* destRect) const {
   if (scene_texture_ == nullptr) return;
-  const std::uint8_t postMat = (material_registry_ != nullptr) ? material_registry_->GetPostProcessMaterial() : 0;
-  if (postMat != 0) {
+  std::uint8_t postMat = (material_registry_ != nullptr) ? material_registry_->GetPostProcessMaterial() : 0U;
+#ifndef OCTARINE_SHIPPED
+  if (GetPostProcessAblations().disableAccessPost) {
+    postMat = 0U;
+  }
+#endif
+  if (postMat != 0U) {
     material_registry_->BindMaterial(sdlRenderer, postMat);
     SDL_RenderTexture(sdlRenderer, scene_texture_, nullptr, destRect);
     material_registry_->ResetMaterial(sdlRenderer);
-    return;
+  } else {
+    SDL_RenderTexture(sdlRenderer, scene_texture_, nullptr, destRect);
   }
-  SDL_RenderTexture(sdlRenderer, scene_texture_, nullptr, destRect);
+#ifdef OCTARINE_PROFILING
+  ++frame_stats_.sdlDrawTexture;
+  ++frame_stats_.fullscreenPasses;
+  const double area = (destRect != nullptr)
+                          ? (static_cast<double>(std::abs(destRect->w)) * static_cast<double>(std::abs(destRect->h)))
+                          : (static_cast<double>(target_width_) * static_cast<double>(target_height_));
+  frame_stats_.coveredPixels += area;
+#endif
 }
+
+#ifndef OCTARINE_SHIPPED
+bool Renderer::CompositeSceneOffscreen(SDL_Renderer* sdlRenderer) const {
+  if (sdlRenderer == nullptr || scene_texture_ == nullptr) {
+    return false;
+  }
+  std::uint8_t postMat = (material_registry_ != nullptr) ? material_registry_->GetPostProcessMaterial() : 0U;
+  if (GetPostProcessAblations().disableAccessPost) {
+    postMat = 0U;
+  }
+  if (postMat == 0U || !EnsurePostSceneTexture(sdlRenderer)) {
+    return false;
+  }
+  SDL_SetRenderScale(sdlRenderer, 1.0F, 1.0F);
+  SDL_SetRenderTarget(sdlRenderer, post_scene_texture_);
+  SDL_SetRenderDrawColor(sdlRenderer, kWindowClearBlack, kWindowClearBlack, kWindowClearBlack, Constants::kUint8Max);
+  SDL_RenderClear(sdlRenderer);
+  material_registry_->BindMaterial(sdlRenderer, postMat);
+  SDL_RenderTexture(sdlRenderer, scene_texture_, nullptr, nullptr);
+  material_registry_->ResetMaterial(sdlRenderer);
+  SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
+#ifdef OCTARINE_PROFILING
+  ++frame_stats_.rtSwitches;
+  ++frame_stats_.rtClears;
+  ++frame_stats_.sdlDrawTexture;
+  ++frame_stats_.fullscreenPasses;
+  frame_stats_.coveredPixels += static_cast<double>(target_width_) * static_cast<double>(target_height_);
+#endif
+  return true;
+}
+#endif
 
 SDL_FRect Renderer::ComputeCompositeRect(const int sceneW, const int sceneH, const int windowW, const int windowH,
                                          const PresentationMode mode) {
@@ -454,8 +686,13 @@ bool Renderer::CaptureScene(SDL_Renderer* sdlRenderer, const std::string& path) 
     return false;
   }
   SDL_Texture* readTarget = scene_texture_;
-  const std::uint8_t postMat = (material_registry_ != nullptr) ? material_registry_->GetPostProcessMaterial() : 0;
-  if (postMat != 0 && EnsurePostSceneTexture(sdlRenderer)) {
+  std::uint8_t postMat = (material_registry_ != nullptr) ? material_registry_->GetPostProcessMaterial() : 0U;
+#ifndef OCTARINE_SHIPPED
+  if (GetPostProcessAblations().disableAccessPost) {
+    postMat = 0U;
+  }
+#endif
+  if (postMat != 0U && EnsurePostSceneTexture(sdlRenderer)) {
     SDL_SetRenderScale(sdlRenderer, 1.0F, 1.0F);
     SDL_SetRenderTarget(sdlRenderer, post_scene_texture_);
     SDL_SetRenderDrawColor(sdlRenderer, kSceneClearGrey, kSceneClearGrey, kSceneClearGrey, Constants::kUint8Max);
@@ -595,10 +832,22 @@ inline std::array<SDL_FColor, 4> ToCornerFColors(const QuadGradient& g) {
   return {ToSdlFColor(g.topLeft), ToSdlFColor(g.topRight), ToSdlFColor(g.bottomRight), ToSdlFColor(g.bottomLeft)};
 }
 
-void DrawSprite(SDL_Renderer* renderer, DrawStateCache& state, const SpriteCommand& cmd) {
+void DrawSprite(SDL_Renderer* renderer, DrawStateCache& state, const SpriteCommand& cmd
+#ifdef OCTARINE_PROFILING
+                ,
+                RenderFrameStats* frameStats, const float scaleX, const float scaleY
+#endif
+) {
   const SDL_FRect destRect = {cmd.destX, cmd.destY, cmd.destW, cmd.destH};
   const SDL_FRect* srcRectPtr = (cmd.srcRect.w > 0.0f && cmd.srcRect.h > 0.0f) ? &cmd.srcRect : nullptr;
   state.ApplyTextureState(renderer, cmd.texture, cmd.colorMod, cmd.blendMode);
+#ifdef OCTARINE_PROFILING
+  if (frameStats != nullptr) {
+    ++frameStats->sdlDrawTexture;
+    frameStats->coveredPixels +=
+        static_cast<double>(std::abs(cmd.destW * scaleX)) * static_cast<double>(std::abs(cmd.destH * scaleY));
+  }
+#endif
   if (cmd.rotation == 0.0F && cmd.flip == SDL_FLIP_NONE) {
     SDL_RenderTexture(renderer, cmd.texture, srcRectPtr, &destRect);
     return;
@@ -607,13 +856,30 @@ void DrawSprite(SDL_Renderer* renderer, DrawStateCache& state, const SpriteComma
   SDL_RenderTextureRotated(renderer, cmd.texture, srcRectPtr, &destRect, deg, &cmd.pivot, cmd.flip);
 }
 
-void DrawText(SDL_Renderer* renderer, DrawStateCache& state, const TextCommand& cmd) {
+void DrawText(SDL_Renderer* renderer, DrawStateCache& state, const TextCommand& cmd
+#ifdef OCTARINE_PROFILING
+              ,
+              RenderFrameStats* frameStats, const float scaleX, const float scaleY
+#endif
+) {
   if (cmd.texture == nullptr) return;
   state.ApplyTextureState(renderer, cmd.texture, cmd.colorMod, SDL_BLENDMODE_BLEND);
   SDL_RenderTexture(renderer, cmd.texture, nullptr, &cmd.destRect);
+#ifdef OCTARINE_PROFILING
+  if (frameStats != nullptr) {
+    ++frameStats->sdlDrawTexture;
+    frameStats->coveredPixels +=
+        static_cast<double>(std::abs(cmd.destRect.w * scaleX)) * static_cast<double>(std::abs(cmd.destRect.h * scaleY));
+  }
+#endif
 }
 
-void DrawTileChunk(SDL_Renderer* renderer, DrawStateCache& state, const TileChunkCommand& cmd) {
+void DrawTileChunk(SDL_Renderer* renderer, DrawStateCache& state, const TileChunkCommand& cmd
+#ifdef OCTARINE_PROFILING
+                   ,
+                   RenderFrameStats* frameStats, const float scaleX, const float scaleY
+#endif
+) {
   if (cmd.vertices == nullptr || cmd.vertexCount <= 0) {
     return;
   }
@@ -623,6 +889,13 @@ void DrawTileChunk(SDL_Renderer* renderer, DrawStateCache& state, const TileChun
     state.ApplyDrawBlend(renderer, cmd.blendMode);
   }
   SDL_RenderGeometry(renderer, cmd.texture, cmd.vertices, cmd.vertexCount, cmd.indices, cmd.indexCount);
+#ifdef OCTARINE_PROFILING
+  if (frameStats != nullptr) {
+    ++frameStats->sdlDrawGeometry;
+    frameStats->coveredPixels +=
+        ComputeIndexedTriangleArea(cmd.vertices, cmd.vertexCount, cmd.indices, cmd.indexCount, scaleX, scaleY);
+  }
+#endif
 }
 
 void BuildCapsuleContour(const glm::vec2 p1, const glm::vec2 p2, const glm::vec2 dir, const int arcSegs,
@@ -644,8 +917,24 @@ void BuildCapsuleContour(const glm::vec2 p1, const glm::vec2 p2, const glm::vec2
 class GeometryBatcher {
  public:
   GeometryBatcher(std::vector<SDL_Vertex>& verts, std::vector<int>& indices, DrawStateCache& state,
-                  MaterialRegistry* materials, SDL_Texture* whiteTex = nullptr)
-      : verts_(&verts), indices_(&indices), state_(&state), materials_(materials), white_tex_(whiteTex) {
+                  MaterialRegistry* materials, SDL_Texture* whiteTex = nullptr
+#ifdef OCTARINE_PROFILING
+                  ,
+                  RenderFrameStats* frameStats = nullptr, float scaleX = 1.0F, float scaleY = 1.0F
+#endif
+                  )
+      : verts_(&verts),
+        indices_(&indices),
+        state_(&state),
+        materials_(materials),
+        white_tex_(whiteTex)
+#ifdef OCTARINE_PROFILING
+        ,
+        frame_stats_(frameStats),
+        scale_x_(scaleX),
+        scale_y_(scaleY)
+#endif
+  {
     verts_->clear();
     indices_->clear();
   }
@@ -662,12 +951,22 @@ class GeometryBatcher {
 
   void PushSprite(SDL_Renderer* renderer, const SpriteCommand& cmd, const QuadGradient* gradient = nullptr) {
     if (cmd.texture == nullptr) return;
-    if (kind_ != BatchKind::Sprite || batch_tex_ != cmd.texture || batch_blend_ != cmd.blendMode ||
-        verts_->size() + 4 > kMaxBatchVerts) {
+    const bool sameBatch = (kind_ == BatchKind::Sprite && batch_tex_ == cmd.texture && batch_blend_ == cmd.blendMode);
+    if (!sameBatch || verts_->size() + 4 > kMaxBatchVerts) {
+#ifdef OCTARINE_PROFILING
+      if (sameBatch && frame_stats_ != nullptr) {
+        ++frame_stats_->maxVertsSplits;
+      }
+#endif
       Flush(renderer);
       if (!ResolveTextureInvSize(cmd.texture)) {
         BindActiveMaterial(renderer);
-        DrawSprite(renderer, *state_, cmd);
+        DrawSprite(renderer, *state_, cmd
+#ifdef OCTARINE_PROFILING
+                   ,
+                   frame_stats_, scale_x_, scale_y_
+#endif
+        );
         return;
       }
       kind_ = BatchKind::Sprite;
@@ -692,16 +991,30 @@ class GeometryBatcher {
     const std::array<SDL_FColor, 4> cols =
         (gradient != nullptr) ? ToCornerFColors(*gradient) : UniformCornerColors(cmd.colorMod);
     AppendTransformedQuad(cmd.destX, cmd.destY, cmd.destW, cmd.destH, cmd.pivot, cmd.rotation, cols, u0, v0, u1, v1);
+#ifdef OCTARINE_PROFILING
+    AddRectOverdraw(cmd.destW, cmd.destH);
+#endif
   }
 
   void PushText(SDL_Renderer* renderer, const TextCommand& cmd) {
     if (cmd.texture == nullptr) return;
-    if (kind_ != BatchKind::Sprite || batch_tex_ != cmd.texture || batch_blend_ != SDL_BLENDMODE_BLEND ||
-        verts_->size() + 4 > kMaxBatchVerts) {
+    const bool sameBatch =
+        (kind_ == BatchKind::Sprite && batch_tex_ == cmd.texture && batch_blend_ == SDL_BLENDMODE_BLEND);
+    if (!sameBatch || verts_->size() + 4 > kMaxBatchVerts) {
+#ifdef OCTARINE_PROFILING
+      if (sameBatch && frame_stats_ != nullptr) {
+        ++frame_stats_->maxVertsSplits;
+      }
+#endif
       Flush(renderer);
       if (!ResolveTextureInvSize(cmd.texture)) {
         BindActiveMaterial(renderer);
-        DrawText(renderer, *state_, cmd);
+        DrawText(renderer, *state_, cmd
+#ifdef OCTARINE_PROFILING
+                 ,
+                 frame_stats_, scale_x_, scale_y_
+#endif
+        );
         return;
       }
       kind_ = BatchKind::Sprite;
@@ -714,6 +1027,9 @@ class GeometryBatcher {
     const float x1 = x0 + cmd.destRect.w;
     const float y1 = y0 + cmd.destRect.h;
     AppendQuad({x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}, fcol, 0.0f, 0.0f, 1.0f, 1.0f);
+#ifdef OCTARINE_PROFILING
+    AddRectOverdraw(cmd.destRect.w, cmd.destRect.h);
+#endif
   }
 
   void PushSquare(SDL_Renderer* renderer, const SquareCommand& cmd) {
@@ -725,6 +1041,9 @@ class GeometryBatcher {
             : UniformCornerColors(cmd.color);
     AppendTransformedQuad(cmd.destRect.x, cmd.destRect.y, cmd.destRect.w, cmd.destRect.h, cmd.pivot, cmd.rotation, cols,
                           0.0f, 0.0f, 1.0f, 1.0f);
+#ifdef OCTARINE_PROFILING
+    AddRectOverdraw(cmd.destRect.w, cmd.destRect.h);
+#endif
   }
 
   void PushLine(SDL_Renderer* renderer, const LineCommand& cmd, const float renderScale) {
@@ -735,6 +1054,11 @@ class GeometryBatcher {
       state_->ApplyDrawBlend(renderer, cmd.blendMode);
       state_->ApplyDrawColor(renderer, cmd.color);
       SDL_RenderLine(renderer, cmd.start.x, cmd.start.y, cmd.end.x, cmd.end.y);
+#ifdef OCTARINE_PROFILING
+      if (frame_stats_ != nullptr) {
+        ++frame_stats_->sdlDrawLines;
+      }
+#endif
       return;
     }
     const glm::vec2 d{cmd.end.x - cmd.start.x, cmd.end.y - cmd.start.y};
@@ -746,6 +1070,9 @@ class GeometryBatcher {
     const SDL_FColor fcol = ToSdlFColor(cmd.color);
     AppendQuad({cmd.start.x + n.x, cmd.start.y + n.y}, {cmd.start.x - n.x, cmd.start.y - n.y},
                {cmd.end.x - n.x, cmd.end.y - n.y}, {cmd.end.x + n.x, cmd.end.y + n.y}, fcol, 0.0f, 0.0f, 1.0f, 1.0f);
+#ifdef OCTARINE_PROFILING
+    AddRectOverdraw(len, effectiveThickness);
+#endif
   }
 
   void PushCircle(SDL_Renderer* renderer, const CircleCommand& cmd, const float renderScale) {
@@ -781,6 +1108,14 @@ class GeometryBatcher {
       indices_->push_back(base);
       indices_->push_back(base + 1);
       indices_->push_back(base + 2);
+#ifdef OCTARINE_PROFILING
+      if (frame_stats_ != nullptr) {
+        const double cross = static_cast<double>(cmd.p2.x - cmd.p1.x) * static_cast<double>(cmd.p3.y - cmd.p1.y) -
+                             static_cast<double>(cmd.p2.y - cmd.p1.y) * static_cast<double>(cmd.p3.x - cmd.p1.x);
+        frame_stats_->coveredPixels +=
+            0.5 * std::abs(cross) * static_cast<double>(std::abs(scale_x_)) * static_cast<double>(std::abs(scale_y_));
+      }
+#endif
       return;
     }
 
@@ -795,6 +1130,11 @@ class GeometryBatcher {
       state_->ApplyDrawColor(renderer, cmd.color);
       const SDL_FPoint points[4] = {cmd.p1, cmd.p2, cmd.p3, cmd.p1};
       SDL_RenderLines(renderer, points, 4);
+#ifdef OCTARINE_PROFILING
+      if (frame_stats_ != nullptr) {
+        ++frame_stats_->sdlDrawLines;
+      }
+#endif
       return;
     }
 
@@ -855,6 +1195,14 @@ class GeometryBatcher {
     const glm::vec2 midpoint = (p1 + p2) * 0.5f;
     EnsureUntextured(renderer, cmd.blendMode, static_cast<size_t>(kMaxCapsuleVerts) + 1u);
     AppendFan(ToSdlFColor(cmd.color), {midpoint.x, midpoint.y}, ringPts, kMaxCapsuleVerts);
+#ifdef OCTARINE_PROFILING
+    if (frame_stats_ != nullptr) {
+      const auto r = static_cast<double>(cmd.radius);
+      const double area = (2.0 * r * static_cast<double>(len)) + (std::numbers::pi_v<double> * r * r);
+      frame_stats_->coveredPixels +=
+          area * static_cast<double>(std::abs(scale_x_)) * static_cast<double>(std::abs(scale_y_));
+    }
+#endif
   }
 
   void PushTileChunk(SDL_Renderer* renderer, const TileChunkCommand& cmd) {
@@ -863,22 +1211,48 @@ class GeometryBatcher {
     }
     const auto vCount = static_cast<size_t>(cmd.vertexCount);
     if (vCount > kMaxBatchVerts) {
+#ifdef OCTARINE_PROFILING
+      if (frame_stats_ != nullptr) {
+        ++frame_stats_->maxVertsSplits;
+      }
+#endif
       Flush(renderer);
       BindActiveMaterial(renderer);
-      DrawTileChunk(renderer, *state_, cmd);
+      DrawTileChunk(renderer, *state_, cmd
+#ifdef OCTARINE_PROFILING
+                    ,
+                    frame_stats_, scale_x_, scale_y_
+#endif
+      );
       return;
     }
     if (cmd.texture == nullptr) {
       EnsureUntextured(renderer, cmd.blendMode, vCount);
       AppendIndexedGeometry(cmd.vertices, cmd.vertexCount, cmd.indices, cmd.indexCount);
+#ifdef OCTARINE_PROFILING
+      if (frame_stats_ != nullptr) {
+        frame_stats_->coveredPixels +=
+            ComputeIndexedTriangleArea(cmd.vertices, cmd.vertexCount, cmd.indices, cmd.indexCount, scale_x_, scale_y_);
+      }
+#endif
       return;
     }
-    if (kind_ != BatchKind::Sprite || batch_tex_ != cmd.texture || batch_blend_ != cmd.blendMode ||
-        verts_->size() + vCount > kMaxBatchVerts) {
+    const bool sameBatch = (kind_ == BatchKind::Sprite && batch_tex_ == cmd.texture && batch_blend_ == cmd.blendMode);
+    if (!sameBatch || verts_->size() + vCount > kMaxBatchVerts) {
+#ifdef OCTARINE_PROFILING
+      if (sameBatch && frame_stats_ != nullptr) {
+        ++frame_stats_->maxVertsSplits;
+      }
+#endif
       Flush(renderer);
       if (!ResolveTextureInvSize(cmd.texture)) {
         BindActiveMaterial(renderer);
-        DrawTileChunk(renderer, *state_, cmd);
+        DrawTileChunk(renderer, *state_, cmd
+#ifdef OCTARINE_PROFILING
+                      ,
+                      frame_stats_, scale_x_, scale_y_
+#endif
+        );
         return;
       }
       kind_ = BatchKind::Sprite;
@@ -886,6 +1260,12 @@ class GeometryBatcher {
       batch_blend_ = cmd.blendMode;
     }
     AppendIndexedGeometry(cmd.vertices, cmd.vertexCount, cmd.indices, cmd.indexCount);
+#ifdef OCTARINE_PROFILING
+    if (frame_stats_ != nullptr) {
+      frame_stats_->coveredPixels +=
+          ComputeIndexedTriangleArea(cmd.vertices, cmd.vertexCount, cmd.indices, cmd.indexCount, scale_x_, scale_y_);
+    }
+#endif
   }
 
   void DrawParticleBatch(SDL_Renderer* renderer, const ParticleBatchCommand& cmd) {
@@ -924,13 +1304,32 @@ class GeometryBatcher {
 
     if (cmd.vertexCount <= kMaxChunkVerts) {
       SDL_RenderGeometry(renderer, activeTex, cmd.vertices, cmd.vertexCount, cmd.indices, cmd.indexCount);
+#ifdef OCTARINE_PROFILING
+      if (frame_stats_ != nullptr) {
+        ++frame_stats_->sdlDrawGeometry;
+        frame_stats_->coveredPixels +=
+            ComputeIndexedTriangleArea(cmd.vertices, cmd.vertexCount, cmd.indices, cmd.indexCount, scale_x_, scale_y_);
+      }
+#endif
       return;
     }
 
+#ifdef OCTARINE_PROFILING
+    if (frame_stats_ != nullptr) {
+      frame_stats_->maxVertsSplits += static_cast<std::uint64_t>((cmd.vertexCount - 1) / kMaxChunkVerts);
+    }
+#endif
     for (int vertOffset = 0; vertOffset < cmd.vertexCount; vertOffset += kMaxChunkVerts) {
       const int sliceVertCount = std::min(kMaxChunkVerts, cmd.vertexCount - vertOffset);
       const int sliceIndexCount = (sliceVertCount / 4) * 6;
       SDL_RenderGeometry(renderer, activeTex, cmd.vertices + vertOffset, sliceVertCount, cmd.indices, sliceIndexCount);
+#ifdef OCTARINE_PROFILING
+      if (frame_stats_ != nullptr) {
+        ++frame_stats_->sdlDrawGeometry;
+        frame_stats_->coveredPixels += ComputeIndexedTriangleArea(cmd.vertices + vertOffset, sliceVertCount,
+                                                                  cmd.indices, sliceIndexCount, scale_x_, scale_y_);
+      }
+#endif
     }
   }
 
@@ -941,6 +1340,11 @@ class GeometryBatcher {
       state_->ApplyTextureState(renderer, batch_tex_, SDL_Color{255, 255, 255, 255}, batch_blend_);
       SDL_RenderGeometry(renderer, batch_tex_, verts_->data(), static_cast<int>(verts_->size()), indices_->data(),
                          static_cast<int>(indices_->size()));
+#ifdef OCTARINE_PROFILING
+      if (frame_stats_ != nullptr) {
+        ++frame_stats_->sdlDrawGeometry;
+      }
+#endif
     } else if (kind_ == BatchKind::Untextured) {
       // SDL 3.4's GPU 2D renderer uses its color-only vertex shader and bypasses SDL_GPURenderState
       // on untextured draws, so bind a persistent 1x1 white texture whenever a custom material is active.
@@ -953,6 +1357,11 @@ class GeometryBatcher {
         SDL_RenderGeometry(renderer, nullptr, verts_->data(), static_cast<int>(verts_->size()), indices_->data(),
                            static_cast<int>(indices_->size()));
       }
+#ifdef OCTARINE_PROFILING
+      if (frame_stats_ != nullptr) {
+        ++frame_stats_->sdlDrawGeometry;
+      }
+#endif
     }
     verts_->clear();
     indices_->clear();
@@ -1003,7 +1412,13 @@ class GeometryBatcher {
   }
 
   void EnsureUntextured(SDL_Renderer* renderer, const SDL_BlendMode blend, const size_t neededVerts) {
-    if (kind_ != BatchKind::Untextured || batch_blend_ != blend || verts_->size() + neededVerts > kMaxBatchVerts) {
+    const bool sameBatch = (kind_ == BatchKind::Untextured && batch_blend_ == blend);
+    if (!sameBatch || verts_->size() + neededVerts > kMaxBatchVerts) {
+#ifdef OCTARINE_PROFILING
+      if (sameBatch && frame_stats_ != nullptr) {
+        ++frame_stats_->maxVertsSplits;
+      }
+#endif
       Flush(renderer);
       kind_ = BatchKind::Untextured;
       batch_blend_ = blend;
@@ -1022,6 +1437,13 @@ class GeometryBatcher {
     }
     EnsureUntextured(renderer, cmd.blendMode, static_cast<size_t>(segments) + 1u);
     AppendFan(ToSdlFColor(cmd.color), cmd.center, ringPts, segments);
+#ifdef OCTARINE_PROFILING
+    if (frame_stats_ != nullptr) {
+      frame_stats_->coveredPixels += std::numbers::pi_v<double> *
+                                     static_cast<double>(std::abs(cmd.radiusX * scale_x_)) *
+                                     static_cast<double>(std::abs(cmd.radiusY * scale_y_));
+    }
+#endif
   }
 
   void PushOutlineCircle(SDL_Renderer* renderer, const CircleCommand& cmd, const int segments,
@@ -1043,6 +1465,11 @@ class GeometryBatcher {
       }
       points[segments] = points[0];
       SDL_RenderLines(renderer, points, segments + 1);
+#ifdef OCTARINE_PROFILING
+      if (frame_stats_ != nullptr) {
+        ++frame_stats_->sdlDrawLines;
+      }
+#endif
       return;
     }
 
@@ -1083,6 +1510,11 @@ class GeometryBatcher {
       }
       points[totalVerts] = points[0];
       SDL_RenderLines(renderer, points, totalVerts + 1);
+#ifdef OCTARINE_PROFILING
+      if (frame_stats_ != nullptr) {
+        ++frame_stats_->sdlDrawLines;
+      }
+#endif
       return;
     }
 
@@ -1198,11 +1630,23 @@ class GeometryBatcher {
     }
   }
 
+#ifdef OCTARINE_PROFILING
+  void AddRectOverdraw(const float w, const float h) noexcept {
+    if (frame_stats_ != nullptr) {
+      frame_stats_->coveredPixels +=
+          static_cast<double>(std::abs(w * scale_x_)) * static_cast<double>(std::abs(h * scale_y_));
+    }
+  }
+#endif
+
   std::vector<SDL_Vertex>* verts_;
   std::vector<int>* indices_;
   DrawStateCache* state_;
   MaterialRegistry* materials_ = nullptr;
   SDL_Texture* white_tex_ = nullptr;
+#ifdef OCTARINE_PROFILING
+  RenderFrameStats* frame_stats_ = nullptr;
+#endif
   BatchKind kind_ = BatchKind::None;
   std::uint8_t batch_material_ = 0;
   SDL_Texture* batch_tex_ = nullptr;
@@ -1212,6 +1656,10 @@ class GeometryBatcher {
   SDL_Texture* cached_size_tex_ = nullptr;
   float cached_inv_w_ = 0.0f;
   float cached_inv_h_ = 0.0f;
+#ifdef OCTARINE_PROFILING
+  float scale_x_ = 1.0F;
+  float scale_y_ = 1.0F;
+#endif
 };
 
 void DispatchRenderCommand(SDL_Renderer* renderer, const RenderQueue& renderQueue, const RenderKey& key,
@@ -1259,8 +1707,14 @@ struct WorldPostSplitTracker {
 
   void Init(const MaterialRegistry* materials) noexcept {
     const bool gpuMaterials = (materials != nullptr && materials->IsGpuSupported());
+#ifndef OCTARINE_SHIPPED
+    const auto ablations = Renderer::GetPostProcessAblations();
+    bloomPending = gpuMaterials && !ablations.disableBloom && materials->IsBloomConfigured();
+    worldPostPending = gpuMaterials && !ablations.disableWorldPost && (materials->GetWorldPostProcessMaterial() != 0U);
+#else
     bloomPending = gpuMaterials && materials->IsBloomConfigured();
     worldPostPending = gpuMaterials && (materials->GetWorldPostProcessMaterial() != 0U);
+#endif
     bloomMaxLayer = bloomPending ? materials->GetBloomConfig().maxWorldLayer : 0U;
     worldMaxLayer = worldPostPending ? materials->GetWorldPostProcessMaxLayer() : 0U;
   }
@@ -1306,13 +1760,21 @@ void Renderer::RunPostScenePasses(SDL_Renderer* sdlRenderer) const {
     material_registry_->ResetMaterial(sdlRenderer);
   }
   SDL_SetRenderTarget(sdlRenderer, scene_texture_);
+#ifdef OCTARINE_PROFILING
+  ++frame_stats_.rtSwitches;
+#endif
   SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
 }
 
 void Renderer::DrawQueue(const RenderQueue& renderQueue, SDL_Renderer* renderer) const {
   const float renderScale = std::max(render_scale_x_, render_scale_y_);
   DrawStateCache state{};
+#ifdef OCTARINE_PROFILING
+  GeometryBatcher batcher(batch_verts_, batch_indices_, state, material_registry_, white_texture_, &frame_stats_,
+                          render_scale_x_, render_scale_y_);
+#else
   GeometryBatcher batcher(batch_verts_, batch_indices_, state, material_registry_, white_texture_);
+#endif
   WorldPostSplitTracker worldSplit;
   worldSplit.Init(material_registry_);
   std::uint8_t activeClipId = 0;

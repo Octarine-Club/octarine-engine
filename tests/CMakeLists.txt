@@ -223,6 +223,7 @@ set(OCTARINE_ENGINE_TEST_FILES
         GameBakeExcludeTest.cpp
         RenderQueueTest.cpp
         GpuRenderStateTest.cpp
+        GpuPerfToolingTest.cpp
         ShaderPipelineTest.cpp
         TilemapSystemTest.cpp
         UILayoutTest.cpp

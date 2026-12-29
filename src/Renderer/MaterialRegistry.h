@@ -166,6 +166,17 @@ class MaterialRegistry {
   void BindMaterial(SDL_Renderer* renderer, MaterialId id);
   void ResetMaterial(SDL_Renderer* renderer) noexcept;
 
+#ifdef OCTARINE_PROFILING
+  struct FrameStats {
+    std::uint64_t gpuStateBinds = 0;
+    std::uint64_t gpuStateRebuilds = 0;
+    std::uint64_t uboUploads = 0;
+    std::uint64_t uboUploadBytes = 0;
+  };
+  void ResetFrameStats() noexcept { frame_stats_ = FrameStats{}; }
+  [[nodiscard]] const FrameStats& GetFrameStats() const noexcept { return frame_stats_; }
+#endif
+
  private:
   struct ShaderEntry {
     std::string id{};
@@ -234,4 +245,7 @@ class MaterialRegistry {
   MaterialId world_post_material_id_ = kDefaultMaterialId;
   unsigned int world_post_max_layer_ = 97U;
   BloomConfig bloom_config_{};
+#ifdef OCTARINE_PROFILING
+  FrameStats frame_stats_{};
+#endif
 };

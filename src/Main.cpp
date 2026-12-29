@@ -26,6 +26,11 @@ struct StartupCliArgs {
   bool enableCrashHandler = false;
   bool noErrorDialog = false;
   int devListenPort = 0;  // 0 = disabled; >0 = bind on that TCP port
+#ifndef OCTARINE_SHIPPED
+  int gpuOffscreenWidth = 0;
+  int gpuOffscreenHeight = 0;
+  bool gpuOffscreen = false;
+#endif
   std::optional<RendererBackend> rendererBackendOverride{};
   Game::UiPreviewCliOptions uiPreviewOpts{};
 };
@@ -100,6 +105,15 @@ bool TryConsumeBoolFlag(const std::string& currentArg, StartupCliArgs& out) {
     Logger::Info("Headless mode enabled (--headless).");
     return true;
   }
+  if (currentArg == "--gpu-offscreen") {
+#ifdef OCTARINE_SHIPPED
+    Logger::Warn("--gpu-offscreen is stripped from shipped builds; ignoring.");
+#else
+    out.gpuOffscreen = true;
+    Logger::Info("Offscreen hardware GPU mode enabled (--gpu-offscreen).");
+#endif
+    return true;
+  }
   if (currentArg == "--quit-on-error") {
     out.quitOnError = true;
     Logger::Info("Fail-fast Lua error mode enabled (--quit-on-error).");
@@ -138,6 +152,45 @@ bool TryConsumeBoolFlag(const std::string& currentArg, StartupCliArgs& out) {
     return true;
   }
   return false;
+}
+
+bool TryConsumeGpuSizeFlag(const std::string& currentArg, const int argc, char* argv[], int& idx, StartupCliArgs& out,
+                           bool& outError) {
+  outError = false;
+  if (currentArg != "--gpu-size" && !currentArg.starts_with("--gpu-size=")) {
+    return false;
+  }
+#ifdef OCTARINE_SHIPPED
+  (void)argv;
+  (void)out;
+  Logger::Warn("--gpu-size is stripped from shipped builds; ignoring.");
+  if (currentArg == "--gpu-size" && idx + 1 < argc) ++idx;
+  return true;
+#else
+  std::string sizeVal;
+  if (currentArg == "--gpu-size") {
+    if (idx + 1 >= argc) {
+      Logger::Error("Error: --gpu-size flag requires a <Width>x<Height> argument (e.g. 1280x800).");
+      outError = true;
+      return true;
+    }
+    sizeVal = argv[++idx];
+  } else {
+    sizeVal = currentArg.substr(std::string("--gpu-size=").size());
+  }
+  int parsedW = 0;
+  int parsedH = 0;
+  if (!EngineRuntime::ParseGpuOffscreenSize(sizeVal, parsedW, parsedH)) {
+    Logger::Error("Error: --gpu-size requires positive <Width>x<Height> up to " +
+                  std::to_string(EngineRuntime::kMaxOffscreenGpuDim) + " (got '" + sizeVal + "').");
+    outError = true;
+    return true;
+  }
+  out.gpuOffscreenWidth = parsedW;
+  out.gpuOffscreenHeight = parsedH;
+  Logger::Info("Offscreen GPU size set to: " + std::to_string(parsedW) + "x" + std::to_string(parsedH));
+  return true;
+#endif
 }
 
 bool TryConsumeDevListenFlag(const std::string& currentArg, const int argc, char* argv[], int& idx, StartupCliArgs& out,
@@ -185,6 +238,7 @@ bool ParseSingleCliArg(const int argc, char* argv[], int& idx, StartupCliArgs& o
   }
   if (TryParseRendererCliFlag(currentArg, argc, argv, idx, out.rendererBackendOverride, parseErr) ||
       TryConsumeValueFlag(currentArg, argc, argv, idx, out, parseErr) ||
+      TryConsumeGpuSizeFlag(currentArg, argc, argv, idx, out, parseErr) ||
       TryConsumeDevListenFlag(currentArg, argc, argv, idx, out, parseErr)) {
     return !parseErr;
   }
@@ -222,6 +276,11 @@ std::string ReadEnvVar(const char* name) {
 bool HasNonEmptyEnv(const char* name) { return !ReadEnvVar(name).empty(); }
 
 bool ShouldShowErrorDialog(const StartupCliArgs& cli) {
+#ifndef OCTARINE_SHIPPED
+  if (cli.gpuOffscreen) {
+    return false;
+  }
+#endif
   if (cli.headless || cli.startupMode == "bake" || cli.uiPreviewOpts.HasAnyTrigger() || cli.noErrorDialog) {
     return false;
   }
@@ -259,6 +318,7 @@ void ApplyCliOptionsToGame(Game& game, const StartupCliArgs& cli) {
   game.SetCrashHandlerEnabled(cli.enableCrashHandler);
 #ifndef OCTARINE_SHIPPED
   game.SetDevListen(cli.devListenPort);
+  game.SetGpuOffscreen(cli.gpuOffscreen, cli.gpuOffscreenWidth, cli.gpuOffscreenHeight);
   game.SetUiPreviewOptions(cli.uiPreviewOpts);
 #endif
 }

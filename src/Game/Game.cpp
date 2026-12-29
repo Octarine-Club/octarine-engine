@@ -259,6 +259,18 @@ void ApplyHeadlessOptions(EngineOptions& opts) {
   opts.hotReloadEnabled = false;
 }
 
+#ifndef OCTARINE_SHIPPED
+void ApplyGpuOffscreenOptions(EngineOptions& opts) {
+  opts.headless = false;
+  opts.fpsTarget = 0;
+  opts.vsync = false;
+  opts.audioEnabled = false;
+  opts.showDebugGUI = false;
+  opts.hotReloadEnabled = false;
+  opts.rendererBackend = RendererBackend::AutoGpu;
+}
+#endif
+
 void InitUserSettings(Registry& registry, GameConfig& gameConfig, const std::string& saveDataPath) {
   octarine::UserSettings userSettings;
   auto& opts = gameConfig.GetEngineOptions();
@@ -499,10 +511,13 @@ void Game::SetFatalErrorMessage(std::string title, std::string detail) {
 }
 
 void Game::InstallDiagnosticsForSession(const std::string& saveDataPath, const GameConfig& gameConfig) {
-  if (!bake_mode_ && !saveDataPath.empty() && (!headless_ || force_file_log_ || CheckFileLogEnv())) {
+  const bool suppressInteractiveDiagnostics = headless_ || IsGpuOffscreen();
+  if (!bake_mode_ && !saveDataPath.empty() &&
+      (!suppressInteractiveDiagnostics || force_file_log_ || CheckFileLogEnv())) {
     Logger::AttachFileSink(saveDataPath);
   }
-  if (!bake_mode_ && !IsUiPreviewMode() && !saveDataPath.empty() && (!headless_ || force_crash_handler_)) {
+  if (!bake_mode_ && !IsUiPreviewMode() && !saveDataPath.empty() &&
+      (!suppressInteractiveDiagnostics || force_crash_handler_)) {
     std::string buildVersion = "octarine";
     if (const auto iniBytes = ReadProjectIniBytes(gameConfig, registry_->TryGet<AssetPak>())) {
       const auto ini = octarine::project::ProjectIni::Parse(*iniBytes);
@@ -524,18 +539,34 @@ void Game::ApplyRuntimeOverrides(GameConfig& gameConfig) const {
   if (renderer_backend_override_.has_value()) {
     gameConfig.GetEngineOptions().rendererBackend = *renderer_backend_override_;
   }
+#ifndef OCTARINE_SHIPPED
+  if (gpu_offscreen_) {
+    ApplyGpuOffscreenOptions(gameConfig.GetEngineOptions());
+  }
+#endif
 }
 
 bool Game::Initialize(const std::string& assetPath) {
+#ifndef OCTARINE_SHIPPED
+  if (gpu_offscreen_) {
+    if (headless_) {
+      Logger::Warn("--gpu-offscreen overrides --headless so the hardware GPU render pipeline can execute.");
+      headless_ = false;
+    }
+  } else if (!headless_) {
+    headless_ = CheckHeadlessEnv();
+  }
+#else
   if (!headless_) {
     headless_ = CheckHeadlessEnv();
   }
+#endif
   if (!quit_on_error_) {
     quit_on_error_ = CheckFailOnLuaErrorEnv();
   }
   initial_error_seq_ = Logger::ErrorSequence();
 
-  if (!runtime_.InitSubsystems(headless_)) {
+  if (!runtime_.InitSubsystems(headless_, IsGpuOffscreen())) {
     SetFatalErrorMessage("Startup Error", "Failed to initialize SDL video, font, or core subsystems.");
     return false;
   }
@@ -613,6 +644,9 @@ bool Game::Initialize(const std::string& assetPath) {
 
 void Game::InitImGuiBackend() {
 #ifdef OCTARINE_WITH_IMGUI
+  if (runtime_.Window() == nullptr) {
+    return;
+  }
   static std::string imguiIniPath;
   const std::string saveDataPath = GetSaveDataPath();
   if (!saveDataPath.empty()) {
@@ -735,6 +769,39 @@ bool Game::CreateWindowAndScene(bool projectLoaded) {
   auto& gameConfig = registry_->Get<GameConfig>();
   gameConfig.windowWidth = projectLoaded ? gameConfig.GetBaseWidth() : Constants::kDefaultWindowWidth;
   gameConfig.windowHeight = projectLoaded ? gameConfig.GetBaseHeight() : Constants::kDefaultWindowHeight;
+#ifndef OCTARINE_SHIPPED
+  if (gpu_offscreen_) {
+    const int targetW = (gpu_offscreen_width_ > 0)
+                            ? gpu_offscreen_width_
+                            : (projectLoaded ? gameConfig.GetDefaultWidth() : Constants::kDefaultWindowWidth);
+    const int targetH = (gpu_offscreen_height_ > 0)
+                            ? gpu_offscreen_height_
+                            : (projectLoaded ? gameConfig.GetDefaultHeight() : Constants::kDefaultWindowHeight);
+    if (!runtime_.CreateOffscreenGpuRenderer(targetW, targetH)) {
+      SetFatalErrorMessage("Graphics Initialization Error",
+                           "Failed to create the offscreen SDL_GPU device or renderer. Please check your graphics "
+                           "drivers.");
+      return false;
+    }
+    const auto& opts = gameConfig.GetEngineOptions();
+    const auto [logicalW, logicalH] = Renderer::ComputeLogicalSceneSize(
+        gameConfig.windowWidth, gameConfig.windowHeight, targetW, targetH, opts.presentationMode,
+        gameConfig.GetMinAspectRatio(), gameConfig.GetMaxAspectRatio());
+    gameConfig.windowWidth = logicalW;
+    gameConfig.windowHeight = logicalH;
+    const SDL_FRect compositeRect =
+        Renderer::ComputeCompositeRect(logicalW, logicalH, targetW, targetH, opts.presentationMode);
+    const int scenePixelW = std::max(1, static_cast<int>(std::lround(compositeRect.w)));
+    const int scenePixelH = std::max(1, static_cast<int>(std::lround(compositeRect.h)));
+    if (!renderer_->CreateScene(runtime_.SdlRenderer(), logicalW, logicalH) ||
+        !renderer_->EnsureSceneTargetSize(runtime_.SdlRenderer(), scenePixelW, scenePixelH)) {
+      SetFatalErrorMessage("Graphics Initialization Error",
+                           "Failed to allocate the off-screen scene render target. Your GPU may be out of memory.");
+      return false;
+    }
+    return true;
+  }
+#endif
   const std::string title = projectLoaded ? gameConfig.GetGameTitle() : kDefaultWindowTitle;
 
   auto [initialWidth, initialHeight] = ResolveInitialWindowSize(*registry_, gameConfig, headless_);
@@ -812,7 +879,7 @@ bool Game::SaveUserSettings() {
   if (userSettings == nullptr) return false;
 
   const auto* config = registry_->TryGet<GameConfig>();
-  const bool isHeadless = headless_ || (config != nullptr && config->GetEngineOptions().headless);
+  const bool isHeadless = headless_ || IsGpuOffscreen() || (config != nullptr && config->GetEngineOptions().headless);
   if (!isHeadless) {
     if (runtime_.Window() != nullptr) {
       userSettings->CaptureWindow(runtime_.Window());
@@ -956,7 +1023,7 @@ void Game::Destroy() {
 #else
     constexpr bool hasOneShotPreviewExport = false;
 #endif
-    if (!bake_mode_ && !hasOneShotPreviewExport && (!headless_ || HasExplicitSavePathEnv())) {
+    if (!bake_mode_ && !hasOneShotPreviewExport && (!(headless_ || IsGpuOffscreen()) || HasExplicitSavePathEnv())) {
       static_cast<void>(SaveUserSettings());
     }
     StopDevAndUiBeforeTeardown(*registry_);

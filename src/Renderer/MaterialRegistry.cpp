@@ -245,6 +245,9 @@ MaterialRegistry& MaterialRegistry::operator=(MaterialRegistry&& other) noexcept
     world_post_material_id_ = std::exchange(other.world_post_material_id_, kDefaultMaterialId);
     world_post_max_layer_ = std::exchange(other.world_post_max_layer_, 97U);
     bloom_config_ = std::exchange(other.bloom_config_, BloomConfig{});
+#ifdef OCTARINE_PROFILING
+    frame_stats_ = std::exchange(other.frame_stats_, FrameStats{});
+#endif
   }
   return *this;
 }
@@ -974,6 +977,9 @@ bool MaterialRegistry::RebuildMaterialGpuState(SDL_Renderer* renderer, MaterialS
   slot.boundTextureGen = (assets_ != nullptr) ? assets_->TextureGeneration() : 0U;
   slot.stateDirty = false;
   slot.uniforms.dirty = (plan.uniformUploadSize > 0U);
+#ifdef OCTARINE_PROFILING
+  ++frame_stats_.gpuStateRebuilds;
+#endif
   return true;
 }
 
@@ -1011,17 +1017,27 @@ void MaterialRegistry::BindMaterial(SDL_Renderer* renderer, const MaterialId id)
   if (slot.uniforms.dirty && slot.uniforms.size > 0U && sh.effectiveUniformBuffers > 0U) {
     SDL_SetGPURenderStateFragmentUniforms(slot.gpuRenderState, 0U, slot.uniforms.data.data(), slot.uniforms.size);
     slot.uniforms.dirty = false;
+#ifdef OCTARINE_PROFILING
+    ++frame_stats_.uboUploads;
+    frame_stats_.uboUploadBytes += slot.uniforms.size;
+#endif
   }
 
   if (active_material_id_ != id) {
     SDL_SetGPURenderState(renderer, slot.gpuRenderState);
     active_material_id_ = id;
+#ifdef OCTARINE_PROFILING
+    ++frame_stats_.gpuStateBinds;
+#endif
   }
 }
 
 void MaterialRegistry::ResetMaterial(SDL_Renderer* renderer) noexcept {
   if (gpu_device_ != nullptr && renderer != nullptr && active_material_id_ != kDefaultMaterialId) {
     SDL_SetGPURenderState(renderer, nullptr);
+#ifdef OCTARINE_PROFILING
+    ++frame_stats_.gpuStateBinds;
+#endif
   }
   active_material_id_ = kDefaultMaterialId;
 }
