@@ -198,6 +198,7 @@ set(OCTARINE_ENGINE_TEST_FILES
         InputRecorderTest.cpp
         ParticleSystemTest.cpp
         ParticleWorldV2Test.cpp
+        ParticleRenderFuzzRegressionTest.cpp
         LayoutInvariantsTest.cpp
         RenderQueueStatsTest.cpp
         CryptoTest.cpp

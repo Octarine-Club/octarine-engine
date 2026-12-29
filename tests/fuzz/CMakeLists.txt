@@ -49,6 +49,7 @@ add_subdirectory(smoke)
 add_subdirectory(fuzz_ecs)
 add_subdirectory(fuzz_ldtk_parsers)
 add_subdirectory(fuzz_core_math)
+add_subdirectory(fuzz_particle_render)
 
 get_property(_octarine_all_fuzz_targets GLOBAL PROPERTY OCTARINE_FUZZ_TARGETS)
 if (_octarine_all_fuzz_targets)
