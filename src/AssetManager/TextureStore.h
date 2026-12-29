@@ -46,6 +46,8 @@ class TextureStore {
 
   [[nodiscard]] std::uint64_t Generation() const { return generation_; }
   [[nodiscard]] const std::map<std::string, SDL_Texture*>& All() const { return textures_; }
+  // Pull-based estimated resident texture memory in bytes (width * height * bytes-per-pixel).
+  [[nodiscard]] std::size_t GetEstimatedMemoryBytes() const noexcept;
 
  private:
   std::map<std::string, SDL_Texture*> textures_;

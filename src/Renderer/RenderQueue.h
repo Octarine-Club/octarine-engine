@@ -306,6 +306,18 @@ class RenderQueue {
     return std::min(count_.load(std::memory_order_relaxed), render_keys_.size());
   }
 
+  // Pull-based estimated heap capacity in bytes across queue and sort/permute scratch arenas.
+  [[nodiscard]] std::size_t GetEstimatedMemoryBytes() const noexcept {
+    std::size_t gradientBytes = 0U;
+    {
+      const std::scoped_lock lock(gradient_mutex_);
+      gradientBytes = gradients_.capacity() * sizeof(QuadGradient);
+    }
+    return (render_keys_.capacity() * sizeof(RenderKey)) + (permute_scratch_.capacity() * sizeof(RenderKey)) +
+           (sort_entries_.capacity() * sizeof(SortEntry)) + (radix_scratch_.capacity() * sizeof(SortEntry)) +
+           gradientBytes + (layer_y_sort_.capacity() * sizeof(LayerYSortConfig)) + sizeof(clip_rects_);
+  }
+
  private:
   void InitKeyHeader(RenderKey& key, const unsigned int layer, const float depth, const RenderableType type,
                      const void* batchKey, const std::uint8_t blendBits, const std::uint8_t clipId,

@@ -28,6 +28,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(OCTARINE_ENABLE_ANDROID "Build with experimental Android shipping support (work-in-progress)" OFF)
 option(OCTARINE_WITH_IMGUI "Build with Dear ImGui debug tools" ON)
 option(OCTARINE_ENABLE_PROFILING "Enable per-system performance instrumentation" OFF)
+option(OCTARINE_FRAME_POINTERS "Emit frame pointers for profiling" OFF)
+option(OCTARINE_ENABLE_ALLOC_TRACKING "Enable opt-in per-frame C++/Lua alloc tracking" OFF)
 option(OCTARINE_SHIPPED "Build a shipping artifact (loads baked asset manifest, skips filesystem scan)" OFF)
 set(_octarine_default_generate_symbols OFF)
 if (OCTARINE_SHIPPED)
@@ -249,10 +251,45 @@ if (OCTARINE_ENABLE_COVERAGE)
     message(STATUS "Octarine: code coverage ENABLED")
 endif ()
 
+# Force OCTARINE_ENABLE_ALLOC_TRACKING OFF in shipped, release-preset, sanitizer, and fuzzer builds.
+get_filename_component(_octarine_binary_dir_name "${CMAKE_BINARY_DIR}" NAME)
+if (OCTARINE_ENABLE_ALLOC_TRACKING)
+    if (OCTARINE_SHIPPED)
+        message(WARNING "Octarine: forcing OCTARINE_ENABLE_ALLOC_TRACKING=OFF in shipped builds.")
+        set(OCTARINE_ENABLE_ALLOC_TRACKING OFF CACHE BOOL "Forced OFF in shipped builds" FORCE)
+    elseif (NOT OCTARINE_SANITIZE STREQUAL "OFF" OR OCTARINE_BUILD_FUZZERS)
+        message(WARNING "Octarine: forcing OCTARINE_ENABLE_ALLOC_TRACKING=OFF when sanitizers or fuzzers are enabled.")
+        set(OCTARINE_ENABLE_ALLOC_TRACKING OFF CACHE BOOL "Forced OFF with sanitizers/fuzzers" FORCE)
+    elseif (OCTARINE_DISALLOW_ALLOC_TRACKING
+            OR _octarine_binary_dir_name STREQUAL "player-release"
+            OR _octarine_binary_dir_name STREQUAL "ship-release"
+            OR _octarine_binary_dir_name STREQUAL "ship-mac-universal")
+        message(WARNING "Octarine: forcing OCTARINE_ENABLE_ALLOC_TRACKING=OFF for release/ship preset '${_octarine_binary_dir_name}'.")
+        set(OCTARINE_ENABLE_ALLOC_TRACKING OFF CACHE BOOL "Forced OFF for release/ship presets" FORCE)
+    endif ()
+endif ()
+
+# Opt-in frame pointers for external CPU profilers (sample/xctrace/perf). Defaults OFF; ship-release untouched.
+set(OCTARINE_FRAME_POINTER_FLAGS "")
+if (OCTARINE_FRAME_POINTERS AND NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang|GNU")
+    include(CheckCXXCompilerFlag)
+    list(APPEND OCTARINE_FRAME_POINTER_FLAGS -fno-omit-frame-pointer)
+    check_cxx_compiler_flag("-mno-omit-leaf-frame-pointer" OCTARINE_HAS_NO_OMIT_LEAF_FP)
+    if (OCTARINE_HAS_NO_OMIT_LEAF_FP)
+        list(APPEND OCTARINE_FRAME_POINTER_FLAGS -mno-omit-leaf-frame-pointer)
+    endif ()
+endif ()
+
 # Status summary
 message(STATUS "Octarine: default log level = ${_octarine_default_log_level}")
 if (OCTARINE_ENABLE_PROFILING)
     message(STATUS "Octarine: Profiling ENABLED")
+endif ()
+if (OCTARINE_FRAME_POINTERS AND OCTARINE_FRAME_POINTER_FLAGS)
+    message(STATUS "Octarine: Frame pointers ENABLED (${OCTARINE_FRAME_POINTER_FLAGS})")
+endif ()
+if (OCTARINE_ENABLE_ALLOC_TRACKING)
+    message(STATUS "Octarine: Frame allocation tracking ENABLED (runtime opt-in via OCTARINE_ALLOC_TRACE=1)")
 endif ()
 if (OCTARINE_WITH_IMGUI)
     message(STATUS "Octarine: ImGui Debug UI ENABLED")
@@ -338,6 +375,20 @@ set_target_properties(${PROJECT_NAME} PROPERTIES
 
 target_link_libraries(${PROJECT_NAME} PRIVATE octarine_engine)
 
+if (OCTARINE_ENABLE_ALLOC_TRACKING)
+    # Link FrameAllocTracker.cpp directly into the OctarineEngine executable (never into octarine_core)
+    # so global operator new/delete overrides stay isolated from standalone test/benchmark binaries.
+    target_sources(${PROJECT_NAME} PRIVATE src/General/FrameAllocTracker.cpp)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE OCTARINE_ALLOC_TRACKING=1)
+    target_compile_definitions(octarine_core PUBLIC OCTARINE_ALLOC_TRACKING=1)
+    if (TARGET octarine_pch_anchor)
+        target_compile_definitions(octarine_pch_anchor PUBLIC OCTARINE_ALLOC_TRACKING=1)
+    endif ()
+    if (TARGET octarine_pch_anchor_os)
+        target_compile_definitions(octarine_pch_anchor_os PUBLIC OCTARINE_ALLOC_TRACKING=1)
+    endif ()
+endif ()
+
 if (ANDROID)
     target_link_libraries(${PROJECT_NAME} PRIVATE android log)
 endif ()
@@ -394,6 +445,9 @@ else ()
             $<$<NOT:$<CONFIG:Debug>>:-fvisibility=hidden>
             $<$<NOT:$<CONFIG:Debug>>:-fvisibility-inlines-hidden>
     )
+    if (OCTARINE_FRAME_POINTER_FLAGS)
+        target_compile_options(${PROJECT_NAME} PRIVATE ${OCTARINE_FRAME_POINTER_FLAGS})
+    endif ()
     if (OCTARINE_GENERATE_SYMBOLS)
         if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang")
             target_compile_options(${PROJECT_NAME} PRIVATE $<$<NOT:$<CONFIG:Debug>>:-gline-tables-only>)
@@ -412,6 +466,11 @@ else ()
                 )
             endif ()
         else ()
+            if (OCTARINE_IPO_SUPPORTED)
+                target_link_options(${PROJECT_NAME} PRIVATE
+                        $<$<CONFIG:RelWithDebInfo>:-Wl,-object_path_lto,${CMAKE_BINARY_DIR}/lto.objects>
+                )
+            endif ()
             target_link_options(${PROJECT_NAME} PRIVATE
                     $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-Wl,-x>
             )
@@ -426,6 +485,7 @@ else ()
             )
         else ()
             target_link_options(${PROJECT_NAME} PRIVATE
+                    $<$<CONFIG:RelWithDebInfo>:-Wl,--build-id=sha1>
                     $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-s>
             )
         endif ()
@@ -616,6 +676,15 @@ if (OCTARINE_ENABLE_BENCHMARKS)
         if (OCTARINE_ARCH_FLAG)
             target_compile_options(OctarineBenchmarks PRIVATE $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_ARCH_FLAG}>)
         endif ()
+        if (OCTARINE_GENERATE_SYMBOLS)
+            target_compile_options(OctarineBenchmarks PRIVATE $<$<NOT:$<CONFIG:Debug>>:/Z7>)
+            target_link_options(OctarineBenchmarks PRIVATE
+                    $<$<NOT:$<CONFIG:Debug>>:/DEBUG>
+                    $<$<NOT:$<CONFIG:Debug>>:/OPT:REF>
+                    $<$<NOT:$<CONFIG:Debug>>:/OPT:ICF>
+                    $<$<NOT:$<CONFIG:Debug>>:/PDBALTPATH:%_PDB%>
+            )
+        endif ()
     else ()
         target_compile_options(OctarineBenchmarks PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(OctarineBenchmarks PRIVATE
@@ -628,11 +697,38 @@ if (OCTARINE_ENABLE_BENCHMARKS)
                 $<$<NOT:$<CONFIG:Debug>>:-fvisibility=hidden>
                 $<$<NOT:$<CONFIG:Debug>>:-fvisibility-inlines-hidden>
         )
+        if (OCTARINE_FRAME_POINTER_FLAGS)
+            target_compile_options(OctarineBenchmarks PRIVATE ${OCTARINE_FRAME_POINTER_FLAGS})
+        endif ()
+        if (OCTARINE_GENERATE_SYMBOLS)
+            if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang")
+                target_compile_options(OctarineBenchmarks PRIVATE $<$<NOT:$<CONFIG:Debug>>:-gline-tables-only>)
+            else ()
+                target_compile_options(OctarineBenchmarks PRIVATE $<$<NOT:$<CONFIG:Debug>>:-g1>)
+            endif ()
+        endif ()
         if (OCTARINE_ARCH_FLAG)
             target_compile_options(OctarineBenchmarks PRIVATE $<$<NOT:$<CONFIG:Debug>>:${OCTARINE_ARCH_FLAG}>)
         endif ()
         if (OCTARINE_COMPILER_WORKAROUND_FLAGS)
             target_compile_options(OctarineBenchmarks PRIVATE "$<$<NOT:$<CONFIG:Debug>>:${OCTARINE_COMPILER_WORKAROUND_FLAGS}>")
+        endif ()
+        if (APPLE)
+            if (OCTARINE_IPO_SUPPORTED)
+                target_link_options(OctarineBenchmarks PRIVATE
+                        $<$<NOT:$<CONFIG:Debug>>:-Wl,-object_path_lto,${CMAKE_BINARY_DIR}/lto.benchmarks.objects>
+                )
+            endif ()
+        else ()
+            if (OCTARINE_GENERATE_SYMBOLS)
+                target_link_options(OctarineBenchmarks PRIVATE
+                        $<$<NOT:$<CONFIG:Debug>>:-Wl,--build-id=sha1>
+                )
+            else ()
+                target_link_options(OctarineBenchmarks PRIVATE
+                        $<$<CONFIG:RelWithDebInfo>:-Wl,--build-id=sha1>
+                )
+            endif ()
         endif ()
     endif ()
 

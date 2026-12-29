@@ -1543,4 +1543,26 @@ ParticleWorld& ParticleWorld::Ensure(Registry& registry, const std::uint32_t max
   return registry.Set<ParticleWorld>(ParticleWorld(maxBlocks));
 }
 
+std::size_t ParticleWorld::GetEstimatedMemoryBytes() const noexcept {
+  std::size_t total = 0U;
+  total += blocks2D_.capacity() * sizeof(ParticleBlock2D);
+  total += blocksHeight_.capacity() * sizeof(ParticleBlockHeight);
+  total += vertexScratch_.capacity() * sizeof(SDL_Vertex);
+  total += headers_.capacity() * sizeof(BlockHeader);
+  total += blockRemovedCounts_.capacity() * sizeof(std::uint16_t);
+  total += freeBlocks_.storage.capacity() * sizeof(std::uint16_t);
+  total += freeHeightBlocks_.storage.capacity() * sizeof(std::uint16_t);
+  total += activeBlocks_.storage.capacity() * sizeof(std::uint16_t);
+  total += renderBlockRefs_.capacity() * sizeof(RenderBlockRef);
+  total += emitters_.capacity() * sizeof(EmitterSlot);
+  total += freeEmitterSlots_.storage.capacity() * sizeof(std::uint16_t);
+  total += activeEmitterSlots_.storage.capacity() * sizeof(std::uint16_t);
+  total += attractors_.capacity() * sizeof(AttractorSlot);
+  total += freeAttractorSlots_.storage.capacity() * sizeof(std::uint16_t);
+  total += pendingBursts_.capacity() * sizeof(QueuedBurst);
+  total += delayedBursts_.capacity() * sizeof(DelayedBurst);
+  total += textureSlots_.capacity() * sizeof(TextureSlot);
+  return total;
+}
+
 }  // namespace octarine::particles

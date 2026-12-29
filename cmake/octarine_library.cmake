@@ -90,6 +90,9 @@ function(octarine_apply_target_flags NAME)
                 $<$<NOT:$<CONFIG:Debug>>:-fvisibility=hidden>
                 $<$<NOT:$<CONFIG:Debug>>:-fvisibility-inlines-hidden>
         )
+        if (OCTARINE_FRAME_POINTER_FLAGS)
+            target_compile_options(${NAME} PRIVATE ${OCTARINE_FRAME_POINTER_FLAGS})
+        endif ()
         if (OCTARINE_GENERATE_SYMBOLS)
             if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang")
                 target_compile_options(${NAME} PRIVATE $<$<NOT:$<CONFIG:Debug>>:-gline-tables-only>)
