@@ -28,7 +28,7 @@ class Game : public LuaBindingContext {
   Game(Game&&) = delete;
   Game& operator=(Game&&) = delete;
 
-  ~Game();
+  ~Game() override;
 
   bool Initialize(const std::string& assetPath);
   void Destroy();

@@ -211,7 +211,7 @@ inline std::string PseudoLocalize(const std::string_view input) {
   static constexpr std::string_view kPrefix = "[!! ";
   static constexpr std::string_view kSuffix = " !!]";
   const std::size_t wrapperChars = kPrefix.size() + kSuffix.size();
-  const std::size_t targetExtra = static_cast<std::size_t>(std::ceil(static_cast<double>(visibleCount) * 0.35));
+  const auto targetExtra = static_cast<std::size_t>(std::ceil(static_cast<double>(visibleCount) * 0.35));
   const std::size_t padCount = targetExtra > wrapperChars ? (targetExtra - wrapperChars) : 0;
 
   std::string out;

@@ -24,7 +24,7 @@ void Check(const bool cond, const std::string& what) {
 }
 
 bool Contains(const std::vector<std::string>& v, const std::string& needle) {
-  return std::any_of(v.begin(), v.end(), [&](const std::string& s) { return s.find(needle) != std::string::npos; });
+  return std::ranges::any_of(v, [&](const std::string& s) { return s.find(needle) != std::string::npos; });
 }
 }  // namespace
 

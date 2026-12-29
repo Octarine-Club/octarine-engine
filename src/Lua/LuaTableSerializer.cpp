@@ -108,14 +108,13 @@ bool CollectOrderedKeys(const sol::table& table, std::vector<sol::object>& order
         return false;
     }
   }
-  std::sort(numberKeys.begin(), numberKeys.end(), [](const OrderedNumberKey& a, const OrderedNumberKey& b) {
+  std::ranges::sort(numberKeys, [](const OrderedNumberKey& a, const OrderedNumberKey& b) {
     if (a.asDouble != b.asDouble) return a.asDouble < b.asDouble;
     if (a.isInt != b.isInt) return a.isInt;
     return a.asInt < b.asInt;
   });
-  std::sort(stringKeys.begin(), stringKeys.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-  std::sort(boolKeys.begin(), boolKeys.end(),
-            [](const sol::object& a, const sol::object& b) { return !a.as<bool>() && b.as<bool>(); });
+  std::ranges::sort(stringKeys, [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::ranges::sort(boolKeys, [](const sol::object& a, const sol::object& b) { return !a.as<bool>() && b.as<bool>(); });
 
   orderedKeys.reserve(numberKeys.size() + stringKeys.size() + boolKeys.size());
   for (auto& item : numberKeys) orderedKeys.push_back(std::move(item.key));

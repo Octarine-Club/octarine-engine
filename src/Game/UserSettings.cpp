@@ -320,7 +320,7 @@ std::string GetSettingsFilePath(const std::string& saveDataPath) {
 }
 
 bool MatchesAnyKey(std::string_view key, std::initializer_list<std::string_view> candidates) {
-  return std::any_of(candidates.begin(), candidates.end(), [key](std::string_view c) { return key == c; });
+  return std::ranges::any_of(candidates, [key](std::string_view c) { return key == c; });
 }
 
 bool ResetBuiltInFullscreenAndPresentationKey(UserSettings& s, const std::string& key) {

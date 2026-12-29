@@ -100,7 +100,7 @@ bool ValidateAndNormalizeEntryName(std::string_view rawName, std::string& normal
     return false;
   }
   normalized.assign(rawName.begin(), rawName.end());
-  std::replace(normalized.begin(), normalized.end(), '\\', '/');
+  std::ranges::replace(normalized, '\\', '/');
   if (normalized.front() == '/' || normalized.back() == '/') {
     SetError(outError, "zip entry name must be a relative file path");
     return false;

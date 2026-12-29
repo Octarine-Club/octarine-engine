@@ -51,7 +51,7 @@ std::vector<StagedGlyph> StageGlyphs(TTF_Font* font, const std::vector<std::uint
 int ShelfPackGlyphs(std::vector<StagedGlyph>& staged) {
   // Shelf-pack tallest-first. Glyphs at one face/size cluster around a single height, so this is
   // close to optimal and dead simple - no stb_rect_pack needed.
-  std::sort(staged.begin(), staged.end(), [](const StagedGlyph& a, const StagedGlyph& b) { return a.h > b.h; });
+  std::ranges::sort(staged, [](const StagedGlyph& a, const StagedGlyph& b) { return a.h > b.h; });
 
   int rowX = 0, rowY = 0, rowH = 0, atlasH = 0;
   for (auto& g : staged) {

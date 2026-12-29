@@ -60,8 +60,8 @@ template <std::integral T>
       return static_cast<T>(truncVal);
     }
   } else {
-    const double lo = static_cast<double>(std::numeric_limits<T>::min());
-    const double hi = static_cast<double>(std::numeric_limits<T>::max());
+    const auto lo = static_cast<double>(std::numeric_limits<T>::min());
+    const auto hi = static_cast<double>(std::numeric_limits<T>::max());
     if (truncVal < lo || truncVal > hi) {
       return std::nullopt;
     }

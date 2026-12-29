@@ -1204,7 +1204,7 @@ void InputSystem::Bind(const std::string& action, const std::string& key) {
   const std::string actionKey = MakeKey(action);
   auto& keys = actions_[actionKey];
   const std::string lower = MakeKey(key);
-  if (std::find(keys.begin(), keys.end(), lower) == keys.end()) {
+  if (std::ranges::find(keys, lower) == keys.end()) {
     keys.push_back(lower);
   }
   RebuildActionCache(actionKey);
@@ -1216,7 +1216,7 @@ void InputSystem::Unbind(const std::string& action, const std::string& key) {
   if (it == actions_.end()) return;
   const std::string lower = MakeKey(key);
   auto& keys = it->second;
-  keys.erase(std::remove(keys.begin(), keys.end(), lower), keys.end());
+  std::erase(keys, lower);
   if (keys.empty()) actions_.erase(it);
   RebuildActionCache(actionKey);
 }
@@ -1423,6 +1423,7 @@ bool InputSystem::RumbleTriggers(const float left, const float right, const Uint
   return SDL_RumbleGamepadTriggers(pad, leftU16, rightU16, durationMs);
 }
 
+// NOLINTNEXTLINE(modernize-use-string-view) -- public API consumed by InputSystemLuaBinding.cpp
 std::string InputSystem::GetGamepadType() const {
   SDL_Gamepad* pad = FindActiveGamepad();
   if (pad == nullptr) return "none";

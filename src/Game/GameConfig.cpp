@@ -457,7 +457,7 @@ void GameConfig::SetAssetScanDirs(const std::string& csv) {
       continue;
     }
     const std::string normalized = rel.generic_string();
-    if (std::find(asset_scan_dirs_.begin(), asset_scan_dirs_.end(), normalized) == asset_scan_dirs_.end()) {
+    if (std::ranges::find(asset_scan_dirs_, normalized) == asset_scan_dirs_.end()) {
       asset_scan_dirs_.push_back(normalized);
     }
   }

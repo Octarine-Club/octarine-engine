@@ -40,7 +40,7 @@ std::vector<NamedObject> SortedEntries(const sol::table& table) {
     if (key.get_type() != sol::type::string) continue;
     entries.push_back({key.as<std::string>(), value});
   }
-  std::sort(entries.begin(), entries.end(), [](const NamedObject& a, const NamedObject& b) { return a.name < b.name; });
+  std::ranges::sort(entries, [](const NamedObject& a, const NamedObject& b) { return a.name < b.name; });
   return entries;
 }
 
@@ -237,7 +237,7 @@ void EmitFunction(std::ostream& out, const std::string& qualifiedName) {
 void EmitTable(std::ostream& out, lua_State* L, const std::string& name, const sol::table& table) {
   const auto entries = SortedEntries(table);
   const auto skip = [](const NamedObject& member) {
-    return member.name.rfind("__", 0) == 0 || IsSolInternalName(member.name);
+    return member.name.starts_with("__") || IsSolInternalName(member.name);
   };
   out << "---@class " << name << "\n";
   for (const auto& member : entries) {
@@ -308,7 +308,7 @@ bool Write(sol::state& lua, const std::unordered_set<std::string>& before, const
     if (IsSolInternalName(name)) continue;
     added.push_back({name, value});
   }
-  std::sort(added.begin(), added.end(), [](const NamedObject& a, const NamedObject& b) { return a.name < b.name; });
+  std::ranges::sort(added, [](const NamedObject& a, const NamedObject& b) { return a.name < b.name; });
 
   std::ostringstream out;
   out << "-- AUTO-GENERATED Octarine Lua API surface. Do not edit by hand.\n"
@@ -426,7 +426,7 @@ bool WriteComponentsJson(const std::string& outPath) {
 
   // Snapshot entries and sort by lua_key for stable output.
   auto entries = LuaComponentRegistry::all();
-  std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.luaKey < b.luaKey; });
+  std::ranges::sort(entries, [](const auto& a, const auto& b) { return a.luaKey < b.luaKey; });
 
   out << "{\n  \"_generated_by\": \"OctarineLuaApiTest via LuaApiManifest::WriteComponentsJson\",\n";
   out << "  \"components\": [\n";
@@ -483,7 +483,7 @@ bool WriteModulesJson(const std::string& outPath) {
     out << ",\n      \"globals\": [";
     // Sort globals within a module for stable output (module order is install order; globals within are unordered).
     std::vector<std::string> globals = m.globals;
-    std::sort(globals.begin(), globals.end());
+    std::ranges::sort(globals);
     for (std::size_t g = 0; g < globals.size(); ++g) {
       if (g > 0) out << ", ";
       WriteJsonString(out, globals[g]);

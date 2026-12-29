@@ -12,7 +12,7 @@ namespace Internal {
 template <typename... TComponents>
 class ContextImpl final {
  public:
-  ContextImpl() : ids_{} {}
+  ContextImpl() = default;
 
   void Initialize(Registry* registry) {
     // Must be called once before use. We can't do this in the constructor because
@@ -53,8 +53,8 @@ class ContextImpl final {
   }
 
  private:
-  std::tuple<Internal::unwrap_opt_t<TComponents>*...> components_;
-  std::array<ComponentID, sizeof...(TComponents)> ids_;
+  std::tuple<Internal::unwrap_opt_t<TComponents>*...> components_{};
+  std::array<ComponentID, sizeof...(TComponents)> ids_{};
 };
 
 }  // namespace Internal

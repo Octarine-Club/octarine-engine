@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <sstream>
 #include <unordered_set>
+#include <utility>
 
 #include "AssetManager/AssetManager.h"
 #include "Components/CapsulePrimitiveComponent.h"
@@ -263,7 +264,7 @@ sol::object CompileOrGetCachedUiExpr(sol::state& lua, sol::table& state, std::st
   }
 
   const int count = state.raw_get_or("count", 0);
-  if (static_cast<std::size_t>(count) >= kMaxCachedUiExpressions) {
+  if (std::cmp_greater_equal(count, kMaxCachedUiExpressions)) {
     cache = lua.create_table();
     state.raw_set("cache", cache);
     state.raw_set("count", 0);
@@ -3471,7 +3472,7 @@ void SubscribeObservableTable(sol::table& obsTbl, const std::function<void(const
 }
 
 void AppendUniqueStr(std::vector<std::string>& out, const std::string& val) {
-  if (!val.empty() && std::find(out.begin(), out.end(), val) == out.end()) {
+  if (!val.empty() && std::ranges::find(out, val) == out.end()) {
     out.push_back(val);
   }
 }

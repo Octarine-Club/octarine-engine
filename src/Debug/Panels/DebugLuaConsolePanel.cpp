@@ -6,6 +6,7 @@
 #include <cstring>
 #include <sol/sol.hpp>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ECS/Registry.h"
@@ -43,7 +44,7 @@ void NavigateHistoryUp(ConsoleState* state) {
 void NavigateHistoryDown(ConsoleState* state) {
   if (state->historyPos != -1) {
     state->historyPos++;
-    if (state->historyPos >= static_cast<int>(state->commandHistory.size())) {
+    if (std::cmp_greater_equal(state->historyPos, state->commandHistory.size())) {
       state->historyPos = -1;
     }
   }

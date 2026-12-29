@@ -309,7 +309,7 @@ class Registry {
   }
 
   template <typename T>
-  T& GetComponent(const Entity entity) const {
+  [[nodiscard]] T& GetComponent(const Entity entity) const {
     const std::uint32_t id = entity.GetId();
     if (id >= entity_locations_.size() || !entity_manager_->IsValid(entity) || !entity_locations_[id].archetype) {
       throw std::runtime_error("Failed to get required component " + std::string(typeid(T).name()) + " for entity " +
@@ -567,7 +567,7 @@ class Registry {
   }
 
   template <typename T>
-  const T& Get() const {
+  [[nodiscard]] const T& Get() const {
     const uint32_t family = GetComponentFamily<T>();
     if (family >= singleton_components_.size()) {
       throw std::runtime_error("Attempted to Get a singleton component that has not been Set.");

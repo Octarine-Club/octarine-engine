@@ -118,7 +118,7 @@ struct LuaTypeName {
 
 template <std::integral T>
 struct LuaTypeName<octarine::lua_safe::SafeInt<T>> {
-  static std::string Get() { return "integer"; }
+  static std::string Get() { return LuaTypeName<T>::Get(); }
 };
 
 struct LuaParamSchema {
@@ -476,7 +476,7 @@ class LuaSchemaRegistry {
     auto& cls = EnsureClass(className);
     for (const auto& [keySv, ics] : usb.string_keys) {
       const std::string key(keySv.data(), keySv.size());
-      if (key.empty() || key.rfind("__", 0) == 0) continue;
+      if (key.empty() || key.starts_with("__")) continue;
       if (key == "new") {
         if (!cls.staticFunctions.contains("new")) {
           LuaFunctionSchema ctor;

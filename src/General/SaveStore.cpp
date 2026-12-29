@@ -191,13 +191,11 @@ SaveErrorCode ReadPrefixAndPeekMeta(const std::filesystem::path& path, std::size
 bool ShouldIncludeSaveEntry(const std::string& filename, const std::vector<std::string>& extensions) {
   if (filename.find(".corrupt.") != std::string::npos) return false;
   if (extensions.empty()) {
-    if (filename.size() >= 4 && filename.compare(filename.size() - 4, 4, ".tmp") == 0) return false;
+    if (filename.ends_with(".tmp")) return false;
     return filename.find(".bak") == std::string::npos;
   }
-  return std::ranges::any_of(extensions, [&](const std::string& ext) {
-    return !ext.empty() && filename.size() >= ext.size() &&
-           filename.compare(filename.size() - ext.size(), ext.size(), ext) == 0;
-  });
+  return std::ranges::any_of(extensions,
+                             [&](const std::string& ext) { return !ext.empty() && filename.ends_with(ext); });
 }
 
 std::size_t ClampMaxUncompressed(std::size_t requested) noexcept {
@@ -527,7 +525,7 @@ std::vector<std::string> SaveStore::ListEntries(const std::string& relativeDir) 
   for (const auto& entry : std::filesystem::directory_iterator(Utf8Path(fullPath), ec)) {
     entries.push_back(PathToUtf8(entry.path().filename()));
   }
-  std::sort(entries.begin(), entries.end());
+  std::ranges::sort(entries);
   return entries;
 }
 
@@ -665,13 +663,12 @@ std::vector<SaveListEntry> SaveStore::ListSaves(const std::string& dirRel, const
   }
 
   if (opts.sortOrder == SaveSortOrder::TimestampDesc) {
-    std::sort(items.begin(), items.end(), [](const SaveListEntry& a, const SaveListEntry& b) {
+    std::ranges::sort(items, [](const SaveListEntry& a, const SaveListEntry& b) {
       if (a.timestampUtc != b.timestampUtc) return a.timestampUtc > b.timestampUtc;
       return a.name < b.name;
     });
   } else {
-    std::sort(items.begin(), items.end(),
-              [](const SaveListEntry& a, const SaveListEntry& b) { return a.name < b.name; });
+    std::ranges::sort(items, [](const SaveListEntry& a, const SaveListEntry& b) { return a.name < b.name; });
   }
   return items;
 }

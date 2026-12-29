@@ -22,8 +22,7 @@ std::string_view Trim(std::string_view sv) {
 
 std::string ToLower(std::string_view sv) {
   std::string out(sv);
-  std::transform(out.begin(), out.end(), out.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  std::ranges::transform(out, out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return out;
 }
 
@@ -369,7 +368,7 @@ bool OssSelector::MatchesElement(std::string_view elemTag, const std::vector<std
   if (!className.empty()) {
     for (const std::string_view reqCls : SplitByChar(className, '.')) {
       if (reqCls.empty()) continue;
-      if (std::find(elemClasses.begin(), elemClasses.end(), reqCls) == elemClasses.end()) {
+      if (std::ranges::find(elemClasses, reqCls) == elemClasses.end()) {
         return false;
       }
     }
@@ -439,7 +438,7 @@ OssResolvedStyle OssStylesheet::Resolve(std::string_view tag, const std::vector<
     }
   }
 
-  std::sort(matched.begin(), matched.end(), [](const MatchedRule& a, const MatchedRule& b) {
+  std::ranges::sort(matched, [](const MatchedRule& a, const MatchedRule& b) {
     if (a.specificity != b.specificity) return a.specificity < b.specificity;
     return a.order < b.order;
   });

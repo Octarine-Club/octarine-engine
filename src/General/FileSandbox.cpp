@@ -242,7 +242,7 @@ void PruneNumberedBackupsAbove(const std::filesystem::path& target, int keepCoun
   for (const auto& entry : std::filesystem::directory_iterator(parent, ec)) {
     if (entry.is_directory(ec)) continue;
     const std::string fname = octarine::PathToUtf8(entry.path().filename());
-    if (fname.size() <= prefix.size() || fname.compare(0, prefix.size(), prefix) != 0) {
+    if (fname.size() <= prefix.size() || !fname.starts_with(prefix)) {
       continue;
     }
     int idx = 0;
@@ -458,7 +458,7 @@ std::vector<std::string> GetBackupPaths(const std::string& fullPath) {
   for (const auto& entry : std::filesystem::directory_iterator(parent, ec)) {
     if (entry.is_directory(ec)) continue;
     const std::string fname = octarine::PathToUtf8(entry.path().filename());
-    if (fname.size() <= prefix.size() || fname.compare(0, prefix.size(), prefix) != 0) {
+    if (fname.size() <= prefix.size() || !fname.starts_with(prefix)) {
       continue;
     }
     int idx = 0;
@@ -466,7 +466,7 @@ std::vector<std::string> GetBackupPaths(const std::string& fullPath) {
       numbered.emplace_back(idx, octarine::PathToUtf8(entry.path()));
     }
   }
-  std::sort(numbered.begin(), numbered.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::ranges::sort(numbered, [](const auto& a, const auto& b) { return a.first < b.first; });
   for (auto& item : numbered) {
     result.push_back(std::move(item.second));
   }

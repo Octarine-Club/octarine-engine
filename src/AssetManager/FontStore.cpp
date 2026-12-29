@@ -161,7 +161,7 @@ bool FontStore::AddFallbackFont(const std::string& baseFontId, const std::string
     return false;
   }
   auto& list = fallback_ids_[baseFontId];
-  if (std::find(list.begin(), list.end(), fallbackFontId) != list.end()) {
+  if (std::ranges::find(list, fallbackFontId) != list.end()) {
     return true;
   }
   if (WouldCreateFallbackCycle(baseFontId, fallbackFontId)) {
@@ -199,7 +199,7 @@ bool FontStore::RemoveFallbackFont(const std::string& baseFontId, const std::str
   const auto fbIt = fallback_ids_.find(baseFontId);
   if (fbIt == fallback_ids_.end()) return false;
   auto& list = fbIt->second;
-  const auto pos = std::find(list.begin(), list.end(), fallbackFontId);
+  const auto pos = std::ranges::find(list, fallbackFontId);
   if (pos == list.end()) return false;
   list.erase(pos);
   if (list.empty()) {
@@ -269,7 +269,7 @@ bool FontStore::Remove(const std::string& id) {
   fallback_ids_.erase(id);
   for (auto fbIt = fallback_ids_.begin(); fbIt != fallback_ids_.end();) {
     auto& list = fbIt->second;
-    list.erase(std::remove(list.begin(), list.end(), id), list.end());
+    std::erase(list, id);
     fbIt = list.empty() ? fallback_ids_.erase(fbIt) : std::next(fbIt);
   }
   ++generation_;
@@ -361,7 +361,7 @@ void FontStore::ReattachBaseFallbacks(const std::string& baseFontId) {
 void FontStore::ReattachReferrersForFallback(const std::string& fallbackFontId) {
   std::vector<std::string> referrers;
   for (const auto& [baseId, list] : fallback_ids_) {
-    if (std::find(list.begin(), list.end(), fallbackFontId) != list.end()) {
+    if (std::ranges::find(list, fallbackFontId) != list.end()) {
       referrers.push_back(baseId);
     }
   }

@@ -340,9 +340,8 @@ void AddUniqueRef(std::vector<std::string>& vec, std::string_view rawVal) {
   if (v.empty() || OxmlParser::ContainsBinding(v)) {
     return;
   }
-  const std::string value(v);
-  if (std::find(vec.begin(), vec.end(), value) == vec.end()) {
-    vec.push_back(value);
+  if (std::ranges::find(vec, v) == vec.end()) {
+    vec.emplace_back(v);
   }
 }
 

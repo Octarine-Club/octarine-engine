@@ -157,18 +157,17 @@ void SystemProfilerTracker::RecomputeSnapshot(const Registry& registry) {
 
 void SortProfilerSystemIndices(const std::vector<SystemTimingStats>& systems, std::vector<std::size_t>& indices,
                                const ProfilerSortColumn column, const bool ascending) {
-  std::sort(indices.begin(), indices.end(),
-            [&systems, column, ascending](const std::size_t aIdx, const std::size_t bIdx) noexcept {
-              if (aIdx >= systems.size() || bIdx >= systems.size()) {
-                return aIdx < bIdx;
-              }
-              const auto& a = systems[aIdx];
-              const auto& b = systems[bIdx];
-              const int cmp = CompareSystemsByColumn(a, b, column, ascending);
-              if (cmp != 0) return cmp < 0;
-              if (a.orderIndex != b.orderIndex) return a.orderIndex < b.orderIndex;
-              return aIdx < bIdx;
-            });
+  std::ranges::sort(indices, [&systems, column, ascending](const std::size_t aIdx, const std::size_t bIdx) noexcept {
+    if (aIdx >= systems.size() || bIdx >= systems.size()) {
+      return aIdx < bIdx;
+    }
+    const auto& a = systems[aIdx];
+    const auto& b = systems[bIdx];
+    const int cmp = CompareSystemsByColumn(a, b, column, ascending);
+    if (cmp != 0) return cmp < 0;
+    if (a.orderIndex != b.orderIndex) return a.orderIndex < b.orderIndex;
+    return aIdx < bIdx;
+  });
 }
 
 }  // namespace octarine::debug

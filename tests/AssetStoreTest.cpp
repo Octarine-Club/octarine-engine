@@ -165,7 +165,7 @@ OCTARINE_TEST_SUITE(AssetStoreTest) {
             "ReloadByPath of an untracked path reloads nothing");
 
     const std::vector<std::string> resident = manager.ResidentSourcePaths();
-    Check(std::find(resident.begin(), resident.end(), manager.GetCatalog().Find("swap")->fullPath) != resident.end(),
+    Check(std::ranges::find(resident, manager.GetCatalog().Find("swap")->fullPath) != resident.end(),
           "ResidentSourcePaths reports the resident texture's source file");
 
     manager.ReleaseAll({"swap", "swap"});

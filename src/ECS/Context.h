@@ -70,10 +70,10 @@ class ContextFacade {
 
   // Per-entity component access via the underlying context implementation.
   template <typename T>
-  T& Component() const;
+  [[nodiscard]] T& Component() const;
 
   template <typename T>
-  T& Component(const ComponentID id) const {
+  [[nodiscard]] T& Component(const ComponentID id) const {
     void* ptr = get_component_ptr_(ctx_data_, id);
     return *static_cast<T*>(ptr);
   }

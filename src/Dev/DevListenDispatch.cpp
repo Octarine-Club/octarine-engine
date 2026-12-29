@@ -237,11 +237,11 @@ void HandleInspect(Game* game, Registry& registry, const std::vector<char>& body
     reply_body = OkReply(inspect::StateInspector::DumpSummary(registry, currentTick));
   } else if (cmd == "entities") {
     reply_body = OkReply(inspect::StateInspector::DumpEntities(registry));
-  } else if (cmd == "hash" || cmd.rfind(kHashPrefix, 0) == 0) {
+  } else if (cmd == "hash" || cmd.starts_with(kHashPrefix)) {
     reply_body = HandleInspectHash(registry, cmd);
-  } else if (cmd.rfind(kEntityPrefix, 0) == 0) {
+  } else if (cmd.starts_with(kEntityPrefix)) {
     reply_body = HandleInspectEntity(registry, cmd);
-  } else if (cmd.rfind(kQueryPrefix, 0) == 0) {
+  } else if (cmd.starts_with(kQueryPrefix)) {
     reply_body = HandleInspectQuery(registry, cmd);
   } else {
     reply_body = ErrReply("unknown inspect mode: " + cmd);

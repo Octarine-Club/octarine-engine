@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -53,6 +54,6 @@ struct ProjectIni {
   //   - package_id must match `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`
   // Returns the list of error messages; empty = valid. Caller decides whether to surface
   // the errors as a warning (dev build) or a fatal (shipping/export build).
-  std::vector<std::string> ValidateForShipping() const;
+  [[nodiscard]] std::vector<std::string> ValidateForShipping() const;
 };
 }  // namespace octarine::project

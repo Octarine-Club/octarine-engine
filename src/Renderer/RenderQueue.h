@@ -222,7 +222,7 @@ class RenderQueue {
   }
 
   std::uint8_t RegisterClipRect(const SDL_Rect& rect) {
-    std::lock_guard<std::mutex> lock(clip_mutex_);
+    const std::scoped_lock lock(clip_mutex_);
     const size_t currentCount = clip_count_.load(std::memory_order_relaxed);
     for (size_t i = 0; i < currentCount; ++i) {
       const auto& existing = clip_rects_[i];
@@ -246,7 +246,7 @@ class RenderQueue {
   }
 
   std::uint16_t RegisterGradient(const QuadGradient& gradient) {
-    std::lock_guard<std::mutex> lock(gradient_mutex_);
+    const std::scoped_lock lock(gradient_mutex_);
     if (gradients_.size() >= static_cast<size_t>(std::numeric_limits<std::uint16_t>::max())) {
       return 0;
     }

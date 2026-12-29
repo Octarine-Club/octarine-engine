@@ -38,33 +38,10 @@ misc-non-copyable-objects,
 misc-throw-by-value-catch-by-reference,
 misc-unconventional-assign-operator,
 misc-uniqueptr-reset-release,
-modernize-avoid-bind,
-modernize-concat-nested-namespaces,
-modernize-deprecated-headers,
-modernize-deprecated-ios-base-aliases,
-modernize-loop-convert,
-modernize-make-shared,
-modernize-make-unique,
-modernize-pass-by-value,
-modernize-raw-string-literal,
-modernize-redundant-void-arg,
-modernize-replace-auto-ptr,
-modernize-replace-disallow-copy-and-assign-macro,
-modernize-replace-random-shuffle,
-modernize-return-braced-init-list,
-modernize-shrink-to-fit,
-modernize-unary-static-assert,
-modernize-use-auto,
-modernize-use-bool-literals,
-modernize-use-emplace,
-modernize-use-equals-default,
-modernize-use-equals-delete,
-modernize-use-nodiscard,
-modernize-use-noexcept,
-modernize-use-nullptr,
-modernize-use-override,
-modernize-use-transparent-functors,
-modernize-use-uncaught-exceptions,
+modernize-*,
+-modernize-use-trailing-return-type,
+-modernize-avoid-c-arrays,
+-modernize-use-designated-initializers,
 mpi-buffer-deref,
 mpi-type-mismatch,
 openmp-use-default-none,
@@ -98,7 +75,7 @@ readability-use-anyofallof'
 
 # Staged strictness ratchet: each cleared wave is locked into WarningsAsErrors so regressions
 # fail both local run-clang-tidy sweeps and CI PR checks.
-WarningsAsErrors: 'bugprone-*,-bugprone-easily-swappable-parameters,performance-*'
+WarningsAsErrors: 'bugprone-*,-bugprone-easily-swappable-parameters,performance-*,modernize-*,-modernize-use-trailing-return-type,-modernize-avoid-c-arrays,-modernize-use-designated-initializers'
 
 HeaderFilterRegex: '(src|native)/.*'
 

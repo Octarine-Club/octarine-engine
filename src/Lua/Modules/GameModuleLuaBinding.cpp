@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <variant>
 
 #include "AssetManager/AssetManager.h"
@@ -50,8 +51,8 @@ constexpr size_t kDefaultMaxDepth = 5;
 #ifndef OCTARINE_SHIPPED
 bool IsAllowedEnvVar(const std::string_view name) {
   constexpr std::array<std::string_view, 4> kAllowedPrefixes = {"OCT_", "OCTARINE_", "GAME_", "BOT_"};
-  return std::any_of(kAllowedPrefixes.begin(), kAllowedPrefixes.end(),
-                     [name](const std::string_view prefix) { return name.starts_with(prefix); });
+  return std::ranges::any_of(kAllowedPrefixes,
+                             [name](const std::string_view prefix) { return name.starts_with(prefix); });
 }
 
 std::string ReadEnvVar(const std::string& name) {
@@ -470,7 +471,7 @@ void BindWorldAndCamera(sol::state& lua, LuaBindingContext& ctx) {
   LuaSchemaRegistry::SetFunction(
       lua, "set_layer_y_sort",
       [&ctx](const int layer, const bool enabled, const sol::optional<float> bandPxOpt) -> bool {
-        if (layer < 0 || layer >= static_cast<int>(RenderQueue::kMaxConfiguredLayers)) return false;
+        if (layer < 0 || std::cmp_greater_equal(layer, RenderQueue::kMaxConfiguredLayers)) return false;
         auto* registry = ctx.GetRegistry();
         if (registry == nullptr) return false;
         auto* rq = registry->TryGet<RenderQueue>();
@@ -1330,7 +1331,7 @@ constexpr std::array<std::string_view, 19> kBuiltInSettingKeys = {"fullscreen",
 
 bool IsBuiltInSettingKey(std::string_view rawKey) {
   const std::string key = NormalizeBuiltInKey(rawKey);
-  return std::find(kBuiltInSettingKeys.begin(), kBuiltInSettingKeys.end(), key) != kBuiltInSettingKeys.end();
+  return std::ranges::find(kBuiltInSettingKeys, key) != kBuiltInSettingKeys.end();
 }
 
 bool TryGetBuiltInDefaultWindow(const octarine::UserSettings::BuiltInDefaults& d, const std::string& key,
@@ -1712,7 +1713,7 @@ void AppendUniqueDisplayMode(std::vector<DisplayModeRecord>& records, const SDL_
   if (m == nullptr || m->w <= 0 || m->h <= 0) return;
   const float hz = m->refresh_rate > 0.0F ? m->refresh_rate : 60.0F;
   const int hzInt = static_cast<int>(std::lround(hz));
-  const bool duplicate = std::any_of(records.begin(), records.end(), [&](const DisplayModeRecord& r) {
+  const bool duplicate = std::ranges::any_of(records, [&](const DisplayModeRecord& r) {
     return r.width == m->w && r.height == m->h && r.refreshHzRounded == hzInt;
   });
   if (!duplicate) {
@@ -1721,7 +1722,7 @@ void AppendUniqueDisplayMode(std::vector<DisplayModeRecord>& records, const SDL_
 }
 
 void SortDisplayModesDescending(std::vector<DisplayModeRecord>& records) {
-  std::sort(records.begin(), records.end(), [](const DisplayModeRecord& a, const DisplayModeRecord& b) {
+  std::ranges::sort(records, [](const DisplayModeRecord& a, const DisplayModeRecord& b) {
     if (a.width != b.width) return a.width > b.width;
     if (a.height != b.height) return a.height > b.height;
     return a.refreshRate > b.refreshRate;
@@ -1997,8 +1998,8 @@ void BindAudioSettings(sol::state& lua, LuaBindingContext& ctx) {
 
 bool IsSafeHttpsUrl(const std::string& url) {
   if (url.size() < 10 || url.size() > 2048) return false;
-  if (url.rfind("https://", 0) != 0) return false;
-  return std::none_of(url.begin(), url.end(), [](const char ch) {
+  if (!url.starts_with("https://")) return false;
+  return std::ranges::none_of(url, [](const char ch) {
     const auto byte = static_cast<unsigned char>(ch);
     return byte <= 0x20 || ch == 0x7f;
   });
@@ -2307,7 +2308,7 @@ std::string SerializeLuaTableToJson(const sol::table& tbl, const std::size_t dep
       entries.emplace_back(kv.first.as<std::string>(), kv.second);
     }
   }
-  std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::ranges::sort(entries, [](const auto& a, const auto& b) { return a.first < b.first; });
   std::string out = "{";
   for (std::size_t i = 0; i < entries.size(); ++i) {
     if (i > 0U) out.append(", ");

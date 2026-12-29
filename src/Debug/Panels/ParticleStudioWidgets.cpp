@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <utility>
 #include <vector>
 
 #include "imgui.h"
@@ -121,7 +122,7 @@ void EnsureSeededFloatCurve(std::vector<octarine::particles::FloatKeyframe>& key
     const float existingT = std::clamp(keys[0].t, 0.0F, 1.0F);
     const float secondT = (existingT < 0.5F) ? 1.0F : 0.0F;
     keys.push_back({secondT, keys[0].value});
-    std::sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) noexcept { return a.t < b.t; });
+    std::ranges::sort(keys, [](const auto& a, const auto& b) noexcept { return a.t < b.t; });
   }
 }
 
@@ -153,7 +154,7 @@ void EnsureSeededFloatCurve(std::vector<octarine::particles::FloatKeyframe>& key
   if (keys.size() >= kMaxCurveKeys) {
     return -1;
   }
-  const auto it = std::find_if(keys.begin(), keys.end(), [t](const auto& k) noexcept { return k.t > t; });
+  const auto it = std::ranges::find_if(keys, [t](const auto& k) noexcept { return k.t > t; });
   const int insertedIdx = static_cast<int>(std::distance(keys.begin(), it));
   keys.insert(it, {t, val});
   return insertedIdx;
@@ -215,7 +216,7 @@ void DrawCurveHandles(ImDrawList* drawList, const std::vector<octarine::particle
                       const int selectedIdx) {
   for (std::size_t i = 0U; i < keys.size(); ++i) {
     const ImVec2 pt = CurveToScreen(p0, size, keys[i].t, keys[i].value, minVal, maxVal);
-    const bool isSel = (static_cast<int>(i) == selectedIdx);
+    const bool isSel = std::cmp_equal(i, selectedIdx);
     const ImU32 fill = isSel ? IM_COL32(255, 206, 84, 255) : IM_COL32(235, 240, 250, 255);
     drawList->AddCircleFilled(pt, isSel ? 5.5F : 4.5F, fill);
     drawList->AddCircle(pt, isSel ? 5.5F : 4.5F, IM_COL32(20, 22, 28, 255), 0, 1.5F);
@@ -397,7 +398,7 @@ void DrawGradientStopMarkers(ImDrawList* drawList, const std::vector<octarine::p
   const float botY = topY + kGradientMarkerHeight - 2.0F;
   for (std::size_t i = 0U; i < stops.size(); ++i) {
     const float cx = p0.x + (std::clamp(stops[i].t, 0.0F, 1.0F) * barSize.x);
-    const bool isSel = (static_cast<int>(i) == selectedIdx);
+    const bool isSel = std::cmp_equal(i, selectedIdx);
     const ImVec2 tip{cx, topY};
     const ImVec2 left{cx - 5.5F, botY};
     const ImVec2 right{cx + 5.5F, botY};
@@ -417,7 +418,7 @@ void EnsureSeededGradient(std::vector<octarine::particles::ColorKeyframe>& stops
   if (stops.size() == 1U) {
     const float secondT = (stops[0].t < 0.5F) ? 1.0F : 0.0F;
     stops.push_back({secondT, stops[0].color});
-    std::sort(stops.begin(), stops.end(), [](const auto& a, const auto& b) noexcept { return a.t < b.t; });
+    std::ranges::sort(stops, [](const auto& a, const auto& b) noexcept { return a.t < b.t; });
   }
 }
 
@@ -473,7 +474,7 @@ void EnsureSeededGradient(std::vector<octarine::particles::ColorKeyframe>& stops
   EnsureSeededGradient(stops);
   const float newT = std::clamp((mouse.x - p0.x) / std::max(1.0F, barSize.x), 0.0F, 1.0F);
   const SDL_FColor sampled = SampleGradientColor(stops, interp, newT);
-  const auto it = std::find_if(stops.begin(), stops.end(), [newT](const auto& s) noexcept { return s.t > newT; });
+  const auto it = std::ranges::find_if(stops, [newT](const auto& s) noexcept { return s.t > newT; });
   selectedIdx = static_cast<int>(std::distance(stops.begin(), it));
   stops.insert(it, {newT, sampled});
   draggingIdx = selectedIdx;

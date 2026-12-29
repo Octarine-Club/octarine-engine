@@ -13,10 +13,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <numbers>
 #include <optional>
 #include <set>
 #include <sol/sol.hpp>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "AssetManager/AssetCatalog.h"
@@ -587,7 +589,7 @@ OCTARINE_TEST_SUITE(AssetPipelineTest) {
       }
       ++compared;
     }
-    Check(compared == static_cast<int>(catalog.Size()), "every catalog entry resolves through the pak");
+    Check(std::cmp_equal(compared, catalog.Size()), "every catalog entry resolves through the pak");
     Check(mismatch == 0, "every pak entry's bytes match the source file exactly");
 
     std::filesystem::remove_all(tmpDir, ec);
@@ -684,7 +686,7 @@ OCTARINE_TEST_SUITE(AssetPipelineTest) {
       std::vector<std::int16_t> samples(frames);
       for (std::uint32_t i = 0; i < frames; ++i) {
         const double t = static_cast<double>(i) / sampleRate;
-        const double v = amplitude * std::sin(2.0 * 3.14159265358979323846 * freq * t);
+        const double v = amplitude * std::sin(2.0 * std::numbers::pi * freq * t);
         samples[i] = static_cast<std::int16_t>(std::lrint(v * 32767.0));
       }
       // Hand-rolled minimal WAV writer mirroring AudioNormalizer's expected shape.

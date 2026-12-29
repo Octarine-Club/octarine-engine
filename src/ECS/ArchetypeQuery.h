@@ -180,7 +180,7 @@ class ArchetypeQuery {
     explicit BatchBarrier(size_t count) : remaining(count) {}
 
     void Signal() {
-      std::lock_guard<std::mutex> lk(mutex);
+      const std::scoped_lock lk(mutex);
       if (--remaining == 0) {
         cv.notify_one();
       }

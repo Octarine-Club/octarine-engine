@@ -45,7 +45,7 @@ struct DdaState {
 
 inline DdaState InitDda(const float x0, const float y0, const float dirX, const float dirY, const int32_t tileSize) {
   DdaState s;
-  const double ts = static_cast<double>(tileSize);
+  const auto ts = static_cast<double>(tileSize);
   s.tileX = WorldToGlobalTile(x0, tileSize);
   s.tileY = WorldToGlobalTile(y0, tileSize);
 
@@ -214,8 +214,8 @@ template <typename TileGetterFn>
     return result;
   }
 
-  const float dirX = static_cast<float>(dx / maxDistD);
-  const float dirY = static_cast<float>(dy / maxDistD);
+  const auto dirX = static_cast<float>(dx / maxDistD);
+  const auto dirY = static_cast<float>(dy / maxDistD);
   detail::DdaState dda = detail::InitDda(x0, y0, dirX, dirY, tileSize);
 
   constexpr int kMaxSteps = 4096;

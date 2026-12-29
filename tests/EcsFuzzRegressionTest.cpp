@@ -40,13 +40,11 @@ struct MoveOnlyTracked {
   std::unique_ptr<int> ptr;
   bool owns = false;
 
-  explicit MoveOnlyTracked(const int v = 0) : magic(kLiveMagic), ptr(std::make_unique<int>(v)), owns(true) {
-    ++live_count;
-  }
+  explicit MoveOnlyTracked(const int v = 0) : ptr(std::make_unique<int>(v)), owns(true) { ++live_count; }
   MoveOnlyTracked(const MoveOnlyTracked&) = delete;
   MoveOnlyTracked& operator=(const MoveOnlyTracked&) = delete;
 
-  MoveOnlyTracked(MoveOnlyTracked&& other) noexcept : magic(kLiveMagic), ptr(std::move(other.ptr)), owns(other.owns) {
+  MoveOnlyTracked(MoveOnlyTracked&& other) noexcept : ptr(std::move(other.ptr)), owns(other.owns) {
     if (other.magic != kLiveMagic) ++lifetime_violations;
     other.magic = kMovedMagic;
     other.owns = false;

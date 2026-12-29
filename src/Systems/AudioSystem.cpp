@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 
 #include "AssetManager/AssetManager.h"
 #include "Audio/AudioGainRegistry.h"
@@ -836,7 +837,7 @@ AudioSystem::Acquired AudioSystem::AcquireTrack(const AudioBus bus) {
     }
   }
 
-  if (static_cast<int>(state_->track_pool.size()) < state_->track_pool_max) {
+  if (std::cmp_less(state_->track_pool.size(), state_->track_pool_max)) {
     if (MIX_Track* track = MIX_CreateTrack(state_->mixer)) {
       TrackSlot slot{};
       slot.track = track;

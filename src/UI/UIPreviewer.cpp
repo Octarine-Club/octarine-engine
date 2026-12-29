@@ -158,13 +158,11 @@ bool ContainsFunctionValue(const sol::table& tbl, const int depth) {
     stack.pop_back();
     if (!cur.valid() || d > 2) continue;
     const sol::table raw = UnwrapObservableShallow(cur);
-    const bool found = std::any_of(raw.cbegin(), raw.cend(), [&](const auto& kv) {
-      const sol::object& v = kv.second;
+    for (const auto& [k, v] : raw) {
+      static_cast<void>(k);
       if (v.template is<sol::protected_function>()) return true;
       if (d < 2 && v.template is<sol::table>()) stack.emplace_back(v.template as<sol::table>(), d + 1);
-      return false;
-    });
-    if (found) return true;
+    }
   }
   return false;
 }
@@ -280,7 +278,7 @@ std::string MakeDisplayPath(const std::string& fullPath, const std::string& base
   const fs::path rel = fs::relative(fs::path(fullPath), fs::path(basePath), ec);
   if (!ec) {
     const std::string relStr = rel.generic_string();
-    if (!relStr.empty() && relStr.rfind("..", 0) != 0) {
+    if (!relStr.empty() && !relStr.starts_with("..")) {
       return relStr;
     }
   }

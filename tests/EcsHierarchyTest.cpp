@@ -17,7 +17,7 @@ using octarine::test::Check;
 
 namespace {
 bool ChildrenContain(const std::vector<Entity>& children, const Entity needle) {
-  return std::any_of(children.begin(), children.end(), [&](const Entity c) { return c.GetId() == needle.GetId(); });
+  return std::ranges::any_of(children, [&](const Entity c) { return c.GetId() == needle.GetId(); });
 }
 
 // Composition through a rotation is exact only up to float trig error, so positions that fall out

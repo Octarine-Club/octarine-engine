@@ -39,8 +39,7 @@ void DebugMenuRegistry::RegisterPanel(DebugPanelDescriptor descriptor) {
 }
 
 bool DebugMenuRegistry::UnregisterPanel(std::string_view id) {
-  const auto it =
-      std::find_if(panels_.begin(), panels_.end(), [id](const DebugPanelDescriptor& p) { return p.id == id; });
+  const auto it = std::ranges::find_if(panels_, [id](const DebugPanelDescriptor& p) { return p.id == id; });
   if (it == panels_.end()) return false;
   persisted_open_states_[it->id] = it->isOpen;
   panels_.erase(it);
@@ -49,14 +48,12 @@ bool DebugMenuRegistry::UnregisterPanel(std::string_view id) {
 }
 
 DebugPanelDescriptor* DebugMenuRegistry::FindPanel(std::string_view id) {
-  const auto it =
-      std::find_if(panels_.begin(), panels_.end(), [id](const DebugPanelDescriptor& p) { return p.id == id; });
+  const auto it = std::ranges::find_if(panels_, [id](const DebugPanelDescriptor& p) { return p.id == id; });
   return it != panels_.end() ? &(*it) : nullptr;
 }
 
 const DebugPanelDescriptor* DebugMenuRegistry::FindPanel(std::string_view id) const {
-  const auto it =
-      std::find_if(panels_.begin(), panels_.end(), [id](const DebugPanelDescriptor& p) { return p.id == id; });
+  const auto it = std::ranges::find_if(panels_, [id](const DebugPanelDescriptor& p) { return p.id == id; });
   return it != panels_.end() ? &(*it) : nullptr;
 }
 
@@ -146,8 +143,8 @@ void DebugMenuRegistry::RebuildCustomCategories() {
   custom_categories_.clear();
   const auto maybeAdd = [&](const std::string& cat) {
     if (cat.empty()) return;
-    if (std::find(std::begin(kBuiltIns), std::end(kBuiltIns), cat) != std::end(kBuiltIns)) return;
-    if (std::find(custom_categories_.begin(), custom_categories_.end(), cat) == custom_categories_.end()) {
+    if (std::ranges::find(kBuiltIns, cat) != std::end(kBuiltIns)) return;
+    if (std::ranges::find(custom_categories_, cat) == custom_categories_.end()) {
       custom_categories_.push_back(cat);
     }
   };
@@ -157,8 +154,7 @@ void DebugMenuRegistry::RebuildCustomCategories() {
 }
 
 void DebugMenuRegistry::RegisterWatch(std::string_view label, std::function<std::string()> formatter, bool isLuaOwned) {
-  const auto it = std::find_if(watches_.begin(), watches_.end(),
-                               [label](const DebugWatchDescriptor& w) { return w.label == label; });
+  const auto it = std::ranges::find_if(watches_, [label](const DebugWatchDescriptor& w) { return w.label == label; });
   if (it != watches_.end()) {
     it->isLuaOwned = isLuaOwned;
     it->valueFormatter = std::move(formatter);
@@ -172,8 +168,7 @@ void DebugMenuRegistry::RegisterWatch(std::string_view label, std::function<std:
 }
 
 bool DebugMenuRegistry::UnregisterWatch(std::string_view label) {
-  const auto it = std::find_if(watches_.begin(), watches_.end(),
-                               [label](const DebugWatchDescriptor& w) { return w.label == label; });
+  const auto it = std::ranges::find_if(watches_, [label](const DebugWatchDescriptor& w) { return w.label == label; });
   if (it == watches_.end()) return false;
   watches_.erase(it);
   return true;

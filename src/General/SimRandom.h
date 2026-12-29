@@ -26,7 +26,7 @@ inline uint32_t NextU32() { return static_cast<uint32_t>(Engine()()); }
 inline float Float01() {
   constexpr int kDigits = std::numeric_limits<decltype(NextU32())>::digits;
   static_assert(kDigits >= 24, "SimRandom generator width must be at least 24 bits");
-  constexpr unsigned int kShift = static_cast<unsigned int>(kDigits - 24);
+  constexpr auto kShift = static_cast<unsigned int>(kDigits - 24);
   constexpr float kInvTwoTo24 = 1.0F / 16777216.0F;
   return static_cast<float>(NextU32() >> kShift) * kInvTwoTo24;
 }

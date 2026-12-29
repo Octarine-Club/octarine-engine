@@ -15,10 +15,10 @@ struct LuaBinding<AudioListenerComponent> {
     using namespace LuaComponentHelpers;
     if (!data.is<sol::table>()) return {};
     const auto t = data.as<sol::table>();
-    const float maxDistance = SafeGetOptionalValue<float>(t, "max_distance", 1000.0f);
-    const float rolloff = SafeGetOptionalValue<float>(t, "rolloff", 1.0f);
-    const float dopplerFactor = SafeGetOptionalValue<float>(t, "doppler_factor", 1.0f);
-    const float speedOfSound = SafeGetOptionalValue<float>(t, "speed_of_sound", 343.0f);
+    const auto maxDistance = SafeGetOptionalValue<float>(t, "max_distance", 1000.0f);
+    const auto rolloff = SafeGetOptionalValue<float>(t, "rolloff", 1.0f);
+    const auto dopplerFactor = SafeGetOptionalValue<float>(t, "doppler_factor", 1.0f);
+    const auto speedOfSound = SafeGetOptionalValue<float>(t, "speed_of_sound", 343.0f);
     return AudioListenerComponent(maxDistance, rolloff, dopplerFactor, speedOfSound);
   }
 

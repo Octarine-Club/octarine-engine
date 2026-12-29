@@ -76,18 +76,18 @@ class ScopedTimer {
 class ProfilingAccumulator {
  public:
   static void Add(const std::string& timerName, const long long duration_microseconds) {
-    std::lock_guard lock(s_mutex);
+    std::scoped_lock lock(s_mutex);
     s_accumulated_times[timerName] += duration_microseconds;
   }
 
   static void Reset() {
-    std::lock_guard lock(s_mutex);
+    std::scoped_lock lock(s_mutex);
     s_accumulated_times.clear();
     s_start_ticks = std::chrono::high_resolution_clock::now().time_since_epoch().count();
   }
 
   static void Report(const std::string& reportName) {
-    std::lock_guard lock(s_mutex);
+    std::scoped_lock lock(s_mutex);
     const std::string header = "--- Accumulated Performance Report: " + reportName + " ---";
     Logger::Info(header);
     const auto start = std::chrono::time_point<std::chrono::high_resolution_clock>(
@@ -102,7 +102,7 @@ class ProfilingAccumulator {
   }
 
   static std::map<std::string, long long> GetAccumulatedTimes() {
-    std::lock_guard lock(s_mutex);
+    std::scoped_lock lock(s_mutex);
     std::map<std::string, long long> result;
     for (const auto& [name, total_duration] : s_accumulated_times) {
       result[name] = total_duration.load();
@@ -111,7 +111,7 @@ class ProfilingAccumulator {
   }
 
   static void Clear() {
-    std::lock_guard lock(s_mutex);
+    std::scoped_lock lock(s_mutex);
     s_accumulated_times.clear();
   }
 
@@ -179,7 +179,7 @@ class PerfCounters {
  public:
   static std::atomic<long long>* GetOrCreate(const std::string& name) {
     {
-      std::lock_guard lock(s_mutex);
+      std::scoped_lock lock(s_mutex);
       if (const auto it = s_counters.find(name); it != s_counters.end()) {
         return it->second.get();
       }
@@ -202,19 +202,19 @@ class PerfCounters {
   // accumulated values are per-frame, while pointer handles cached by hot-path callers stay
   // valid across frames.
   static void ResetValues() {
-    std::lock_guard lock(s_mutex);
+    std::scoped_lock lock(s_mutex);
     for (const auto& [name, counter] : s_counters) {
       counter->store(0, std::memory_order_relaxed);
     }
   }
 
   static void Clear() {
-    std::lock_guard lock(s_mutex);
+    std::scoped_lock lock(s_mutex);
     s_counters.clear();
   }
 
   static std::map<std::string, long long> GetCounters() {
-    std::lock_guard lock(s_mutex);
+    std::scoped_lock lock(s_mutex);
     std::map<std::string, long long> result;
     for (const auto& [name, counter] : s_counters) {
       result[name] = counter->load(std::memory_order_relaxed);
@@ -225,7 +225,7 @@ class PerfCounters {
   // Emit each counter as `COUNTER: name: value` on the logger. Intended to be called once per
   // frame so bench output gets the same per-frame granularity as `TIMER:` lines.
   static void Report() {
-    std::lock_guard lock(s_mutex);
+    std::scoped_lock lock(s_mutex);
     for (const auto& [name, counter] : s_counters) {
       Logger::Info("COUNTER: " + name + ": " + std::to_string(counter->load(std::memory_order_relaxed)));
     }

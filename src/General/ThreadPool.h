@@ -60,7 +60,7 @@ class ThreadPool {
       std::condition_variable cv;
       explicit Barrier(size_t n) : remaining(n) {}
       void Signal() {
-        std::lock_guard<std::mutex> lk(mutex);
+        std::scoped_lock lk(mutex);
         if (--remaining == 0) cv.notify_one();
       }
       void Wait() {
@@ -98,7 +98,7 @@ class ThreadPool {
 
   void Submit(std::function<void()> task) {
     {
-      std::lock_guard<std::mutex> lk(jobs_mutex_);
+      std::scoped_lock lk(jobs_mutex_);
       EnsureCapacityLocked(1);
       EnqueueLocked(std::move(task));
     }
@@ -109,7 +109,7 @@ class ThreadPool {
   void SubmitBatch(const size_t taskCount, TaskFactory&& factory) {
     if (taskCount == 0) return;
     {
-      std::lock_guard<std::mutex> lk(jobs_mutex_);
+      std::scoped_lock lk(jobs_mutex_);
       EnsureCapacityLocked(taskCount);
       for (size_t i = 0; i < taskCount; ++i) {
         EnqueueLocked(factory(i));
@@ -129,7 +129,7 @@ class ThreadPool {
 
   ~ThreadPool() {
     {
-      std::lock_guard<std::mutex> lk(jobs_mutex_);
+      std::scoped_lock lk(jobs_mutex_);
       stop_ = true;
     }
     jobs_cv_.notify_all();

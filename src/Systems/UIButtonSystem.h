@@ -9,6 +9,7 @@
 #include <optional>
 #include <sol/sol.hpp>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -196,7 +197,7 @@ class UIButtonSystem {
     for (std::size_t i = 0; i < dd.options.size(); ++i) {
       const Entity itemEnt = dd.options[i].itemEntity;
       if (registry_->IsAlive(itemEnt) && registry_->HasComponent<UIFocusComponent>(itemEnt)) {
-        registry_->GetComponent<UIFocusComponent>(itemEnt).isChecked = (static_cast<int>(i) == index);
+        registry_->GetComponent<UIFocusComponent>(itemEnt).isChecked = std::cmp_equal(i, index);
       }
     }
     if (registry_->IsAlive(dd.labelEntity) && registry_->HasComponent<TextLabelComponent>(dd.labelEntity)) {
@@ -553,8 +554,7 @@ class UIButtonSystem {
       }
     });
     if (candidates.empty()) return false;
-    std::stable_sort(candidates.begin(), candidates.end(),
-                     [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::ranges::stable_sort(candidates, [](const auto& a, const auto& b) { return a.first < b.first; });
 
     const Entity current = GetFocusedEntity();
     size_t nextIdx = 0;

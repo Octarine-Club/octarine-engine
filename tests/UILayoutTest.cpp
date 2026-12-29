@@ -3387,7 +3387,7 @@ void TestUiPreviewerHeadlessGameCliCaptureAndDispatch() {
     game2->StepTicks(1);
     Check(std::filesystem::exists(panelPngPath) && HasPngMagicHeader(panelPngPath),
           "paused UI preview + RequestCapture wrote lossless PNG");
-    Check(p2 != nullptr && p2->LastCaptureStatus().find("Saved ") == 0,
+    Check(p2 != nullptr && p2->LastCaptureStatus().starts_with("Saved "),
           "RequestCapture updated LastCaptureStatus cleanly");
     game2->Destroy();
   }

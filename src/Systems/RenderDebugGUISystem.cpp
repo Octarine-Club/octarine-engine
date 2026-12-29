@@ -354,7 +354,7 @@ bool IsToastFresh(const Logger::ScriptError& error) {
 
 bool RenderDebugGUISystem::HasActiveScriptErrorToast() {
   const auto errors = Logger::RecentScriptErrors();
-  return std::any_of(errors.begin(), errors.end(), [](const Logger::ScriptError& e) { return IsToastFresh(e); });
+  return std::ranges::any_of(errors, [](const Logger::ScriptError& e) { return IsToastFresh(e); });
 }
 
 void RenderDebugGUISystem::ScriptErrorToastWindow() {
@@ -371,7 +371,7 @@ void RenderDebugGUISystem::ScriptErrorToastWindow() {
                                  viewport->WorkPos.y + viewport->WorkSize.y - kMargin),
                           ImGuiCond_Always, ImVec2(1.0f, 1.0f));
   ImGui::SetNextWindowBgAlpha(kToastBgAlpha);
-  constexpr ImGuiWindowFlags kFlags = static_cast<ImGuiWindowFlags>(
+  constexpr auto kFlags = static_cast<ImGuiWindowFlags>(
       static_cast<unsigned int>(ImGuiWindowFlags_NoDecoration) | static_cast<unsigned int>(ImGuiWindowFlags_NoMove) |
       static_cast<unsigned int>(ImGuiWindowFlags_NoSavedSettings) |
       static_cast<unsigned int>(ImGuiWindowFlags_NoFocusOnAppearing) |

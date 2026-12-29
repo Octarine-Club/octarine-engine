@@ -73,8 +73,8 @@ class DevListenServer {
   // any thread; idempotent.
   void Stop();
 
-  bool IsRunning() const;
-  std::uint16_t BoundPort() const;
+  [[nodiscard]] bool IsRunning() const;
+  [[nodiscard]] std::uint16_t BoundPort() const;
 
   // Install the main-thread handler for engine-mutating ops. Call before Start() (or any time;
   // commands park until a handler exists). Without one, parked ops reply with an error frame.

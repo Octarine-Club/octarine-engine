@@ -9,6 +9,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <numbers>
 #include <sol/sol.hpp>
 #include <string>
 
@@ -777,13 +778,13 @@ OCTARINE_TEST_SUITE(LuaBehaviorTest) {
           "reading rotation.value back gives 90, not the stored radians");
 
     const auto degTable = lua.script("return { value = 180 }");
-    Check(std::fabs(LuaBinding<RotationComponent>::fromLua(degTable).value - 3.1415927F) < 1e-4F,
+    Check(std::fabs(LuaBinding<RotationComponent>::fromLua(degTable).value - std::numbers::pi_v<float>) < 1e-4F,
           "component table value=180 stores pi radians in degrees mode");
 
     // Radians mode is opt-in via AngleUnit=radians and must leave authored values untouched.
     octarine::AngleUnits::Set(octarine::AngleUnit::Radians);
     const auto radTable = lua.script("return { value = 3.1415927 }");
-    Check(std::fabs(LuaBinding<RotationComponent>::fromLua(radTable).value - 3.1415927F) < 1e-4F,
+    Check(std::fabs(LuaBinding<RotationComponent>::fromLua(radTable).value - std::numbers::pi_v<float>) < 1e-4F,
           "radians mode stores the authored value unchanged");
     Check(RunLua(lua, "set_rotation(angle_entity, 1.5707964)"), "set_rotation runs in radians mode");
     Check(std::fabs(reg->GetComponent<RotationComponent>(e).value - 1.5707964F) < 1e-4F,

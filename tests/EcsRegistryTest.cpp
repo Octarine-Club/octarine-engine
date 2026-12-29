@@ -638,7 +638,7 @@ OCTARINE_TEST_SUITE(EcsRegistryTest) {
           "TryGetComponentPtr returns null when entity lacks component");
 
     registry.AddComponent(e, Position{4.0f, 5.0f});
-    Position* posPtr = registry.TryGetComponentPtr<Position>(e);
+    auto* posPtr = registry.TryGetComponentPtr<Position>(e);
     Check(posPtr != nullptr && posPtr->x == 4.0f && posPtr->y == 5.0f,
           "TryGetComponentPtr returns pointer to live component");
     if (posPtr != nullptr) {
@@ -653,7 +653,7 @@ OCTARINE_TEST_SUITE(EcsRegistryTest) {
 
     Check(constReg.TryGet<SingletonTag>() == nullptr, "TryGet returns null before Set");
     registry.Set<SingletonTag>(SingletonTag{77});
-    const SingletonTag* tagPtr = constReg.TryGet<SingletonTag>();
+    const auto* tagPtr = constReg.TryGet<SingletonTag>();
     Check(tagPtr != nullptr && tagPtr->value == 77, "TryGet returns pointer to Set singleton");
     registry.ValidateInvariants();
   }

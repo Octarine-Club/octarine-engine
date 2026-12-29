@@ -321,13 +321,13 @@ void ParticleEffectRegistry::BakeFloatLut(const std::vector<FloatKeyframe>& keys
       out.FillConstant(defaultValue);
       return;
     }
-    if (!std::is_sorted(sorted.begin(), sorted.end(), byTime)) {
-      std::stable_sort(sorted.begin(), sorted.end(), byTime);
+    if (!std::ranges::is_sorted(sorted, byTime)) {
+      std::ranges::stable_sort(sorted, byTime);
     }
     src = &sorted;
-  } else if (!std::is_sorted(keys.begin(), keys.end(), byTime)) {
+  } else if (!std::ranges::is_sorted(keys, byTime)) {
     sorted = keys;
-    std::stable_sort(sorted.begin(), sorted.end(), byTime);
+    std::ranges::stable_sort(sorted, byTime);
     src = &sorted;
   }
   const float invMax = 1.0F / static_cast<float>(kLutLastIndex);
@@ -361,13 +361,13 @@ void ParticleEffectRegistry::BakeColorLut(const std::vector<ColorKeyframe>& keys
       out.FillConstant(SDL_FColor{1.0F, 1.0F, 1.0F, 1.0F});
       return;
     }
-    if (!std::is_sorted(sorted.begin(), sorted.end(), byTime)) {
-      std::stable_sort(sorted.begin(), sorted.end(), byTime);
+    if (!std::ranges::is_sorted(sorted, byTime)) {
+      std::ranges::stable_sort(sorted, byTime);
     }
     src = &sorted;
-  } else if (!std::is_sorted(keys.begin(), keys.end(), byTime)) {
+  } else if (!std::ranges::is_sorted(keys, byTime)) {
     sorted = keys;
-    std::stable_sort(sorted.begin(), sorted.end(), byTime);
+    std::ranges::stable_sort(sorted, byTime);
     src = &sorted;
   }
   const float invMax = 1.0F / static_cast<float>(kLutLastIndex);

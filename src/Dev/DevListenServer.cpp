@@ -210,7 +210,7 @@ namespace {
 void ParkAndReply(socket_t cs, ListenerContext& ctx, OpCode op, std::vector<char> body) {
   auto slot = std::make_shared<ReplySlot>();
   {
-    std::lock_guard<std::mutex> lk(ctx.queue_mutex);
+    std::scoped_lock lk(ctx.queue_mutex);
     ctx.queue.push_back(PendingCommand{op, std::move(body), slot});
   }
   std::unique_lock<std::mutex> lk(slot->m);
@@ -306,7 +306,7 @@ void DevListenServer::Pump() {
 
   std::deque<PendingCommand> batch;
   {
-    std::lock_guard<std::mutex> lk(impl_->queue_mutex);
+    std::scoped_lock lk(impl_->queue_mutex);
     batch.swap(impl_->queue);
   }
 
@@ -321,7 +321,7 @@ void DevListenServer::Pump() {
     }
 
     {
-      std::lock_guard<std::mutex> lk(cmd.slot->m);
+      std::scoped_lock lk(cmd.slot->m);
       cmd.slot->reply_op = reply_op;
       cmd.slot->reply_body = std::move(reply_body);
       cmd.slot->done = true;

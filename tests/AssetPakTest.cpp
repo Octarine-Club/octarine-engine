@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <numbers>
 #include <random>
 #include <string>
 #include <thread>
@@ -86,7 +87,7 @@ void WriteSyntheticWav(const std::filesystem::path& path, const std::uint32_t sa
   std::vector<std::int16_t> samples(frames);
   for (std::uint32_t i = 0; i < frames; ++i) {
     const double t = static_cast<double>(i) / static_cast<double>(sampleRate);
-    const double v = 0.25 * std::sin(2.0 * 3.14159265358979323846 * 440.0 * t);
+    const double v = 0.25 * std::sin(2.0 * std::numbers::pi * 440.0 * t);
     samples[i] = static_cast<std::int16_t>(std::lrint(v * 32767.0));
   }
   const auto dataBytes = static_cast<std::uint32_t>(samples.size() * sizeof(std::int16_t));

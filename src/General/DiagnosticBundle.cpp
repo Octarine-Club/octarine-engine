@@ -92,7 +92,7 @@ void ReplaceEnvHome(std::string& text, const char* envName, const bool caseInsen
   text = ReplaceAll(text, trimmed, kHomePlaceholder, caseInsensitive);
 
   std::string forwardSlash = trimmed;
-  std::replace(forwardSlash.begin(), forwardSlash.end(), '\\', '/');
+  std::ranges::replace(forwardSlash, '\\', '/');
   if (forwardSlash != trimmed) {
     text = ReplaceAll(text, forwardSlash, kHomePlaceholder, caseInsensitive);
   }
@@ -156,8 +156,7 @@ std::string ScrubPathPatterns(std::string_view text) {
 
 std::string ToLowerAscii(std::string_view sv) {
   std::string out(sv);
-  std::transform(out.begin(), out.end(), out.begin(),
-                 [](const unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+  std::ranges::transform(out, out.begin(), [](const unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
   return out;
 }
 
@@ -233,7 +232,7 @@ std::vector<std::filesystem::path> CollectNewestFiles(const std::filesystem::pat
     const auto mtime = std::filesystem::last_write_time(entry.path(), itemEc);
     items.emplace_back(itemEc ? std::filesystem::file_time_type::min() : mtime, entry.path());
   }
-  std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) {
+  std::ranges::sort(items, [](const auto& a, const auto& b) {
     if (a.first != b.first) return a.first > b.first;
     return PathToUtf8(a.second.filename()) < PathToUtf8(b.second.filename());
   });

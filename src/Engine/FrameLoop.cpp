@@ -287,7 +287,7 @@ bool ValidateSafeScreenshotSubpath(const std::string& relativeSubpath, std::stri
   }
 
   outNormalized = relativeSubpath;
-  std::replace(outNormalized.begin(), outNormalized.end(), '\\', '/');
+  std::ranges::replace(outNormalized, '\\', '/');
   if (outNormalized.front() == '/' || outNormalized.back() == '/') {
     return false;
   }

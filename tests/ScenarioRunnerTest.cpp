@@ -53,7 +53,7 @@ class HeadlessScenarioRunner {
   }
 
   Registry& GetRegistry() { return registry_; }
-  const std::vector<uint64_t>& GetHashes() const { return hashes_; }
+  [[nodiscard]] const std::vector<uint64_t>& GetHashes() const { return hashes_; }
 
  private:
   Registry registry_;

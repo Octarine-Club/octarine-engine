@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <numbers>
 
 #include "Components/CameraComponents.h"
 #include "ECS/Registry.h"
@@ -22,7 +23,7 @@ namespace {
 
 constexpr float kMinVisibleSizePx = 0.01F;
 constexpr float kMinAlpha = 0.001F;
-constexpr float kSqrtTwo = 1.4142136F;
+constexpr float kSqrtTwo = std::numbers::sqrt2_v<float>;
 constexpr float kMinSpeedSq = 1e-6F;
 constexpr float kShadowAspect = 0.5F;
 constexpr float kShadowHeightFalloff = 0.01F;
@@ -348,7 +349,7 @@ void BuildSortedBlockRefs(const ParticleWorld& world, const ParticleRenderOption
       refs.push_back(bodyRef);
     }
   }
-  std::sort(refs.begin(), refs.end(), CompareRenderBlockRefs);
+  std::ranges::sort(refs, CompareRenderBlockRefs);
 }
 
 struct BlockEmitContext {

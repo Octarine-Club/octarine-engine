@@ -124,10 +124,9 @@ struct ParticleStudioState {
   if (needle.empty()) {
     return true;
   }
-  const auto it = std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(), [](char a, char b) {
-    return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
-  });
-  return it != haystack.end();
+  return !std::ranges::search(haystack, needle, [](char a, char b) {
+            return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+          }).empty();
 }
 
 [[nodiscard]] std::string NormalizePathKey(const std::string_view rawPath) {
@@ -573,7 +572,7 @@ void DrawEffectBrowserPane(Registry& registry, octarine::particles::ParticleWorl
       entries.emplace_back(std::string(name), id);
     }
   }
-  std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::ranges::sort(entries, [](const auto& a, const auto& b) { return a.first < b.first; });
 
   for (const auto& [name, id] : entries) {
     const auto* auth = world.Effects().GetAuthoring(id);

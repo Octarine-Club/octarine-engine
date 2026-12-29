@@ -51,7 +51,7 @@ std::atomic<std::uint64_t> g_error_sequence{0};
 void PushHistory(const Logger::LogLevel level, const bool isLua, std::string text) {
   // Cap history to prevent unbounded growth from per-frame logging.
   constexpr size_t kMaxHistory = 1000;
-  std::lock_guard<std::mutex> lock(g_history_mutex);
+  std::scoped_lock lock(g_history_mutex);
   if (g_history.size() >= kMaxHistory) {
     g_history.pop_front();
   }
@@ -61,8 +61,8 @@ void PushHistory(const Logger::LogLevel level, const bool isLua, std::string tex
 
 // Parses log level string, returning spdlog::level::n_levels on invalid input.
 spdlog::level::level_enum ParseLevelName(std::string name) {
-  std::transform(name.begin(), name.end(), name.begin(),
-                 [](const unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+  std::ranges::transform(name, name.begin(),
+                         [](const unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
   if (name == "trace") return spdlog::level::trace;
   if (name == "debug") return spdlog::level::debug;
   if (name == "info") return spdlog::level::info;
@@ -85,7 +85,7 @@ spdlog::level::level_enum ResolveDefaultLevel() {
 }
 
 std::shared_ptr<spdlog::logger> ActiveMainLogger() {
-  std::lock_guard<std::mutex> lock(g_logger_mutex);
+  std::scoped_lock lock(g_logger_mutex);
   if (g_main_logger) {
     return g_main_logger;
   }
@@ -93,7 +93,7 @@ std::shared_ptr<spdlog::logger> ActiveMainLogger() {
 }
 
 std::shared_ptr<spdlog::logger> ActiveLuaLogger() {
-  std::lock_guard<std::mutex> lock(g_logger_mutex);
+  std::scoped_lock lock(g_logger_mutex);
   if (g_lua_logger) {
     return g_lua_logger;
   }
@@ -143,7 +143,7 @@ void DropExistingLoggersLocked() {
 }  // namespace
 
 void Logger::Init() {
-  std::lock_guard<std::mutex> lock(g_logger_mutex);
+  std::scoped_lock lock(g_logger_mutex);
   DropExistingLoggersLocked();
 
 #if defined(__ANDROID__)
@@ -215,7 +215,7 @@ bool Logger::AttachFileSink(const std::string& saveDataPath, const std::size_t m
 
   fileSink->set_pattern(kFileSinkPattern);
 
-  std::lock_guard<std::mutex> lock(g_logger_mutex);
+  std::scoped_lock lock(g_logger_mutex);
   const auto currentLoggerLevel = g_main_logger ? g_main_logger->level() : spdlog::level::info;
   fileSink->set_level(std::min(currentLoggerLevel, spdlog::level::info));
 
@@ -250,7 +250,7 @@ bool Logger::AttachFileSink(const std::string& saveDataPath, const std::size_t m
 }
 
 std::string Logger::GetLogFilePath() {
-  std::lock_guard<std::mutex> lock(g_logger_mutex);
+  std::scoped_lock lock(g_logger_mutex);
   return g_log_file_path;
 }
 
@@ -258,7 +258,7 @@ void Logger::Flush() {
   std::shared_ptr<spdlog::logger> mainLogger;
   std::shared_ptr<spdlog::logger> luaLogger;
   {
-    std::lock_guard<std::mutex> lock(g_logger_mutex);
+    std::scoped_lock lock(g_logger_mutex);
     mainLogger = g_main_logger;
     luaLogger = g_lua_logger;
   }
@@ -271,7 +271,7 @@ void Logger::Flush() {
 }
 
 void Logger::Shutdown() {
-  std::lock_guard<std::mutex> lock(g_logger_mutex);
+  std::scoped_lock lock(g_logger_mutex);
   DropExistingLoggersLocked();
 }
 
@@ -282,7 +282,7 @@ void Logger::SetLevel(const std::string& level) {
                  "' - expected trace|debug|info|warn|error|critical|off. Keeping current.");
     return;
   }
-  std::lock_guard<std::mutex> lock(g_logger_mutex);
+  std::scoped_lock lock(g_logger_mutex);
   if (g_main_logger) {
     g_main_logger->set_level(parsed);
   }
@@ -307,7 +307,7 @@ void Logger::SetStdoutLevel(const std::string& level) {
                  "' - expected trace|debug|info|warn|error|critical|off. Keeping current.");
     return;
   }
-  std::lock_guard<std::mutex> lock(g_logger_mutex);
+  std::scoped_lock lock(g_logger_mutex);
   if (g_main_stdout_sink) {
     g_main_stdout_sink->set_level(parsed);
   }
@@ -372,7 +372,7 @@ void Logger::ErrorLua(const std::string& message) {
   }
   // Cap toast history ring buffer.
   constexpr size_t kMaxScriptErrors = 8;
-  std::lock_guard<std::mutex> lock(g_history_mutex);
+  std::scoped_lock lock(g_history_mutex);
   g_script_errors.push_back({++g_script_error_sequence, message, std::chrono::steady_clock::now()});
   if (g_script_errors.size() > kMaxScriptErrors) {
     g_script_errors.erase(g_script_errors.begin());
@@ -402,7 +402,7 @@ void Logger::InfoLua(const std::string& message) {
 }
 
 std::vector<std::string> Logger::GetHistory() {
-  std::lock_guard<std::mutex> lock(g_history_mutex);
+  std::scoped_lock lock(g_history_mutex);
   std::vector<std::string> result;
   result.reserve(g_history.size());
   for (const auto& entry : g_history) {
@@ -412,26 +412,26 @@ std::vector<std::string> Logger::GetHistory() {
 }
 
 void Logger::ForEachHistory(const std::function<void(const std::string&)>& callback) {
-  std::lock_guard<std::mutex> lock(g_history_mutex);
+  std::scoped_lock lock(g_history_mutex);
   for (const auto& entry : g_history) {
     callback(entry.text);
   }
 }
 
 void Logger::ForEachHistoryEntry(const std::function<void(const HistoryEntry&)>& callback) {
-  std::lock_guard<std::mutex> lock(g_history_mutex);
+  std::scoped_lock lock(g_history_mutex);
   for (const auto& entry : g_history) {
     callback(entry);
   }
 }
 
 void Logger::ClearHistory() {
-  std::lock_guard<std::mutex> lock(g_history_mutex);
+  std::scoped_lock lock(g_history_mutex);
   g_history.clear();
 }
 
 std::vector<Logger::ScriptError> Logger::RecentScriptErrors() {
-  std::lock_guard<std::mutex> lock(g_history_mutex);
+  std::scoped_lock lock(g_history_mutex);
   return g_script_errors;
 }
 

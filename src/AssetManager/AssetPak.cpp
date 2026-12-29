@@ -111,12 +111,12 @@ std::shared_ptr<const AssetPak::MappedRegion> MapFileReadOnly(const std::string&
     return nullptr;
   }
 
-  if (fileSize.QuadPart < static_cast<LONGLONG>(sizeof(PakHeader))) {
+  if (std::cmp_less(fileSize.QuadPart, sizeof(PakHeader))) {
     ::CloseHandle(fileHandle);
     Logger::Error("AssetPak::Open: " + pakPath + " is shorter than pak header");
     return nullptr;
   }
-  if (static_cast<std::uint64_t>(fileSize.QuadPart) > std::numeric_limits<std::size_t>::max()) {
+  if (std::cmp_greater(fileSize.QuadPart, std::numeric_limits<std::size_t>::max())) {
     ::CloseHandle(fileHandle);
     Logger::Error("AssetPak::Open: " + pakPath + " exceeds addressable size");
     return nullptr;
@@ -165,12 +165,12 @@ std::shared_ptr<const AssetPak::MappedRegion> MapFileReadOnly(const std::string&
     Logger::Error("AssetPak::Open: " + pakPath + " is not a regular file");
     return nullptr;
   }
-  if (st.st_size < static_cast<off_t>(sizeof(PakHeader))) {
+  if (std::cmp_less(st.st_size, sizeof(PakHeader))) {
     ::close(fd);
     Logger::Error("AssetPak::Open: " + pakPath + " is shorter than pak header");
     return nullptr;
   }
-  if (static_cast<std::uint64_t>(st.st_size) > std::numeric_limits<std::size_t>::max()) {
+  if (std::cmp_greater(st.st_size, std::numeric_limits<std::size_t>::max())) {
     ::close(fd);
     Logger::Error("AssetPak::Open: " + pakPath + " exceeds addressable size");
     return nullptr;
@@ -233,7 +233,7 @@ Sint64 SDLCALL PakStreamSeek(void* userdata, Sint64 offset, SDL_IOWhence whence)
       nextPos = static_cast<Sint64>(ctx->entrySize) + offset;
       break;
   }
-  if (nextPos < 0 || nextPos > static_cast<Sint64>(ctx->entrySize)) {
+  if (nextPos < 0 || std::cmp_greater(nextPos, ctx->entrySize)) {
     SDL_SetError("PakStreamSeek: offset out of range");
     return -1;
   }
@@ -526,7 +526,7 @@ bool AssetPak::Pack(const AssetCatalog& catalog, const std::string& outPath, con
   for (const std::string& extraPath : extraFiles) {
     const std::string rel = MakeRelPath(extraPath, basePath);
     const uint64_t hash = octarine::crypto::HashPath(rel);
-    if (std::any_of(staged.begin(), staged.end(), [hash](const auto& s) { return s.pathHash == hash; })) {
+    if (std::ranges::any_of(staged, [hash](const auto& s) { return s.pathHash == hash; })) {
       continue;
     }
     std::string sourcePath = extraPath;

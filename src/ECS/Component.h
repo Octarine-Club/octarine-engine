@@ -283,7 +283,6 @@ class Archetype {
   explicit Archetype(const std::vector<ComponentInfo>& componentsInfo, const bool retainFirstChunk = false)
       : archetype_id_(Internal::GetNextArchetypeID()),
         component_infos_(componentsInfo),
-        chunk_capacity_(0),
         retain_first_chunk_(retainFirstChunk) {
     archetype_type_.reserve(component_infos_.size());
 
@@ -464,20 +463,20 @@ class Archetype {
   }
 
   template <typename T>
-  T* GetComponentArrayByIndex(const size_t chunkIndex, const size_t componentIndex) const noexcept {
+  [[nodiscard]] T* GetComponentArrayByIndex(const size_t chunkIndex, const size_t componentIndex) const noexcept {
     assert(chunkIndex < chunks_.size());
     assert(componentIndex < component_offsets_.size());
     return static_cast<T*>(chunks_[chunkIndex].GetComponentArray(component_offsets_[componentIndex]));
   }
 
   template <typename T>
-  T* GetComponentArrayByOffset(const size_t chunkIndex, const size_t byteOffset) const {
+  [[nodiscard]] T* GetComponentArrayByOffset(const size_t chunkIndex, const size_t byteOffset) const {
     assert(chunkIndex < chunks_.size());
     return static_cast<T*>(chunks_[chunkIndex].GetComponentArray(byteOffset));
   }
 
   template <typename T>
-  T* GetComponentArray(const size_t chunkIndex, const ComponentID componentId) const {
+  [[nodiscard]] T* GetComponentArray(const size_t chunkIndex, const ComponentID componentId) const {
     assert(chunkIndex < chunks_.size());
     const auto index = GetComponentIndex(componentId);
     assert(index != kInvalidComponentIndex);
@@ -628,7 +627,7 @@ class Archetype {
   std::vector<ComponentInfo> component_infos_;
   std::vector<size_t> component_offsets_;
   std::vector<Chunk> chunks_;
-  size_t chunk_capacity_;
+  size_t chunk_capacity_ = 0;
   size_t first_non_full_chunk_ = 0;
   bool retain_first_chunk_ = false;
 };

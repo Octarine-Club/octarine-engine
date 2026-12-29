@@ -382,8 +382,7 @@ std::string InjectMockControllerSnippets(const std::string_view serializedTableB
     }
     CollectPresetControllerEdits(body, rootEntries, snippets.presetControllerExprs, edits);
 
-    std::sort(edits.begin(), edits.end(),
-              [](const TextInsertEdit& a, const TextInsertEdit& b) { return a.pos > b.pos; });
+    std::ranges::sort(edits, [](const TextInsertEdit& a, const TextInsertEdit& b) { return a.pos > b.pos; });
     for (const auto& edit : edits) {
       body.insert(edit.pos, edit.text);
     }

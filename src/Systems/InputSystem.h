@@ -33,7 +33,7 @@ class AssetManager;
 // and script-installed callbacks with unsubscribe handles.
 class InputSystem {
  public:
-  InputSystem() : registry_(nullptr) {
+  InputSystem() {
     keyAliases_["ctrl"] = {"left ctrl", "right ctrl", "ctrl"};
     keyAliases_["shift"] = {"left shift", "right shift", "shift"};
     keyAliases_["alt"] = {"left alt", "right alt", "alt"};
@@ -48,8 +48,8 @@ class InputSystem {
 
   static std::string MakeKey(const std::string& key) {
     std::string lower = key;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::ranges::transform(lower, lower.begin(),
+                           [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return lower;
   }
 
@@ -353,7 +353,7 @@ class InputSystem {
     return std::ranges::any_of(it->second, pred);
   }
 
-  Registry* registry_;
+  Registry* registry_ = nullptr;
   EventBus* eventBus_ = nullptr;
   // One handle per SubscribeToEvents subscription; their destructors drop the bus callbacks when
   // this system is torn down, regardless of whether the bus outlives it.

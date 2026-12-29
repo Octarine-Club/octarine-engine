@@ -33,7 +33,7 @@ struct Channel {
       buffer[index] = T{std::forward<Args>(args)...};
       return;
     }
-    std::lock_guard<std::mutex> lock(overflow_mutex);
+    const std::scoped_lock lock(overflow_mutex);
     overflow_buffer.emplace_back(std::forward<Args>(args)...);
   }
 
@@ -46,7 +46,7 @@ struct Channel {
       }
     }
     if (current > buffer.size()) {
-      std::lock_guard<std::mutex> lock(overflow_mutex);
+      const std::scoped_lock lock(overflow_mutex);
       overflow_buffer.clear();
     }
     count.store(0, std::memory_order_release);

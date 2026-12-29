@@ -72,7 +72,7 @@ class EventCallback final : public IEventCallback {
   }
 };
 
-typedef std::list<std::unique_ptr<IEventCallback>> HandlerList;
+using HandlerList = std::list<std::unique_ptr<IEventCallback>>;
 
 class EventBus {
   // Dispatch table shared with SubscriptionHandles to safely decouple lifetimes.

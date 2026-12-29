@@ -7,6 +7,7 @@
 #include <fstream>
 #include <glm/glm.hpp>
 #include <limits>
+#include <numbers>
 #include <sol/sol.hpp>
 #include <string>
 #include <string_view>
@@ -520,7 +521,7 @@ void WriteSyntheticSineWav(const std::filesystem::path& wavPath, const std::uint
   writeU32(dataBytes);
   for (std::uint32_t i = 0; i < numSamples; ++i) {
     const double t = static_cast<double>(i) / static_cast<double>(sampleRate);
-    const double v = amplitude * std::sin(2.0 * 3.14159265358979323846 * 1000.0 * t);
+    const double v = amplitude * std::sin(2.0 * std::numbers::pi * 1000.0 * t);
     const auto s = static_cast<std::int16_t>(std::lrint(std::clamp(v, -1.0, 1.0) * 32767.0));
     out.write(reinterpret_cast<const char*>(&s), 2);
   }

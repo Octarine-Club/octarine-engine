@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <nlohmann/json.hpp>
+#include <utility>
 
 namespace {
 
@@ -27,7 +28,7 @@ bool ReadUint32Field(const nlohmann::json& obj, const char* key, const std::uint
   }
   if (it->is_number_integer()) {
     const auto v = it->get<std::int64_t>();
-    if (v >= 0 && v <= static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) {
+    if (std::in_range<std::uint32_t>(v)) {
       out = static_cast<std::uint32_t>(v);
       return true;
     }
