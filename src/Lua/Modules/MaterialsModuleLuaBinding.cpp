@@ -14,11 +14,15 @@
 #include "Game/EngineContext.h"
 #include "Game/GameConfig.h"
 #include "Lua/LuaBindingContext.h"
+#include "Lua/LuaSafeNumbers.h"
 #include "Lua/LuaSchemaRegistry.h"
 #include "Renderer/MaterialRegistry.h"
 #include "Renderer/RenderQueue.h"
 
 namespace {
+using octarine::lua_safe::ReadIntegralOr;
+using octarine::lua_safe::ReadOptIntegral;
+using octarine::lua_safe::SafeInt;
 using octarine::lua_schema::LuaSchemaRegistry;
 
 MaterialRegistry* EnsureMaterialRegistry(LuaBindingContext& ctx) {
@@ -70,14 +74,14 @@ void ApplyShaderOptionTable(const sol::table& t, ShaderLoadOptions& opts) {
   if (const auto p = t.get<sol::optional<std::string>>("path"); p.has_value() && !p->empty()) {
     opts.path = *p;
   }
-  if (const auto s = t.get<sol::optional<std::uint32_t>>("samplers"); s.has_value()) {
+  if (const auto s = ReadOptIntegral<std::uint32_t>(t, "samplers"); s.has_value()) {
     opts.numSamplers = std::max(1u, *s);
-  } else if (const auto ns = t.get<sol::optional<std::uint32_t>>("num_samplers"); ns.has_value()) {
+  } else if (const auto ns = ReadOptIntegral<std::uint32_t>(t, "num_samplers"); ns.has_value()) {
     opts.numSamplers = std::max(1u, *ns);
   }
-  if (const auto u = t.get<sol::optional<std::uint32_t>>("uniform_buffers"); u.has_value()) {
+  if (const auto u = ReadOptIntegral<std::uint32_t>(t, "uniform_buffers"); u.has_value()) {
     opts.numUniformBuffers = *u;
-  } else if (const auto nu = t.get<sol::optional<std::uint32_t>>("num_uniform_buffers"); nu.has_value()) {
+  } else if (const auto nu = ReadOptIntegral<std::uint32_t>(t, "num_uniform_buffers"); nu.has_value()) {
     opts.numUniformBuffers = *nu;
   }
   if (const auto ep = t.get<sol::optional<std::string>>("entrypoint"); ep.has_value()) {
@@ -256,11 +260,9 @@ int LuaCreateMaterial(LuaBindingContext& ctx, const sol::object& shaderIdOrHandl
   MaterialRegistry::MaterialId id = 0;
   if (shaderIdOrHandle.is<std::string>()) {
     id = matReg->CreateMaterial(shaderIdOrHandle.as<std::string>());
-  } else if (shaderIdOrHandle.is<int>()) {
-    const int h = shaderIdOrHandle.as<int>();
-    if (h > 0 && h <= 65535) {
-      id = matReg->CreateMaterial(static_cast<MaterialRegistry::ShaderHandle>(h));
-    }
+  } else if (const auto h = octarine::lua_safe::TryObjectToIntegral<int>(shaderIdOrHandle);
+             h.has_value() && *h > 0 && *h <= 65535) {
+    id = matReg->CreateMaterial(static_cast<MaterialRegistry::ShaderHandle>(*h));
   }
   ApplyCreateOptions(*matReg, id, opts);
   return static_cast<int>(id);
@@ -302,11 +304,9 @@ bool LuaReloadShader([[maybe_unused]] LuaBindingContext& ctx, [[maybe_unused]] c
   if (shaderIdOrHandle.is<std::string>()) {
     return matReg->ReloadShader(shaderIdOrHandle.as<std::string>());
   }
-  if (shaderIdOrHandle.is<int>()) {
-    const int h = shaderIdOrHandle.as<int>();
-    if (h > 0 && h <= 65535) {
-      return matReg->ReloadShader(static_cast<MaterialRegistry::ShaderHandle>(h));
-    }
+  if (const auto h = octarine::lua_safe::TryObjectToIntegral<int>(shaderIdOrHandle);
+      h.has_value() && *h > 0 && *h <= 65535) {
+    return matReg->ReloadShader(static_cast<MaterialRegistry::ShaderHandle>(*h));
   }
   return false;
 #endif
@@ -526,9 +526,10 @@ int LuaGetPostProcess(LuaBindingContext& ctx) {
   return 0;
 }
 
-void LuaSetWorldPostProcess(LuaBindingContext& ctx, const int materialId, const sol::optional<int>& maxLayerOpt) {
+void LuaSetWorldPostProcess(LuaBindingContext& ctx, const int materialId,
+                            const sol::optional<SafeInt<int>>& maxLayerOpt) {
   if (auto* matReg = EnsureMaterialRegistry(ctx)) {
-    const int maxLayer = std::max(0, maxLayerOpt.value_or(97));
+    const int maxLayer = std::max(0, maxLayerOpt.has_value() ? maxLayerOpt->value : 97);
     matReg->SetWorldPostProcess(ClampMaterialId(materialId), static_cast<unsigned int>(maxLayer));
   }
 }
@@ -549,11 +550,11 @@ void LuaSetBloom(LuaBindingContext& ctx, const sol::object& optsObj) {
   }
   const sol::table t = optsObj.as<sol::table>();
   MaterialRegistry::BloomConfig cfg{};
-  cfg.extractMat = ClampMaterialId(t.get_or("extract", 0));
-  cfg.blurHMat = ClampMaterialId(t.get_or("blur_h", 0));
-  cfg.blurVMat = ClampMaterialId(t.get_or("blur_v", 0));
-  cfg.compositeMat = ClampMaterialId(t.get_or("composite", 0));
-  cfg.maxWorldLayer = static_cast<unsigned int>(std::max(0, t.get_or("max_layer", 97)));
+  cfg.extractMat = ClampMaterialId(ReadIntegralOr<int>(t, "extract", 0));
+  cfg.blurHMat = ClampMaterialId(ReadIntegralOr<int>(t, "blur_h", 0));
+  cfg.blurVMat = ClampMaterialId(ReadIntegralOr<int>(t, "blur_v", 0));
+  cfg.compositeMat = ClampMaterialId(ReadIntegralOr<int>(t, "composite", 0));
+  cfg.maxWorldLayer = static_cast<unsigned int>(std::max(0, ReadIntegralOr<int>(t, "max_layer", 97)));
   const float rawScale = t.get_or("scale", 0.5F);
   cfg.resolutionScale = std::isfinite(rawScale) ? std::clamp(rawScale, 0.125F, 1.0F) : 0.5F;
   cfg.enabled = t.get_or("enabled", true);
@@ -576,7 +577,7 @@ void BindLayerAndPostProcessFunctions(sol::table& matTbl, LuaBindingContext& ctx
                                  [&ctx](const int materialId) { LuaSetPostProcess(ctx, materialId); });
   LuaSchemaRegistry::SetFunction(matTbl, "materials", "get_post_process", [&ctx]() { return LuaGetPostProcess(ctx); });
   LuaSchemaRegistry::SetFunction(matTbl, "materials", "set_world_post_process",
-                                 [&ctx](const int materialId, const sol::optional<int>& maxLayerOpt) {
+                                 [&ctx](const int materialId, const sol::optional<SafeInt<int>>& maxLayerOpt) {
                                    LuaSetWorldPostProcess(ctx, materialId, maxLayerOpt);
                                  });
   LuaSchemaRegistry::SetFunction(matTbl, "materials", "get_world_post_process",

@@ -1131,7 +1131,7 @@ void TilemapSystem::SubmitChunkRenderCommands(Registry& registry, RenderQueue& r
   RefreshTemplateTextureCache(assetManager);
   const auto chunkPxW = static_cast<float>(GetChunkPixelWidth());
   const auto chunkPxH = static_cast<float>(GetChunkPixelHeight());
-  const auto cullMargin = static_cast<float>(project_data_.tileSize * 2);
+  const auto cullMargin = static_cast<float>(project_data_.tileSize) * 2.0f;
 
   TilemapSnapTransform snapXform{};
   snapXform.camX = static_cast<double>(camX);

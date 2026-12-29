@@ -1,11 +1,14 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <sol/sol.hpp>
 #include <string>
+#include <type_traits>
 
 #include "General/Color.h"
+#include "Lua/LuaSafeNumbers.h"
 
 namespace LuaComponentHelpers {
 inline glm::vec2 SafeGetVec2(const sol::table& parentTable, const std::string& key, float defaultX = 0.0f,
@@ -24,17 +27,25 @@ inline octarine::Color SafeGetColor(const sol::table& parentTable, const std::st
   octarine::Color result{defaultR, defaultG, defaultB, defaultA};
   if (sol::optional<sol::table> vecTableOpt = parentTable[key]; vecTableOpt && vecTableOpt.value().valid()) {
     sol::table& vecTable = vecTableOpt.value();
-    result.r = vecTable["r"].get_or(defaultR);
-    result.g = vecTable["g"].get_or(defaultG);
-    result.b = vecTable["b"].get_or(defaultB);
-    result.a = vecTable["a"].get_or(defaultA);
+    auto readChannel = [&](const char* ch, const std::uint8_t fallback) -> std::uint8_t {
+      const auto iv = octarine::lua_safe::ReadOptIntegral<int>(vecTable, ch);
+      return iv.has_value() ? static_cast<std::uint8_t>(std::clamp(*iv, 0, 255)) : fallback;
+    };
+    result.r = readChannel("r", defaultR);
+    result.g = readChannel("g", defaultG);
+    result.b = readChannel("b", defaultB);
+    result.a = readChannel("a", defaultA);
   }
   return result;
 }
 
 template <typename T>
 T SafeGetOptionalValue(const sol::table& dataTable, const std::string& key, T defaultValue) {
-  return dataTable[key].get_or(defaultValue);
+  if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+    return octarine::lua_safe::ReadIntegralOr<T>(dataTable, key.c_str(), defaultValue);
+  } else {
+    return dataTable[key].get_or(defaultValue);
+  }
 }
 
 inline sol::protected_function SafeGetProtectedFunction(const sol::table& dataTable, const std::string& key) {

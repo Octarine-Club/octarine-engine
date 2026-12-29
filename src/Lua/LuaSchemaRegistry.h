@@ -20,6 +20,7 @@
 #include "ECS/Entity.h"
 #include "General/Color.h"
 #include "Lua/Bindings/LuaBinding.h"
+#include "Lua/LuaSafeNumbers.h"
 
 namespace octarine::lua_schema {
 
@@ -115,6 +116,11 @@ struct LuaTypeName {
       return "any";
     }
   }
+};
+
+template <std::integral T>
+struct LuaTypeName<octarine::lua_safe::SafeInt<T>> {
+  static std::string Get() { return "integer"; }
 };
 
 struct LuaParamSchema {

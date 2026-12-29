@@ -37,11 +37,13 @@
 #include "General/ThreadPool.h"
 #include "Lua/HotReload/ScriptHotReload.h"
 #include "Lua/LuaBindingContext.h"
+#include "Lua/LuaSafeNumbers.h"
 #include "Lua/LuaSchemaRegistry.h"
 #include "Renderer/Renderer.h"
 #include "Systems/InputSystem.h"
 
 namespace {
+using octarine::lua_safe::SafeInt;
 using octarine::lua_schema::LuaSchemaRegistry;
 constexpr size_t kDefaultMaxDepth = 5;
 
@@ -299,6 +301,12 @@ void BindSubsteppingAndDt(sol::state& lua, LuaBindingContext& ctx) {
   LuaSchemaRegistry::SetFunction(lua, "set_max_frame_dt", [&ctx](const double sec) { SetMaxFrameDtState(ctx, sec); });
   LuaSchemaRegistry::SetFunction(lua, "get_max_frame_dt", [&ctx]() -> double { return GetMaxFrameDtState(ctx); });
   LuaSchemaRegistry::SetFunction(lua, "set_sim_seed", [](const double seed) {
+    constexpr double kMinI64 = -9223372036854775808.0;
+    constexpr double kMaxI64Exclusive = 9223372036854775808.0;
+    if (!std::isfinite(seed) || seed < kMinI64 || seed >= kMaxI64Exclusive) {
+      sim_random::Seed(0U);
+      return;
+    }
     sim_random::Seed(static_cast<uint32_t>(static_cast<int64_t>(seed)));
   });
 }
@@ -675,8 +683,9 @@ std::tuple<int, int> GetLogicalSizeState(LuaBindingContext& ctx) {
   return {Constants::kDefaultWindowWidth, Constants::kDefaultWindowHeight};
 }
 
-std::tuple<int, int> GetDisplaySizeState(LuaBindingContext& ctx, const sol::optional<int>& displayIndex) {
-  const int targetIdx = displayIndex.value_or(-1) >= 0 ? *displayIndex : GetCurrentDisplayIndexState(ctx);
+std::tuple<int, int> GetDisplaySizeState(LuaBindingContext& ctx, const sol::optional<SafeInt<int>>& displayIndex) {
+  const int rawIdx = displayIndex.has_value() ? displayIndex->value : -1;
+  const int targetIdx = rawIdx >= 0 ? rawIdx : GetCurrentDisplayIndexState(ctx);
   int count = 0;
   if (SDL_DisplayID* displays = SDL_GetDisplays(&count)) {
     if (targetIdx >= 0 && targetIdx < count) {
@@ -1058,14 +1067,12 @@ std::optional<octarine::UserSettings::SettingValue> LuaObjectToSettingValue(cons
     return obj.as<bool>();
   }
   if (obj.get_type() == sol::type::number) {
-    if (obj.is<int64_t>()) {
-      const double d = obj.as<double>();
-      const auto i = obj.as<int64_t>();
-      if (static_cast<double>(i) == d) {
-        return i;
-      }
+    const double d = obj.as<double>();
+    if (const auto i = octarine::lua_safe::TryObjectToIntegral<int64_t>(obj);
+        i.has_value() && static_cast<double>(*i) == d) {
+      return *i;
     }
-    return obj.as<double>();
+    return d;
   }
   if (obj.get_type() == sol::type::string) {
     return obj.as<std::string>();
@@ -1284,7 +1291,11 @@ bool TrySetBuiltInNumber(LuaBindingContext& ctx, const std::string& key, const s
     auto [curW, curH, _] = GetFullscreenResolutionState(ctx);
     return SetFullscreenResolutionState(ctx, curW, curH, static_cast<float>(val.as<double>()));
   }
-  const int intVal = static_cast<int>(val.as<int64_t>());
+  const auto intOpt = octarine::lua_safe::TryObjectToIntegral<int>(val);
+  if (!intOpt.has_value()) {
+    return false;
+  }
+  const int intVal = *intOpt;
   if (key == "fps_target") {
     SetFpsTargetValue(ctx, intVal);
     return true;
@@ -1739,10 +1750,10 @@ std::vector<DisplayModeRecord> QuerySdlDisplayModes(const int displayIndex) {
   return records;
 }
 
-sol::table GetDisplayModesLuaTable(LuaBindingContext& ctx, const sol::optional<int>& displayIndexOpt,
+sol::table GetDisplayModesLuaTable(LuaBindingContext& ctx, const sol::optional<SafeInt<int>>& displayIndexOpt,
                                    sol::this_state s) {
   sol::state_view lua(s);
-  const int displayIndex = displayIndexOpt.value_or(GetCurrentDisplayIndexState(ctx));
+  const int displayIndex = displayIndexOpt.has_value() ? displayIndexOpt->value : GetCurrentDisplayIndexState(ctx);
   auto records = QuerySdlDisplayModes(displayIndex);
   if (records.empty()) {
     records = {
@@ -1823,13 +1834,13 @@ bool SetSystemCursorState(LuaBindingContext& ctx, const std::string& name) {
   return false;
 }
 
-bool SetCustomCursorState(LuaBindingContext& ctx, const std::string& assetOrPath, const sol::optional<int> hotX,
-                          const sol::optional<int> hotY) {
+bool SetCustomCursorState(LuaBindingContext& ctx, const std::string& assetOrPath,
+                          const sol::optional<SafeInt<int>> hotX, const sol::optional<SafeInt<int>> hotY) {
   if (auto* registry = ctx.GetRegistry()) {
     if (auto* input = registry->TryGet<InputSystem>()) {
       const auto* assetManager = registry->TryGet<AssetManager>();
-      return input->SetCustomCursor(assetOrPath, hotX.value_or(0), hotY.value_or(0), assetManager,
-                                    ctx.GetProjectPath());
+      return input->SetCustomCursor(assetOrPath, hotX.has_value() ? hotX->value : 0, hotY.has_value() ? hotY->value : 0,
+                                    assetManager, ctx.GetProjectPath());
     }
   }
   return false;
@@ -1849,11 +1860,11 @@ void BindCursorApi(sol::state& lua, LuaBindingContext& ctx) {
   LuaSchemaRegistry::SetFunction(lua, "is_cursor_visible", [&ctx]() -> bool { return GetCursorVisibleState(ctx); });
   LuaSchemaRegistry::SetFunction(lua, "set_system_cursor",
                                  [&ctx](const std::string& name) -> bool { return SetSystemCursorState(ctx, name); });
-  LuaSchemaRegistry::SetFunction(
-      lua, "set_custom_cursor",
-      [&ctx](const std::string& assetOrPath, const sol::optional<int> hotX, const sol::optional<int> hotY) -> bool {
-        return SetCustomCursorState(ctx, assetOrPath, hotX, hotY);
-      });
+  LuaSchemaRegistry::SetFunction(lua, "set_custom_cursor",
+                                 [&ctx](const std::string& assetOrPath, const sol::optional<SafeInt<int>> hotX,
+                                        const sol::optional<SafeInt<int>> hotY) -> bool {
+                                   return SetCustomCursorState(ctx, assetOrPath, hotX, hotY);
+                                 });
   LuaSchemaRegistry::SetFunction(lua, "reset_cursor", [&ctx]() { ResetCursorState(ctx); });
 }
 
@@ -1907,7 +1918,7 @@ void BindWindowAndDisplay(sol::state& lua, LuaBindingContext& ctx) {
   LuaSchemaRegistry::SetFunction(lua, "get_logical_size",
                                  [&ctx]() -> std::tuple<int, int> { return GetLogicalSizeState(ctx); });
   LuaSchemaRegistry::SetFunction(lua, "get_display_size",
-                                 [&ctx](const sol::optional<int>& displayIndex) -> std::tuple<int, int> {
+                                 [&ctx](const sol::optional<SafeInt<int>>& displayIndex) -> std::tuple<int, int> {
                                    return GetDisplaySizeState(ctx, displayIndex);
                                  });
   LuaSchemaRegistry::SetFunction(lua, "get_window_position",
@@ -1926,10 +1937,11 @@ void BindWindowAndDisplay(sol::state& lua, LuaBindingContext& ctx) {
 
   LuaSchemaRegistry::SetFunction(lua, "get_displays",
                                  [](sol::this_state s) -> sol::table { return GetDisplaysLuaTable(s); });
-  LuaSchemaRegistry::SetFunction(lua, "get_display_modes",
-                                 [&ctx](const sol::optional<int>& displayIndex, sol::this_state s) -> sol::table {
-                                   return GetDisplayModesLuaTable(ctx, displayIndex, s);
-                                 });
+  LuaSchemaRegistry::SetFunction(
+      lua, "get_display_modes",
+      [&ctx](const sol::optional<SafeInt<int>>& displayIndex, sol::this_state s) -> sol::table {
+        return GetDisplayModesLuaTable(ctx, displayIndex, s);
+      });
   LuaSchemaRegistry::SetFunction(lua, "get_current_display_index",
                                  [&ctx]() -> int { return GetCurrentDisplayIndexState(ctx); });
   LuaSchemaRegistry::SetFunction(lua, "get_current_display_name",

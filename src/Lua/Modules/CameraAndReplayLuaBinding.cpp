@@ -12,6 +12,7 @@
 #include "General/Logger.h"
 #include "General/Utf8Path.h"
 #include "Lua/LuaBindingContext.h"
+#include "Lua/LuaSafeNumbers.h"
 #include "Lua/LuaSchemaRegistry.h"
 #include "Systems/CameraFollowSystem.h"
 #include "Systems/InputRecorder.h"
@@ -128,7 +129,7 @@ InputRecorder::ReplayMetadata ParseReplayMetadata(Registry* reg, const sol::opti
   }
   if (metaOpt.has_value()) {
     const sol::table& t = *metaOpt;
-    if (const auto s = t.get<sol::optional<std::uint32_t>>("seed"); s.has_value()) {
+    if (const auto s = octarine::lua_safe::ReadOptIntegral<std::uint32_t>(t, "seed"); s.has_value()) {
       meta.seed = *s;
     }
     if (const auto dt = t.get<sol::optional<float>>("fixed_step_dt"); dt.has_value() && *dt > 0.0f) {

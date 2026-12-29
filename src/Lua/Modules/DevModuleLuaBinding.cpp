@@ -16,6 +16,7 @@
 #include "ECS/Registry.h"
 #include "General/Logger.h"
 #include "Lua/LuaBindingContext.h"
+#include "Lua/LuaSafeNumbers.h"
 #include "Lua/LuaSchemaRegistry.h"
 #ifndef OCTARINE_SHIPPED
 #include "AssetManager/AssetManager.h"
@@ -732,7 +733,7 @@ void ParsePreviewBurstOpts(const sol::table& burstTbl, ParticlePreviewOptions& o
       tintObj.valid() && tintObj.get_type() != sol::type::lua_nil) {
     out.tint = ParsePreviewTint(tintObj, out.tint);
   }
-  if (const sol::optional<int> mask = burstTbl["layer_mask"]; mask.has_value()) {
+  if (const auto mask = octarine::lua_safe::ReadOptIntegral<int>(burstTbl, "layer_mask"); mask.has_value()) {
     out.layerMask = static_cast<std::uint8_t>(std::clamp(*mask, 0, 255));
   }
   if (const sol::optional<sol::table> attrTbl = burstTbl["attractor"]; attrTbl.has_value()) {
@@ -745,12 +746,13 @@ void ParsePreviewTimingAndPolicies(const sol::table& opts, ParticlePreviewOption
   if (const sol::optional<float> dtOpt = opts["dt"]; dtOpt.has_value() && std::isfinite(*dtOpt) && *dtOpt > 0.0F) {
     out.dt = std::max(kMinPreviewDt, *dtOpt);
   }
-  if (const sol::optional<int> framesOpt = opts["frames"]; framesOpt.has_value()) {
+  if (const auto framesOpt = octarine::lua_safe::ReadOptIntegral<int>(opts, "frames"); framesOpt.has_value()) {
     out.frames = std::clamp(*framesOpt, 0, kMaxPreviewFrames);
   } else if (const sol::optional<float> durOpt = opts["duration"];
              durOpt.has_value() && std::isfinite(*durOpt) && *durOpt >= 0.0F) {
-    const long computed = std::lround(static_cast<double>(*durOpt) / static_cast<double>(out.dt));
-    out.frames = static_cast<int>(std::clamp<long>(computed, 0L, static_cast<long>(kMaxPreviewFrames)));
+    const double rawFrames = static_cast<double>(*durOpt) / static_cast<double>(out.dt);
+    const double clampedFrames = std::clamp(rawFrames, 0.0, static_cast<double>(kMaxPreviewFrames));
+    out.frames = static_cast<int>(std::lround(clampedFrames));
   }
   if (const sol::optional<double> seedOpt = opts["seed"];
       seedOpt.has_value() && std::isfinite(*seedOpt) && *seedOpt >= 0.0) {
@@ -760,7 +762,7 @@ void ParsePreviewTimingAndPolicies(const sol::table& opts, ParticlePreviewOption
   if (const sol::optional<bool> rfOpt = opts["reduced_flash"]; rfOpt.has_value()) {
     out.reducedFlash = *rfOpt;
   }
-  if (const sol::optional<int> qtOpt = opts["quality_tier"]; qtOpt.has_value()) {
+  if (const auto qtOpt = octarine::lua_safe::ReadOptIntegral<int>(opts, "quality_tier"); qtOpt.has_value()) {
     out.qualityTier = static_cast<std::uint8_t>(std::clamp(*qtOpt, 0, 3));
   }
   if (const sol::optional<float> bsOpt = opts["budget_scale"]; bsOpt.has_value() && std::isfinite(*bsOpt)) {

@@ -298,6 +298,7 @@ target_include_directories(octarine_assets_shipped_test PUBLIC
 target_include_directories(octarine_assets_shipped_test PRIVATE "${PROJECT_SOURCE_DIR}/libs/stb")
 target_compile_definitions(octarine_assets_shipped_test PUBLIC
         GLM_FORCE_INTRINSICS
+        SOL_ALL_SAFETIES_ON=1
         SOL_NO_CHECK_NUMBER_PRECISION=1
         OCTARINE_SHIPPED
         OCTARINE_PROTECT_SCRIPTS

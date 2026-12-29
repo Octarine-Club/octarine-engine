@@ -2,10 +2,12 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <glm/glm.hpp>
+#include <limits>
 #include <map>
 #include <sol/sol.hpp>
 #include <string>
@@ -172,10 +174,14 @@ class TilemapSystem {
   [[nodiscard]] int32_t GetChunkGridWidth() const noexcept { return project_data_.chunkGridWidth; }
   [[nodiscard]] int32_t GetChunkGridHeight() const noexcept { return project_data_.chunkGridHeight; }
   [[nodiscard]] int32_t GetChunkPixelWidth() const noexcept {
-    return project_data_.chunkGridWidth * project_data_.tileSize;
+    const int64_t prod =
+        static_cast<int64_t>(project_data_.chunkGridWidth) * static_cast<int64_t>(project_data_.tileSize);
+    return static_cast<int32_t>(std::clamp<int64_t>(prod, 0, std::numeric_limits<int32_t>::max()));
   }
   [[nodiscard]] int32_t GetChunkPixelHeight() const noexcept {
-    return project_data_.chunkGridHeight * project_data_.tileSize;
+    const int64_t prod =
+        static_cast<int64_t>(project_data_.chunkGridHeight) * static_cast<int64_t>(project_data_.tileSize);
+    return static_cast<int32_t>(std::clamp<int64_t>(prod, 0, std::numeric_limits<int32_t>::max()));
   }
   [[nodiscard]] size_t GetActiveChunkCount() const noexcept { return active_chunks_.size(); }
   [[nodiscard]] size_t GetTemplateCount() const noexcept { return project_data_.templates.size(); }
