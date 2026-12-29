@@ -68,8 +68,8 @@ SDL_IOStream* AssetManager::OpenAssetIO(const std::string& fullPath) const {
 
 void AssetManager::LoadGameConfig(const GameConfig& config) {
   base_path_ = config.GetAssetPath();
-  if (config.GetDefaultScaleMode().has_value()) {
-    SetDefaultScaleMode(config.GetDefaultScaleMode().value());
+  if (const auto defaultMode = config.GetDefaultScaleMode(); defaultMode.has_value()) {
+    SetDefaultScaleMode(*defaultMode);
   }
 }
 

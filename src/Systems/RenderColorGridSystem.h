@@ -25,8 +25,8 @@ class RenderColorGridSystem {
   [[nodiscard]] static const void* BatchKeyColor2() noexcept {
     // nullptr hashes to 0 in RenderKey::ComputeSortKey (the minimum 16-bit bucket), so opaque
     // background squares (color1) always sort before foreground cells (color2) as long as color2
-    // uses a sentinel address with a non-zero 16-bit batch hash. Three 16-byte-aligned static
-    // sentinels guarantee at least one non-zero hash under any ASLR layout.
+    // uses a sentinel address with a non-zero 16-bit batch hash. Three 16-byte static sentinels
+    // guarantee at least one non-zero hash under any ASLR layout.
     static const void* const kKey = []() noexcept -> const void* {
       for (const auto& sentinel : kBatchSentinels) {
         if ((RenderKey::ComputeSortKey(0U, 0.0F, RenderableType::SQUARE_PRIMITIVE, &sentinel) & 0xFFFFU) != 0U) {
@@ -248,10 +248,10 @@ class RenderColorGridSystem {
     }
   }
 
-  struct alignas(16) BatchSentinel {
-    std::uint8_t tag = 0;
+  struct BatchSentinel {
+    std::array<std::uint64_t, 2> words{};
   };
-  static constexpr std::array<BatchSentinel, 3> kBatchSentinels{{{1}, {2}, {3}}};
+  static constexpr std::array<BatchSentinel, 3> kBatchSentinels{{{{1U, 0U}}, {{2U, 0U}}, {{3U, 0U}}}};
 
   RenderQueue* renderQueue_ = nullptr;
   float windowWidth_ = 0.0f;

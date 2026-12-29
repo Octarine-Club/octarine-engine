@@ -251,7 +251,7 @@ void ShaderHotReload::LaunchCompile(const WatchedTarget& target, const MaterialR
   cArgs.push_back(nullptr);
 
   const SDL_PropertiesID props = SDL_CreateProperties();
-  SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, static_cast<void*>(cArgs.data()));
+  SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, reinterpret_cast<void*>(cArgs.data()));
   SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
   SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
   SDL_Process* proc = SDL_CreateProcessWithProperties(props);

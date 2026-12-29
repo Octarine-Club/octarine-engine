@@ -1747,7 +1747,7 @@ std::vector<DisplayModeRecord> QuerySdlDisplayModes(const int displayIndex) {
   for (int i = 0; i < modeCount; ++i) {
     AppendUniqueDisplayMode(records, modes[i]);
   }
-  SDL_free(static_cast<void*>(modes));
+  SDL_free(reinterpret_cast<void*>(modes));
   SortDisplayModesDescending(records);
   return records;
 }
@@ -2468,8 +2468,9 @@ sol::table ExportDiagnosticBundleLua(sol::this_state ts, LuaBindingContext& ctx,
     if (queued) {
       return MakeDiagnosticResultTable(sv, true, "", "", true);
     }
-    if (syncRes->has_value()) {
-      return MakeDiagnosticResultTable(sv, (*syncRes)->ok, (*syncRes)->bundlePath, (*syncRes)->error);
+    if (const auto& syncResult = *syncRes; syncResult.has_value()) {
+      const auto& result = *syncResult;
+      return MakeDiagnosticResultTable(sv, result.ok, result.bundlePath, result.error);
     }
   }
 
@@ -2509,9 +2510,9 @@ sol::table CaptureScreenshotLua(sol::this_state ts, LuaBindingContext& ctx, cons
   if (queued) {
     return MakeDiagnosticResultTable(sv, true, "", "", true);
   }
-  if (syncState->has_value()) {
-    const bool ok = (*syncState)->first;
-    return MakeDiagnosticResultTable(sv, ok, (*syncState)->second, ok ? "" : "Screenshot capture failed");
+  if (const auto& syncCapture = *syncState; syncCapture.has_value()) {
+    const auto& [ok, path] = *syncCapture;
+    return MakeDiagnosticResultTable(sv, ok, path, ok ? "" : "Screenshot capture failed");
   }
   return MakeDiagnosticResultTable(sv, false, "", "Screenshot capture failed");
 }

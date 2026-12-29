@@ -255,6 +255,7 @@ auto LogTime(const std::string& name, Func&& func) -> std::invoke_result_t<Func>
 
 // When OCTARINE_PROFILING is defined (via CMake), these macros create scoped timers
 // that log system-level frame timing. When NOT defined, they compile to nothing.
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- two-level token pasting required for __LINE__ guard names
 #define OCT_CONCAT_INNER(a, b) a##b
 // NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- two-level token pasting required for __LINE__ guard names
 #define OCT_CONCAT(a, b) OCT_CONCAT_INNER(a, b)

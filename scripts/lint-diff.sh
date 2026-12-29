@@ -2,8 +2,8 @@
 # Reproduce CI's blocking changed-lines clang-tidy gate locally.
 #
 # .clang-tidy enforces the 4-wave WarningsAsErrors ratchet whole-tree across src/ and tests/
-# (run locally with scripts/run-clang-tidy.sh, enforced in CI by "clang-tidy (whole-tree
-# ratchet, blocking)" in .github/workflows/build.yml). Remaining advisory checks outside
+# (run locally with scripts/run-clang-tidy.sh, enforced in CI by the sharded `clang-tidy` job
+# in .github/workflows/build.yml). Remaining advisory checks outside
 # WarningsAsErrors (e.g. readability-function-cognitive-complexity, readability-function-size,
 # cert-*, clang-analyzer-*) stay non-fatal on untouched legacy lines, while CI ("clang-tidy
 # (changed lines, blocking)") blocks every diagnostic - including advisory checks - on lines

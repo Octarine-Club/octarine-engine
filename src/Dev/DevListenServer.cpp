@@ -8,6 +8,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 using socket_t = SOCKET;
@@ -395,7 +398,8 @@ bool DevListenServer::Start(const ServerOptions& opts) {
       FD_SET(ls, &readable);
       timeval timeout{};
       timeout.tv_sec = 0;
-      timeout.tv_usec = kSelectTimeoutMs * kMicrosPerMilli;
+      using TvUsec = decltype(timeout.tv_usec);
+      timeout.tv_usec = static_cast<TvUsec>(kSelectTimeoutMs) * static_cast<TvUsec>(kMicrosPerMilli);
       const int ready = ::select(static_cast<int>(ls + 1), &readable, nullptr, nullptr, &timeout);
       if (ready <= 0) {
         // 0 = timeout, <0 = interrupted/error; loop and re-test stop_requested.

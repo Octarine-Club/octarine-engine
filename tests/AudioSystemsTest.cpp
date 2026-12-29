@@ -43,8 +43,8 @@ using octarine::test::CheckEq;
 
 namespace {
 
-struct alignas(std::max_align_t) DummyTrackSlot {
-  std::byte storage{};
+struct DummyTrackSlot {
+  std::max_align_t storage{};
 };
 
 MIX_Track* AsDummyTrack(DummyTrackSlot& slot) noexcept { return reinterpret_cast<MIX_Track*>(&slot); }
