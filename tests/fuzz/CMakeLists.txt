@@ -46,6 +46,7 @@ endfunction()
 add_subdirectory(smoke)
 
 # Per-subsystem fuzz harness subdirectories.
+add_subdirectory(fuzz_ecs)
 
 get_property(_octarine_all_fuzz_targets GLOBAL PROPERTY OCTARINE_FUZZ_TARGETS)
 if (_octarine_all_fuzz_targets)

@@ -212,11 +212,10 @@ void Registry::FlushDespawns(const std::vector<Entity>& despawns) {
   auto* pool = TryGet<EntityPoolManager>();
   for (const Entity entity : despawns) {
     if (!IsAlive(entity)) continue;
-    if (pool && HasTag<PoolableTag>(entity)) {
-      pool->Park(*this, entity);
-    } else {
-      BlamEntity(entity);
+    if (pool && HasTag<PoolableTag>(entity) && pool->TryPark(*this, entity)) {
+      continue;
     }
+    BlamEntity(entity);
   }
 }
 
@@ -270,33 +269,93 @@ bool Registry::CollectCascadeSubtree(const Entity root, std::vector<Entity>& out
   return true;
 }
 
+bool Registry::IsValidPairEndpoint(const Entity entity) const {
+  const std::uint32_t id = entity.GetId();
+  return internal_entity_ids_.contains(id) ? entity_manager_->IsValid(entity) : IsAlive(entity);
+}
+
 void Registry::CleanupAuthoredPairs(const Entity entity) {
   if (pairs_.empty()) return;
   const auto it = pairs_.find(entity.id);
   if (it == pairs_.end()) return;
   for (const EcsId pairId : it->second) {
-    const std::uint32_t tid = Pair(pairId).GetTarget();
-    const auto revIt = target_to_pair_authors_.find(tid);
-    if (revIt == target_to_pair_authors_.end()) continue;
-    revIt->second.erase(entity.id);
-    if (revIt->second.empty()) target_to_pair_authors_.erase(revIt);
+    const Pair p(pairId);
+    if (const auto revIt = target_to_pair_authors_.find(p.GetTarget()); revIt != target_to_pair_authors_.end()) {
+      revIt->second.erase(entity.id);
+      if (revIt->second.empty()) target_to_pair_authors_.erase(revIt);
+    }
+    if (const auto relIt = rel_to_pair_authors_.find(p.GetRelationship()); relIt != rel_to_pair_authors_.end()) {
+      relIt->second.erase(entity.id);
+      if (relIt->second.empty()) rel_to_pair_authors_.erase(relIt);
+    }
   }
   pairs_.erase(it);
 }
 
-void Registry::CleanupTargetedPairs(const Entity entity) {
-  if (target_to_pair_authors_.empty()) return;
-  const auto targetId = entity.GetId();
-  const auto revIt = target_to_pair_authors_.find(targetId);
-  if (revIt == target_to_pair_authors_.end()) return;
-  const auto authors = std::move(revIt->second);
-  target_to_pair_authors_.erase(revIt);
-  for (const EntityID authorId : authors) {
-    const auto pIt = pairs_.find(authorId);
-    if (pIt == pairs_.end()) continue;
-    std::erase_if(pIt->second, [targetId](const EcsId p) { return Pair(p).GetTarget() == targetId; });
-    if (pIt->second.empty()) pairs_.erase(pIt);
+namespace {
+
+using PairReverseIndex = std::unordered_map<std::uint32_t, std::unordered_set<EntityID>>;
+
+void EraseAuthorFromReverseIndex(PairReverseIndex& index, const std::uint32_t key, const EntityID authorId) {
+  if (const auto it = index.find(key); it != index.end()) {
+    it->second.erase(authorId);
+    if (it->second.empty()) index.erase(it);
   }
+}
+
+void LinkAddArchetypeEdge(Archetype* oldArchetype, const ComponentID componentId, Archetype* newArchetype) {
+  newArchetype->edges.insert(std::make_pair(componentId, ArchetypeEdge{nullptr, oldArchetype}));
+  if (const auto it = oldArchetype->edges.find(componentId); it != oldArchetype->edges.end()) {
+    it->second.add = newArchetype;
+  } else {
+    oldArchetype->edges.insert(std::make_pair(componentId, ArchetypeEdge{newArchetype, nullptr}));
+  }
+}
+
+template <typename MatchFn, typename SecondaryKeyFn>
+void CleanupPairsByEndpoint(const std::uint32_t endpointId, PairReverseIndex& primaryIndex,
+                            PairReverseIndex& secondaryIndex,
+                            std::unordered_map<EntityID, std::unordered_set<EcsId>>& pairs, MatchFn&& matchesEndpoint,
+                            SecondaryKeyFn&& getSecondaryKey) {
+  if (primaryIndex.empty()) return;
+  const auto revIt = primaryIndex.find(endpointId);
+  if (revIt == primaryIndex.end()) return;
+  const auto authors = std::move(revIt->second);
+  primaryIndex.erase(revIt);
+  for (const EntityID authorId : authors) {
+    const auto pIt = pairs.find(authorId);
+    if (pIt == pairs.end()) continue;
+    std::vector<std::uint32_t> removedSecondary;
+    std::erase_if(pIt->second, [&](const EcsId p) {
+      if (!matchesEndpoint(Pair(p))) return false;
+      removedSecondary.push_back(getSecondaryKey(Pair(p)));
+      return true;
+    });
+    for (const std::uint32_t secKey : removedSecondary) {
+      const bool stillPresent =
+          std::ranges::any_of(pIt->second, [&](const EcsId p) { return getSecondaryKey(Pair(p)) == secKey; });
+      if (!stillPresent) {
+        EraseAuthorFromReverseIndex(secondaryIndex, secKey, authorId);
+      }
+    }
+    if (pIt->second.empty()) pairs.erase(pIt);
+  }
+}
+
+}  // namespace
+
+void Registry::CleanupTargetedPairs(const Entity entity) {
+  const auto targetId = entity.GetId();
+  CleanupPairsByEndpoint(
+      targetId, target_to_pair_authors_, rel_to_pair_authors_, pairs_,
+      [targetId](const Pair p) { return p.GetTarget() == targetId; }, [](const Pair p) { return p.GetRelationship(); });
+}
+
+void Registry::CleanupRelationshipPairs(const Entity entity) {
+  const auto relId = entity.GetId();
+  CleanupPairsByEndpoint(
+      relId, rel_to_pair_authors_, target_to_pair_authors_, pairs_,
+      [relId](const Pair p) { return p.GetRelationship() == relId; }, [](const Pair p) { return p.GetTarget(); });
 }
 
 void Registry::BlamSingleEntity(const Entity entity) {
@@ -327,6 +386,7 @@ void Registry::BlamSingleEntity(const Entity entity) {
 
   CleanupAuthoredPairs(entity);
   CleanupTargetedPairs(entity);
+  CleanupRelationshipPairs(entity);
 }
 
 void Registry::BlamEntity(const Entity entity) {
@@ -432,7 +492,9 @@ bool Registry::MatchesType(const Archetype& archetype, const ArchetypeType& type
   return i == type.size();
 }
 
-EntityLocation Registry::TransitionAddComponent(const Entity entity, const ComponentID componentId) {
+EntityLocation Registry::TransitionAddComponent(const Entity entity, const ComponentID componentId,
+                                                bool* outShouldPromote) {
+  if (outShouldPromote) *outShouldPromote = false;
   const std::uint32_t id = entity.GetId();
   if (id >= entity_locations_.size() || !entity_locations_[id].archetype || !entity_manager_->IsValid(entity)) {
     Logger::Warn("TransitionAddComponent called on missing entity " + std::to_string(entity.id));
@@ -442,21 +504,17 @@ EntityLocation Registry::TransitionAddComponent(const Entity entity, const Compo
   if (oldLocation.archetype->HasComponent(componentId)) {
     return oldLocation;
   }
+  const bool wasActive =
+      oldLocation.indexInChunk < oldLocation.archetype->GetActiveCountInChunk(oldLocation.chunkIndex);
 
   PROFILE_COUNTER_ADD("Archetype: Transition Add", 1);
   Archetype* newArchetype = nullptr;
-  auto it = oldLocation.archetype->edges.find(componentId);
-  if (it != oldLocation.archetype->edges.end() && it->second.add != nullptr) {
+  if (const auto it = oldLocation.archetype->edges.find(componentId);
+      it != oldLocation.archetype->edges.end() && it->second.add != nullptr) {
     newArchetype = it->second.add;
   } else {
     newArchetype = GetOrCreateArchetype(oldLocation.archetype->type(), componentId);
-
-    newArchetype->edges.insert(std::make_pair(componentId, ArchetypeEdge{nullptr, oldLocation.archetype}));
-    if (it != oldLocation.archetype->edges.end()) {
-      it->second.add = newArchetype;
-    } else {
-      oldLocation.archetype->edges.insert(std::make_pair(componentId, ArchetypeEdge{newArchetype, nullptr}));
-    }
+    LinkAddArchetypeEdge(oldLocation.archetype, componentId, newArchetype);
   }
 
   const EntityLocation newLocation = newArchetype->AddEntity(entity);
@@ -470,7 +528,11 @@ EntityLocation Registry::TransitionAddComponent(const Entity entity, const Compo
       });
   entity_locations_[id] = newLocation;
   ++structural_epoch_;
-  PromoteToActive(entity_locations_[id]);
+  if (outShouldPromote != nullptr) {
+    *outShouldPromote = wasActive;
+  } else if (wasActive) {
+    PromoteToActive(entity_locations_[id]);
+  }
   return entity_locations_[id];
 }
 
@@ -484,6 +546,8 @@ EntityLocation Registry::TransitionRemoveComponent(const Entity entity, const Co
   if (!oldLocation.archetype->HasComponent(componentId)) {
     return oldLocation;
   }
+  const bool wasActive =
+      oldLocation.indexInChunk < oldLocation.archetype->GetActiveCountInChunk(oldLocation.chunkIndex);
 
   PROFILE_COUNTER_ADD("Archetype: Transition Remove", 1);
   Archetype* newArchetype = nullptr;
@@ -512,7 +576,9 @@ EntityLocation Registry::TransitionRemoveComponent(const Entity entity, const Co
       });
   entity_locations_[id] = newLocation;
   ++structural_epoch_;
-  PromoteToActive(entity_locations_[id]);
+  if (wasActive) {
+    PromoteToActive(entity_locations_[id]);
+  }
   return entity_locations_[id];
 }
 
@@ -669,47 +735,49 @@ void Registry::AddPair(const Entity entity, const Entity relationship, const Ent
     Logger::Warn("Registry::AddPair: entity " + std::to_string(entity.id) + " is not alive");
     return;
   }
-  const std::uint32_t targetId = target.GetId();
-  const bool targetValid = internal_entity_ids_.contains(targetId) ? entity_manager_->IsValid(target) : IsAlive(target);
-  if (!targetValid) {
+  if (!IsValidPairEndpoint(target)) {
     Logger::Warn("Registry::AddPair: target " + std::to_string(target.id) + " is not alive");
     return;
   }
-  const std::uint32_t relId = relationship.GetId();
-  const bool relValid =
-      internal_entity_ids_.contains(relId) ? entity_manager_->IsValid(relationship) : IsAlive(relationship);
-  if (!relValid) {
+  if (!IsValidPairEndpoint(relationship)) {
     Logger::Warn("Registry::AddPair: relationship " + std::to_string(relationship.id) + " is not valid");
     return;
   }
+  const std::uint32_t relId = relationship.GetId();
+  const std::uint32_t targetId = target.GetId();
   const EcsId pairId = (static_cast<EcsId>(relId) << kPairRelationshipOffset) | static_cast<EcsId>(targetId);
   if (pairs_[entity.id].insert(pairId).second) {
     target_to_pair_authors_[targetId].insert(entity.id);
+    rel_to_pair_authors_[relId].insert(entity.id);
   }
 }
 
 void Registry::RemovePair(const Entity entity, const Entity relationship, const Entity target) {
+  if (!IsAlive(entity) || !IsValidPairEndpoint(relationship) || !IsValidPairEndpoint(target)) return;
   const auto it = pairs_.find(entity.id);
   if (it == pairs_.end()) return;
+  const std::uint32_t relId = relationship.GetId();
   const std::uint32_t targetId = target.GetId();
-  const EcsId pairId =
-      (static_cast<EcsId>(relationship.GetId()) << kPairRelationshipOffset) | static_cast<EcsId>(targetId);
+  const EcsId pairId = (static_cast<EcsId>(relId) << kPairRelationshipOffset) | static_cast<EcsId>(targetId);
   if (it->second.erase(pairId) == 0) return;
 
   const bool stillTargetsId =
       std::ranges::any_of(it->second, [targetId](const EcsId p) { return Pair(p).GetTarget() == targetId; });
+  const bool stillUsesRelId =
+      std::ranges::any_of(it->second, [relId](const EcsId p) { return Pair(p).GetRelationship() == relId; });
   if (it->second.empty()) {
     pairs_.erase(it);
   }
   if (!stillTargetsId) {
-    if (const auto revIt = target_to_pair_authors_.find(targetId); revIt != target_to_pair_authors_.end()) {
-      revIt->second.erase(entity.id);
-      if (revIt->second.empty()) target_to_pair_authors_.erase(revIt);
-    }
+    EraseAuthorFromReverseIndex(target_to_pair_authors_, targetId, entity.id);
+  }
+  if (!stillUsesRelId) {
+    EraseAuthorFromReverseIndex(rel_to_pair_authors_, relId, entity.id);
   }
 }
 
 bool Registry::HasPair(const Entity entity, const Entity relationship, const Entity target) {
+  if (!IsAlive(entity) || !IsValidPairEndpoint(relationship) || !IsValidPairEndpoint(target)) return false;
   const auto it = pairs_.find(entity.id);
   if (it == pairs_.end()) return false;
   const EcsId pairId =
@@ -778,6 +846,7 @@ void Registry::DetachRelationshipsForPool(const Entity entity) {
   }
   CleanupAuthoredPairs(entity);
   CleanupTargetedPairs(entity);
+  CleanupRelationshipPairs(entity);
 }
 
 void Registry::ReorderChildren(const Entity parent, const std::span<const Entity> orderedChildren) {

@@ -150,6 +150,7 @@ set(OCTARINE_CORE_TEST_FILES
         EcsHierarchyTest.cpp
         CommandBufferTest.cpp
         EcsPropertyFuzzTest.cpp
+        EcsFuzzRegressionTest.cpp
         SystemLogicTest.cpp
         CollisionResponseTest.cpp
         KDTreeCollisionSystemTest.cpp

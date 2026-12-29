@@ -278,12 +278,12 @@ void TestScriptSystem() {
 }
 
 void TestScriptCollisionSystem() {
+  sol::state lua;
   Registry registry;
   auto eventBus = std::make_unique<EventBus>();
   ScriptCollisionSystem colSystem;
   colSystem.Init(&registry, eventBus);
 
-  sol::state lua;
   lua.open_libraries(sol::lib::base, sol::lib::table);
   ScriptSystem scriptSystem;
   scriptSystem.CreateLuaBindings(lua);

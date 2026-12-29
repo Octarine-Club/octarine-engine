@@ -34,9 +34,9 @@ namespace {
 bool NearlyEqual(const float a, const float b, const float eps = 1e-4F) { return std::abs(a - b) <= eps; }
 
 struct TimingFixture {
+  sol::state lua;
   Registry registry;
   std::unique_ptr<EventBus> eventBus = std::make_unique<EventBus>();
-  sol::state lua;
   std::unique_ptr<FrameLoop> frameLoop;
 
   TimingFixture() {
