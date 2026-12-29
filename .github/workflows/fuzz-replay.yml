@@ -1,0 +1,84 @@
+name: Fuzz Corpus Replay
+
+# Fast PR/push regression gate: builds the headless clang-fuzz targets (ASan + UBSan + libFuzzer)
+# and replays all checked-in seed corpora (-runs=0) via scripts/run-fuzz-replay.sh (<5s replay).
+# Auto-discovers every built fuzz_* target (including newly added targets such as fuzz_particle_render).
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'CMakePresets.json'
+      - 'vcpkg.json'
+      - 'vcpkg-configuration.json'
+      - 'vcpkg-overlay-ports/**'
+      - 'libs/**'
+      - 'scripts/run-fuzz-replay.sh'
+      - '.github/actions/**'
+      - '.github/workflows/fuzz-replay.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'CMakePresets.json'
+      - 'vcpkg.json'
+      - 'vcpkg-configuration.json'
+      - 'vcpkg-overlay-ports/**'
+      - 'libs/**'
+      - 'scripts/run-fuzz-replay.sh'
+      - '.github/actions/**'
+      - '.github/workflows/fuzz-replay.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: fuzz-replay-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  fuzz-replay:
+    name: linux (clang-fuzz, corpus replay)
+    # Uses ubuntu-latest (Clang 21+) rather than ubuntu-24.04 (Clang 18), matching the coverage job
+    # in build.yml because Clang 18 rejects sol2 3.5.0's dependent noexcept member address and
+    # vcpkg-cache-env isolates binary caches by ImageOS + compiler ABI.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux build deps (SDL3 / X11 / Wayland + Clang/LLVM)
+        uses: ./.github/actions/linux-build-deps
+        with:
+          extras: clang llvm
+
+      - name: Export GitHub Actions cache env (vcpkg binary cache)
+        uses: ./.github/actions/vcpkg-cache-env
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: linux-clang-fuzz
+          max-size: 1G
+
+      - name: Configure CMake (clang-fuzz preset)
+        run: cmake --preset clang-fuzz
+
+      - name: Build all fuzz targets
+        run: cmake --build --preset clang-fuzz --target octarine_all_fuzzers --parallel
+
+      - name: Replay checked-in fuzz corpora (-runs=0)
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=0
+        run: ./scripts/run-fuzz-replay.sh --mode replay --build-dir build/clang-fuzz
