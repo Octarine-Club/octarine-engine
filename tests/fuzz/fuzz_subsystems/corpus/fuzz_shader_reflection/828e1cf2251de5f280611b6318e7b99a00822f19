@@ -1,0 +1,24 @@
+{
+  "backends": {
+
+    "num_storage_textures": 0,
+    "num_un_buffers": 1
+  },
+  "samplers": [
+    {
+      "binding": 1e300,
+      "role": "primaoy",
+      "set": 2
+    }
+  ],
+  "schema_version": 1,
+  "source": "sers/pixel_outline.slang",
+  "s&ource_lang": "slang",
+  "stage": "fragment",
+  "uniform_buffers": [
+    {
+      "bindt": 3,
+      "size": 32
+    }
+  ]
+}

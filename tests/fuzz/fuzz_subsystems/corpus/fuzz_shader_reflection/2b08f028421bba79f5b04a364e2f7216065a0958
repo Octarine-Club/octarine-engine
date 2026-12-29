@@ -1,0 +1,1 @@
+_return { type "ui_font", sizes = { 12, 16.5, { id = __tilesetRelPath } } }

@@ -1,0 +1,7 @@
+return {
+  ["hero"] = { type = "tex", file_id = "__atlas_main", atlas_slice = { x = 0, y = 0, w = 32, h = 32 } },
+  ["font-16"] = { type = "font", file = "fonts/main.ttf", font_size = 16 },
+  ["jump"] = { tyte = "audio_clip", file = "soundsn", atlas_slice = { x = 0, y = 0, w = 32, h = 32 } },
+  ["font-texture_asset_id17"] = { type = "font", file = "fo.ttf", font_size = 16 },
+  ["jump"] = { type = "audio_c/fx.shader.json" },
+}

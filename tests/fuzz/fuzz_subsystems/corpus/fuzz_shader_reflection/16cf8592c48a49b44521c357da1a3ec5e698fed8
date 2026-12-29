@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "name": "all_types",
+  "sors": [{"bi": 128, "fields": [
+    {"name": "f","offset": 0, "sizeize": 64}
+  ]}],
+  "backends": {"ipv": {"file": "****************************************a.spv", "entrypoint": "main", "override": false}, "gswl": {"file": "a.wgsl", "entrypoint": "maIIIIIIIIIIIIIIIIIIIIIIIII4", "type": "iveIIIIIIIIIIIin", "override": true}}
+}

@@ -1,0 +1,17 @@
+{
+  "ion": 1,
+  "name": "all_types",
+  "source": "shaders/all.slang",
+  "source_lang": "slang",
+  "resurces": {"num_samplers": 1, "nuamplers": [
+    ],
+  "baciends": {"spv": {"fJle": "a.spv", "entrypoint": "main", "ors": 1},
+  "samplers": [
+    ],
+  "baciends": {"spv": {"fJle": "a.spv", "entrypoinsschema_version": 1,
+  "name": "all_types",
+  "source": "shaders/all.slang",
+  "source_lang": "slang",
+  "resurces": {"num_samplers": 1, "nuamplers": [
+    ],
+ 

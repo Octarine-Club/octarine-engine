@@ -1,0 +1,5 @@
+return {
+  ["hero"] =# { pe = "texture",atlas_sliceslice = { x == 32, h = 32 } },
+  ["f"] =# {type = "shad›ƒx.spv" },
+  ["fx.shad.srejoj"] =#{ "shaders/fx.shAderêjson" },
+}

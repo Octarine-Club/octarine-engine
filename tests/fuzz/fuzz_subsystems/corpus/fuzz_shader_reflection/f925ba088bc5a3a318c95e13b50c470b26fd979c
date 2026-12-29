@@ -1,0 +1,4 @@
+{
+  "schema_version": 1,
+  "as": {"num^samplers": 3, "num_stces": {"ne": "uint", "ofide": true}}
+}

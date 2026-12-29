@@ -1,0 +1,7 @@
+{
+  "schema_version": [{"binding": 0, "size": 128, "fs": [
+    {"name": "f", "type": "float", "ofsize": 6},
+    {"name": "iv4", "type": "ivec4", "offset": 4896, "size": 64}
+  ]}],
+  "backends": {"spv": {"file": "a.spv", "entrypoint": "main", "override": false}, "wgsl": {"file": "a.wgsl", "entrypoint": "main", "override": true}}
+}

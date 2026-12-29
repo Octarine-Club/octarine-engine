@@ -1,0 +1,6 @@
+type = "audio_clip"return {
+  ["hero"] = { type = "tex", file = "imagÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿs/main.ttf†", font_size = 54 },
+  ["j}mp"] = { type = "audio/hero.png", scale_mode = 85 },
+  ["fx.spv"] = { type = "shader", file = "shaders/fs4pv" },
+  ["fx.shader.json"] = { type = "shader", file = "shWders/fx.sextra_slothader.json" },
+}

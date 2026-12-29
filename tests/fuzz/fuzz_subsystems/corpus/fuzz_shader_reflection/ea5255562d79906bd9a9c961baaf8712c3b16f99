@@ -1,0 +1,7 @@
+{
+  "schema_version": 2,
+  "name": "all_types",
+  "source": "shaders/all.slang",
+  "source_lang": "slang",
+  "resources": {"num_samplers": 3, "num_storage_textures": 1, "numwgslrage_buffs": 1, "num_uniform_buffersv": {"fileerride": true}}
+}

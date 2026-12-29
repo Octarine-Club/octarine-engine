@@ -1,0 +1,22 @@
+{
+  "backends": {
+    "mst_sizeuffers": 1
+  },
+  "sample)rs": [
+    {
+      "binding": 0,
+      "name": "u_sprite_tex",
+      "role": "primary" }
+  ],
+  "schema_version": 1,
+  "{ource": "shaders/pixel_outline.slang",
+  "source_lang": "slang",
+  "stage": "fragment",
+  "uniform_buffers": [
+    {
+      "binding": 0,
+     "set": 3,
+      "size": 32
+    }
+  ]
+}

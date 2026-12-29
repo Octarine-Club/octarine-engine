@@ -12,6 +12,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "Renderer/MaterialPlan.h"
 #include "Renderer/ShaderReflection.h"
 
 class AssetManager;
@@ -29,9 +30,9 @@ class MaterialRegistry {
   using MaterialId = std::uint8_t;
 
   static constexpr MaterialId kDefaultMaterialId = 0;
-  static constexpr std::size_t kMaxMaterials = 256;     // Slot 0 reserved for default pipeline; 1..255 usable
-  static constexpr std::size_t kMaxExtraSamplers = 4;   // Slots 0..3 -> shader sampler bindings 1..4
-  static constexpr std::size_t kMaxUniformBytes = 256;  // 16x vec4 (256 bytes, 16-byte aligned; 64 KB across 256 slots)
+  static constexpr std::size_t kMaxMaterials = 256;  // Slot 0 reserved for default pipeline; 1..255 usable
+  static constexpr std::size_t kMaxExtraSamplers = kMaterialMaxExtraSamplers;
+  static constexpr std::size_t kMaxUniformBytes = kMaterialMaxUniformBytes;
 
   MaterialRegistry() = default;
   explicit MaterialRegistry(SDL_Renderer* renderer, AssetManager* assets) noexcept;
@@ -152,6 +153,13 @@ class MaterialRegistry {
   bool SetParamTexture(MaterialId id, std::string_view name, const std::string& textureAssetId,
                        SDL_ScaleMode scaleMode = SDL_SCALEMODE_NEAREST);
 
+  // Pure-CPU material and shader load planning (callable headlessly without GPU/SDL context).
+  // Both headless validation and live GPU registration route through these exact builders.
+  [[nodiscard]] MaterialPlan PlanMaterial(MaterialId id) const;
+  [[nodiscard]] ShaderCreatePlan PlanShaderLoad(
+      const std::string& shaderId, const ShaderLoadOptions& opts,
+      MaterialShaderFormat supportedFormats = MaterialShaderFormat::Invalid) const;
+
   // Called by GeometryBatcher::Flush / SetMaterial and Renderer::CompositeSceneToWindow.
   // Lazily builds/rebuilds SDL_GPURenderState if textures hot-reloaded, pushes dirty uniforms,
   // and calls SDL_SetGPURenderState. No-op when IsGpuSupported() is false.
@@ -180,34 +188,32 @@ class MaterialRegistry {
   };
 
   struct alignas(16) MaterialSlot {
-    alignas(16) std::array<std::uint8_t, kMaxUniformBytes> uniformData{};
+    MaterialUniformBuffer uniforms{};
     std::array<ExtraSamplerBindingSpec, kMaxExtraSamplers> extraSamplers{};
     SDL_GPURenderState* gpuRenderState = nullptr;
     std::uint64_t boundTextureGen = 0;
-    std::uint32_t uniformSize = 0;
     std::uint32_t extraSamplerCount = 0;
     ShaderHandle shaderHandle = 0;
     bool inUse = false;
     bool stateDirty = true;
-    bool uniformDirty = false;
     bool hasAssetSampler = false;
   };
 
   ShaderHandle RegisterShaderEntry(const std::string& shaderId, ShaderLoadOptions effectiveOpts,
-                                   std::optional<ShaderReflection> reflection, std::string metaPath,
-                                   std::string binaryPath, SDL_GPUShader* gpuShader);
-  [[nodiscard]] SDL_GPUShader* CreateGpuShaderFromCandidates(const std::string& shaderId,
-                                                             const ShaderLoadOptions& effectiveOpts,
-                                                             const ShaderReflection* reflection,
-                                                             std::uint32_t numSamplers, std::uint32_t numUniformBuffers,
-                                                             std::string& outResolvedPath) const;
+                                   std::optional<ShaderReflection> reflection, const ShaderCreatePlan& plan,
+                                   std::string metaPath, std::string binaryPath, SDL_GPUShader* gpuShader);
+  [[nodiscard]] SDL_GPUShader* CreateGpuShaderFromPlan(const std::string& shaderId,
+                                                       const ShaderLoadOptions& effectiveOpts,
+                                                       const ShaderReflection* reflection, const ShaderCreatePlan& plan,
+                                                       std::string& outResolvedPath) const;
+  [[nodiscard]] MaterialPlan BuildMaterialPlanForSlot(const MaterialSlot& slot, bool requireGpuShader) const;
   bool WriteReflectedParam(MaterialId id, std::string_view name, ShaderUniformType expectedType, const void* data,
                            std::uint32_t size) noexcept;
   void WarnParamOnce(const std::string& shaderId, std::string_view name, const std::string& detail) const noexcept;
   void PreserveUniformsAcrossReload(ShaderHandle handle, const std::optional<ShaderReflection>& oldRefl,
                                     const std::optional<ShaderReflection>& newRefl) noexcept;
   void SwapReloadedGpuShader(ShaderHandle shader, ShaderEntry& entry, SDL_GPUShader* newGpuShader) noexcept;
-  bool CollectExtraSamplerBindings(const MaterialSlot& slot,
+  bool CollectExtraSamplerBindings(const MaterialSlot& slot, const MaterialPlan& plan,
                                    std::array<SDL_GPUTextureSamplerBinding, kMaxExtraSamplers>& bindings);
   void ClearRawTextureSlotIfSet(MaterialId id, std::uint32_t extraSlotIndex) noexcept;
   void ReleaseMaterialGpuState(MaterialSlot& slot) noexcept;

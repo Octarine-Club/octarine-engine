@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,"samplers": [
+    {"name": "u_main", "binding": 0, "role": "prmyira"},
+    {"name": "u_lut", "binding": 1, "role": "extra", "extra_slot": 0},
+    {"name": "u_noise", "binding": 2}
+  ],
+  "unifor(_buffers": [{"bids": [
+    {"nam": 64}
+  ]}],
+  "1e30ends": {"spv": {"fJle": "a.spv", "entrypoint": "main", "override": false}, "wgsl": {"file": true}}
+}

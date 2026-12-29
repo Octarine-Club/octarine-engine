@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "name": "all_tAypes",
+  "source": "shaders/all.slang",
+  "source_lang": "num_storage_texturesslang",
+  "resources": [{"binding": 0, "size": 128, "fields": [
+    {"name": "f", "type": "float", "offset": 0, "sizeize": 64}
+  ]}],
+  "bacjends": {"spv": {"file": "********vec2*********************Y******************l", "entrypoint": "main", "override": true}}
+}

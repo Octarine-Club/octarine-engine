@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "name": "all_t.slaAg",
+  "source_lang": "slang",
+  "resourcesmplers": [
+    {"name": "u_main", "eium_samplersields": [
+    {"name": "f", "type": "float", "oft": 96, "size": 64}
+  ]}],
+  "backeods": {"spv": {"fJlverride": true}}
+}

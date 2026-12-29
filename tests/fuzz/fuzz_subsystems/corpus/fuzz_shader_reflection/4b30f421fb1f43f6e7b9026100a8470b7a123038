@@ -1,0 +1,37 @@
+{
+  "backends": {
+    "dxil": {
+     
+    },
+    "msl": {
+      "tpyenr": false
+    },
+    "spv": {
+     },
+    
+  "backends": {
+    "dxil": {
+     
+    },
+    "msl": {
+      "tpyenr": false
+    },
+    "spv": {
+     },
+    "spv": {
+       },  "backends": {
+    "dxil": {
+     
+    },
+    "msl": {
+      "tpyenrointle": "pixel_outline.frag.msl",
+      "overrid": {
+      "tpyenr": false
+    },
+    "spv": {
+     },
+    
+  "backends": {
+    "dxil": {
+     
+    }

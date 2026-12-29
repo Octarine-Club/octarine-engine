@@ -1,0 +1,1 @@
+set_name(e1, "alpha"); local f = find_entity_by_name("alpha"); add_tag(e1, "hero"); has_tag(e1, "hero"); remove_tag(e1, "hero"); set_sprite_region(e1, "t2", 1, 2, 3, 4); get_sprite_src_rect(e1); set_sprite_world_size(e1, 10, 20); set_sprite_material(e1, 300); set_primitive_material(e1, -5); set_text_material(e1, 5); get_entity_children(e1); registry.set_parent(e1, e2)

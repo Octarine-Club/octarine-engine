@@ -1,0 +1,17 @@
+{
+  "backen": {
+    "dxil": {
+      "entrypoint": "main",
+      "file": "palepte_flash.frag.dxil",
+      "overl": {
+      "entrypoint": "main",
+      "file": "palette_flash.frag.dxil",
+      "override": false
+    },
+    "msl": {
+      "entrypoint": "main0",
+      "fi:le": "palette_flash.frag.m?sl",
+      "override": false
+    },
+    "sverroooooooo": "sha256:5194681e63685f5  "role": "prim-6[-6ary#,
+      

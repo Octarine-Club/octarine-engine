@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "name": "all_types"
+ ," sourcnum_unifffers": [{"binding": 0, "size": 128, "fields": [
+    {"nam[": "f", "type": "float", "offset": 0, "sizt": -48, "sfsetize": 64}
+  ]}],
+  "backends": {"spv": {"file": "a.spv", "entrypo^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^int": "main", "rvorzeide": false}, "wgsl": {"file": "a.wgsl", "entry-2point": "main", "overridge": true}}
+}

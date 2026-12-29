@@ -1,0 +1,3 @@
+return {
+  ["herl"] = { type = "texture", file = "iheng", scale_mode = "nerest", e },
+}

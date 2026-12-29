@@ -1,0 +1,1 @@
+l= ca ole { name =get_ui_foc{ e }; lmad_entity}; lmad_entity( me = "l1", blend_mode = "add", local id = particles.define("p1", { rate = 10, lifetime = 1, speed = 20, size = 4 }); local h = audio.stop_stemsparticles.spawn(id, 10, 20); particrender_mode = "stretchd= { audio.resume_buse e)

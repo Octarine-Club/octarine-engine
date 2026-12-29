@@ -1,0 +1,4 @@
+return {
+  ["hero"] = { type "images/hero.png", sca7 },
+  ["lin"] = { sca = "shaders/fx.shaderêjseon" },
+}

@@ -233,6 +233,7 @@ set(OCTARINE_ENGINE_TEST_FILES
         EngineIconTest.cpp
         CoreMathFuzzRegressionTest.cpp
         UIGlyphMetricsFuzzRegressionTest.cpp
+        MaterialPlanFuzzRegressionTest.cpp
         SubsystemsFuzzRegressionTest.cpp
 )
 if (NOT OCTARINE_SHIPPED)
@@ -285,6 +286,7 @@ set(_octarine_shipped_test_sources
         "${PROJECT_SOURCE_DIR}/src/General/Logger.cpp"
         "${PROJECT_SOURCE_DIR}/src/General/LuaEscape.cpp"
         "${PROJECT_SOURCE_DIR}/src/Lua/Particles/ParticlePresetLoader.cpp"
+        "${PROJECT_SOURCE_DIR}/src/Renderer/MaterialPlan.cpp"
         "${PROJECT_SOURCE_DIR}/src/Renderer/MaterialRegistry.cpp"
         "${PROJECT_SOURCE_DIR}/src/Renderer/ShaderReflection.cpp"
         "${PROJECT_SOURCE_DIR}/src/Systems/Particles/ParticleEffectDef.cpp"

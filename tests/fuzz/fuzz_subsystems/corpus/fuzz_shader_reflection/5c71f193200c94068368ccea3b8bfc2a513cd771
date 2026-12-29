@@ -1,0 +1,25 @@
+{
+  "backends": {
+
+    "num_storage_textures": 0,
+    "num_un_buffers": 1
+  },
+  "samplers": [
+    {
+      "binding": 0,
+      "n}ame": "u_sprite_tex",
+      "role": "primavy",
+      "set": 2
+    }
+  ],
+  "schema_version": 1,
+  "source ":"sers/pixel_outline.slang",
+  "sour$e_lang": "slang",
+  "stage": "fragment",
+  "uniform_buffers": [
+    {
+      "bindt": 3,
+      "size": 31
+    }
+  ]
+}

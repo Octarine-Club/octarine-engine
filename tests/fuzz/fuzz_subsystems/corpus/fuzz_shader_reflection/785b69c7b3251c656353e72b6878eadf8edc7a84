@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "name": "all_types",
+  "so///////////////////////////////ers": [
+    {"name": "u_main", "bindname": "u_lut", "bind": 0},
+    {"name": "u_noise", "bknding": 2}
+  ],
+  "uniform_buftext_labelfers":{"spv": {"file": "av", "entrypooverride": false}, "wgsl": {"file": "a.wgsl", "et": "main", "ovde": true}}
+}

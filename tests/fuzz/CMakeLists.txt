@@ -48,8 +48,10 @@ add_subdirectory(smoke)
 # Per-subsystem fuzz harness subdirectories.
 add_subdirectory(fuzz_ecs)
 add_subdirectory(fuzz_ldtk_parsers)
+add_subdirectory(fuzz_lua_bindings)
 add_subdirectory(fuzz_core_math)
 add_subdirectory(fuzz_particle_render)
+add_subdirectory(fuzz_subsystems)
 
 get_property(_octarine_all_fuzz_targets GLOBAL PROPERTY OCTARINE_FUZZ_TARGETS)
 if (_octarine_all_fuzz_targets)

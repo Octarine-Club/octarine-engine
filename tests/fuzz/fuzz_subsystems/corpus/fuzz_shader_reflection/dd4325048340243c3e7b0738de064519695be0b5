@@ -1,0 +1,6 @@
+return {
+  ["hero"] = { type = "texture", file = "images", explicit_scale_mode = true, atlas = "main", atlas_id = "__atlas_main", atlas_slice = { x = 0, y = 0, w = 32, h = 32 } },
+  ["fon¶¶¶¶¶¶t-16"] = { type = "font", file = "fo.wav", stream = false, type = "tilemap", replay_gain = 0.85 },
+  ["fx.spv"] = { type = "shaMder", file = "shaders/fx.spv" },
+  ["fxþÿÿÿder.json"] = { type = "shader", file = "shadÿÿÿÿs/fx.shader.json" },
+}

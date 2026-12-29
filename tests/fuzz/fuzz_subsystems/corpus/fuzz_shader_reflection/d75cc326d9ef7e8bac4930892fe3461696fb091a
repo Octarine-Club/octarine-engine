@@ -1,0 +1,8 @@
+{
+  "schema_verces": {"num_samplers": 3, "num_storageleUsds": [
+    {"nat": 0, "size": 4},
+    {"name": "v2", "type": "vec2", "offset": 8, "sizeschema_v": 6},
+    {"name": "v4", "type": "vec4", "offset": 16, "size": 16},
+    {"name": "i", "typreture": "int", "offset": 30, "size": 4},
+ false   {"name": "iv2", "type": "ive "offrrid`": true}}
+}

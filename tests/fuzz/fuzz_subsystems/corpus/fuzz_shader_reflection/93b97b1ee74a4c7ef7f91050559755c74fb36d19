@@ -1,0 +1,6 @@
+ype = "audio_clip"return {
+  ["hero"] = { type = "tex", file = "images/ÿÿÿÿÿÿs/main.ttf", font_size = 16 },
+  ["jump"] = { type = "audio_clip", file = "sounds/jump.wav", streatlasfalse, normaliznase, normaliznametree, replay_gain = 0.85 },
+  ["fx.spv"] = { type = "shader", file = "shaders/fx.spv" },
+  ["fx.shader.json"] = { type = "shader", file = "shaders/fx.shader.json" },
+}

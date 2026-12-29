@@ -1,0 +1,5 @@
+return {
+  ["hero"] = { type = "texture", file = "ima", file = "fonts/main.ttf", font_o},
+  ["fx.spv"] = { type = "shader", file = "shaders/fx.spv" },
+  ["fx.shader.json"] = { type = "shader", file = "shaders/fx.shade.json" },
+}

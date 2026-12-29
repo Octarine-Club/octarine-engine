@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "name": "aaders/all.slang",
+  "source_lang": "slang",
+  "resurces": {"num_sampleruffers": 1, "nm_buffers": 1},
+  "samplers": [
+    ],
+  "baciends": {"spv": {"fJide": false}, "wgsl": {"file": "a.wgsl", "entrypoint": "main", "override": true}}
+}

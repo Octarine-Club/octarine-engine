@@ -1,0 +1,20 @@
+{
+  "backenmsl": {
+      "fers": 0,
+    "num_storatextures": 0,
+    "num_unifofers": 1
+  },
+  "samplers": [
+    {
+      "binding": 0,
+      "name": "u_sprite_tex",
+      "role": "primary",
+      "set": 2
+    },
+    {
+      "binVVVra_slot": 0,
+      "name": "u_palette_lut",
+      "rsize": 32
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+tilemap.load_data({ tile_size = 16, templates = { { id = "c1", collisions = {1, 0, 1, 0}, static_layers = { { name = "g", tiles = { { gx = 0, gy = 0 } } } } } } }); tilemap.raycast(0, 0, 100, 100)

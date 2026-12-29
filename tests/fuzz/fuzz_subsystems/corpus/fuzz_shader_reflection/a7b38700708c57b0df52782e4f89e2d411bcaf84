@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,"samplers": [
+    {"name": "u_main", "binding": 0, "role": "prmyira"},
+    {"name": "u_l!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!ut", "binding": 1, "role": "extra", "extra_slot": 0},
+    {"name": "u_noise", "binding": 2}
+  ],
+  "unifor(_buffers": [{"bids": [
+    {"name": "f", "type": "fl", "type": "mat4", "offset": 96, "size": 64}
+  ]}],
+  "backen(ds": {"spv": {"fJle":

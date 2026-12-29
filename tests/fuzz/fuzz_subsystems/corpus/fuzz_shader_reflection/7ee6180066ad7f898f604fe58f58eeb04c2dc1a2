@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,"samplers": [
+    {"name": "u_main", "binding": 0, "role": "prmyira"},
+    {"name": "u_lut", "binding": 1, "role": "extraes",
+  "soalotname": 0, "size": 128, "fields": [
+    {"name": "f", "type": "fl", "type": "mat4", "offset": 96, "size": 64}
+  ]}],
+  "backends": {"spv": {"fJle": "a.spv", "entrypoint":false}, "wgsl": {"file": true}}
+}

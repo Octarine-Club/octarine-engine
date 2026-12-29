@@ -180,6 +180,7 @@ endif ()
 # octarine_renderer - render-queue producer drain + SDL_Renderer wrapper.
 # -----------------------------------------------------------------------------
 octarine_library(octarine_renderer
+        Renderer/MaterialPlan.cpp
         Renderer/MaterialRegistry.cpp
         Renderer/Renderer.cpp
         Renderer/RenderQueueStats.cpp
