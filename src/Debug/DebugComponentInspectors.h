@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ECS/Component.h"
@@ -29,7 +30,7 @@ class DebugComponentInspectorRegistry {
     for (auto& entry : entries) {
       if (entry.componentId == cid) {
         entry.displayName = std::move(displayName);
-        entry.drawInspector = [drawer](Registry& reg, Entity ent) {
+        entry.drawInspector = [drawer = std::move(drawer)](Registry& reg, Entity ent) {
           if (reg.HasComponent<T>(ent)) {
             drawer(reg, ent, reg.GetComponent<T>(ent));
           }
@@ -42,7 +43,7 @@ class DebugComponentInspectorRegistry {
     entry.componentId = cid;
     entry.displayName = std::move(displayName);
     entry.hasComponent = [](const Registry& reg, Entity ent) { return reg.HasComponent<T>(ent); };
-    entry.drawInspector = [drawer](Registry& reg, Entity ent) {
+    entry.drawInspector = [drawer = std::move(drawer)](Registry& reg, Entity ent) {
       if (reg.HasComponent<T>(ent)) {
         drawer(reg, ent, reg.GetComponent<T>(ent));
       }

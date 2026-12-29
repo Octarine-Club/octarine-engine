@@ -186,6 +186,20 @@ OCTARINE_TEST_SUITE(DevListenServerTest) {
 
     Check(RoundTripRaw(port, 999U, "ignored", replyOp, replyBody), "RoundTripRaw with unknown opcode 999 completes");
     Check(replyOp == kErrorReplyOp && replyBody.empty(), "unknown opcode 999 returns kErrorReplyOp with empty body");
+
+    // Wire opcodes > 255 whose low byte matches a valid OpCode must still be rejected rather than
+    // aliasing the low-byte opcode when narrowed to OpCode (uint8_t).
+    const std::uint32_t aliasedHello = 256U + static_cast<std::uint32_t>(OpCode::Hello);
+    Check(RoundTripRaw(port, aliasedHello, {}, replyOp, replyBody),
+          "RoundTripRaw with high-bit aliased Hello opcode (257) completes");
+    Check(replyOp == kErrorReplyOp && replyBody.empty(),
+          "high-bit aliased Hello opcode (257) returns kErrorReplyOp without aliasing Hello");
+
+    const std::uint32_t aliasedEval = 256U + static_cast<std::uint32_t>(OpCode::EvalLua);
+    Check(RoundTripRaw(port, aliasedEval, "return 1", replyOp, replyBody),
+          "RoundTripRaw with high-bit aliased EvalLua opcode (266) completes");
+    Check(replyOp == kErrorReplyOp && replyBody.empty(),
+          "high-bit aliased EvalLua opcode (266) returns kErrorReplyOp without aliasing EvalLua");
   }
 
   {

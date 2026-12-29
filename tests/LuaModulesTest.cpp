@@ -1,5 +1,6 @@
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <sol/sol.hpp>
@@ -623,7 +624,8 @@ void TestEntityAndUiHelpers(sol::state& lua, Game& game) {
   label.fontId = "font_default";
   reg->AddComponent(parent, label);
   reg->AddComponent(parent, SpriteComponent("tex_old", 32.0F, 32.0F, 0, true, 1.0F, 2.0F));
-  auto* fakeTex = reinterpret_cast<SDL_Texture*>(static_cast<std::uintptr_t>(0x1234));
+  alignas(std::max_align_t) unsigned char dummyTexStorage = 0;
+  auto* fakeTex = reinterpret_cast<SDL_Texture*>(&dummyTexStorage);
   spriteCache.Store(parent, fakeTex, SDL_FRect{0.0F, 0.0F, 32.0F, 32.0F}, 1);
 
   lua["e_parent"] = parent;

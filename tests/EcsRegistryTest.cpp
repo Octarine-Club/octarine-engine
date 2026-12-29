@@ -391,11 +391,13 @@ OCTARINE_TEST_SUITE(EcsRegistryTest) {
 
     // Fill chunk 0 and spill 5 entities into chunk 1.
     std::vector<Entity> chunk0Entities;
+    chunk0Entities.reserve(capacity);
     chunk0Entities.push_back(sample);
     for (size_t i = 1; i < capacity; ++i) {
       chunk0Entities.push_back(registry.CreateEntityWithBundle(Position{static_cast<float>(i), 0.0f}, Velocity{}));
     }
     std::vector<Entity> chunk1Entities;
+    chunk1Entities.reserve(5);
     for (size_t i = 0; i < 5; ++i) {
       chunk1Entities.push_back(
           registry.CreateEntityWithBundle(Position{100.0f + static_cast<float>(i), 0.0f}, Velocity{}));
@@ -653,6 +655,85 @@ OCTARINE_TEST_SUITE(EcsRegistryTest) {
     registry.Set<SingletonTag>(SingletonTag{77});
     const SingletonTag* tagPtr = constReg.TryGet<SingletonTag>();
     Check(tagPtr != nullptr && tagPtr->value == 77, "TryGet returns pointer to Set singleton");
+    registry.ValidateInvariants();
+  }
+
+  // CreateEntityWithBundle perfect-forwarding semantics: lvalues copy directly into chunk slots
+  // without mutating the source, and rvalues move directly without copies.
+  {
+    struct Counters {
+      int copies = 0;
+      int moves = 0;
+    };
+    struct ForwardingTracked {
+      Counters* counters;
+      std::string payload;
+
+      ForwardingTracked(Counters* c, std::string p) : counters(c), payload(std::move(p)) {}
+      ForwardingTracked(const ForwardingTracked& other) : counters(other.counters), payload(other.payload) {
+        ++counters->copies;
+      }
+      ForwardingTracked(ForwardingTracked&& other) noexcept
+          : counters(other.counters), payload(std::move(other.payload)) {
+        ++counters->moves;
+      }
+      ForwardingTracked& operator=(const ForwardingTracked& other) {
+        if (this != &other) {
+          counters = other.counters;
+          payload = other.payload;
+          ++counters->copies;
+        }
+        return *this;
+      }
+      ForwardingTracked& operator=(ForwardingTracked&& other) noexcept {
+        if (this != &other) {
+          counters = other.counters;
+          payload = std::move(other.payload);
+          ++counters->moves;
+        }
+        return *this;
+      }
+      ~ForwardingTracked() = default;
+    };
+
+    struct MoveOnlyBundleComp {
+      std::string payload;
+      explicit MoveOnlyBundleComp(std::string p) : payload(std::move(p)) {}
+      MoveOnlyBundleComp(const MoveOnlyBundleComp&) = delete;
+      MoveOnlyBundleComp& operator=(const MoveOnlyBundleComp&) = delete;
+      MoveOnlyBundleComp(MoveOnlyBundleComp&&) noexcept = default;
+      MoveOnlyBundleComp& operator=(MoveOnlyBundleComp&&) noexcept = default;
+      ~MoveOnlyBundleComp() = default;
+    };
+
+    Registry registry;
+    Counters counters{};
+
+    ForwardingTracked lval(&counters, "keep-lval");
+    const Entity eLval = registry.CreateEntityWithBundle(lval);
+    Check(lval.payload == "keep-lval", "CreateEntityWithBundle preserves non-const lvalue source");
+    Check(registry.GetComponent<ForwardingTracked>(eLval).payload == "keep-lval",
+          "CreateEntityWithBundle copies non-const lvalue payload");
+    Check(counters.copies == 1 && counters.moves == 0,
+          "CreateEntityWithBundle copies lvalue directly into chunk with zero moves");
+
+    counters = {};
+    const ForwardingTracked constLval(&counters, "keep-const");
+    const Entity eConst = registry.CreateEntityWithBundle(constLval);
+    Check(registry.GetComponent<ForwardingTracked>(eConst).payload == "keep-const",
+          "CreateEntityWithBundle copies const lvalue payload");
+    Check(counters.copies == 1 && counters.moves == 0,
+          "CreateEntityWithBundle copies const lvalue directly into chunk with zero moves");
+
+    counters = {};
+    const Entity eRval =
+        registry.CreateEntityWithBundle(ForwardingTracked(&counters, "move-rval"), MoveOnlyBundleComp("move-only"));
+    Check(registry.GetComponent<ForwardingTracked>(eRval).payload == "move-rval",
+          "CreateEntityWithBundle moves rvalue payload");
+    Check(registry.GetComponent<MoveOnlyBundleComp>(eRval).payload == "move-only",
+          "CreateEntityWithBundle moves move-only component");
+    Check(counters.copies == 0 && counters.moves == 1,
+          "CreateEntityWithBundle moves rvalue directly into chunk with zero copies and one move");
     registry.ValidateInvariants();
   }
 

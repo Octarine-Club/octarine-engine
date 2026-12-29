@@ -189,7 +189,7 @@ bool ParseSingleCliArg(const int argc, char* argv[], int& idx, StartupCliArgs& o
     return !parseErr;
   }
   if (TryConsumeBoolFlag(currentArg, out)) return true;
-  if (currentArg.starts_with("-")) {
+  if (currentArg.starts_with('-')) {
     Logger::Warn("Unknown command-line argument: " + currentArg);
   } else {
     out.gamePath = currentArg;

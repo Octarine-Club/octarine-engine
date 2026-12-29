@@ -4585,6 +4585,7 @@ void TestBatchDUIRuntimeLifecycleExprAndSelectiveRefresh() {
   // Recycle initial entity slots so mounted UI widgets receive generation > 0 EntityIDs (ENG-ECS-04).
   {
     std::vector<Entity> recycled;
+    recycled.reserve(16);
     for (int i = 0; i < 16; ++i) {
       recycled.push_back(reg.CreateEntity());
     }

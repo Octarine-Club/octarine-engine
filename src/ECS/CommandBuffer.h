@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -56,7 +57,7 @@ struct Channel {
 // on the main thread (e.g. entity destruction).
 class CommandBuffer {
  public:
-  enum class CommandType { Blam, Despawn };
+  enum class CommandType : std::uint8_t { Blam, Despawn };
   struct EntityCommand {
     CommandType type{};
     Entity entity{};

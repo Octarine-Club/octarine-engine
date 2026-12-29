@@ -1488,14 +1488,27 @@ OCTARINE_TEST_SUITE(RenderQueueTest) {
     Check(!queue.IsEmpty(), "color grid emitted commands into queue");
 
     // Opaque 100x100 viewport with 50x50 cells:
-    // Emits 1 full-viewport background square (color1, batchKey 0x100)
-    // plus alternating squares (color2, batchKey 0x200).
+    // Emits 1 full-viewport background square (color1, BatchKeyColor1 -> hash 0)
+    // plus alternating squares (color2, BatchKeyColor2 -> non-zero hash).
+    CheckEq(
+        RenderKey::ComputeSortKey(0U, 0.0F, RenderableType::SQUARE_PRIMITIVE, RenderColorGridSystem::BatchKeyColor1()) &
+            0xFFFFU,
+        std::uint64_t{0U}, "BatchKeyColor1 hashes to minimum 16-bit bucket 0");
+    Check((RenderKey::ComputeSortKey(0U, 0.0F, RenderableType::SQUARE_PRIMITIVE,
+                                     RenderColorGridSystem::BatchKeyColor2()) &
+           0xFFFFU) != 0U,
+          "BatchKeyColor2 hashes to a non-zero 16-bit bucket");
+
     const auto& firstCmd = queue.begin()->payload.square;
     CheckEq(firstCmd.destRect.w, 100.0f, "opaque background width covers visible viewport");
     CheckEq(firstCmd.destRect.h, 100.0f, "opaque background height covers visible viewport");
 
     queue.Sort();
-    // Sort radix groups all same-batchKey primitives together
+    // Sort radix keeps color1 background (batch hash 0) ahead of color2 foreground cells
+    const auto& sortedFirstCmd = queue.begin()->payload.square;
+    CheckEq(sortedFirstCmd.destRect.w, 100.0f, "sorted background width stays first after Sort");
+    CheckEq(sortedFirstCmd.destRect.h, 100.0f, "sorted background height stays first after Sort");
+
     std::vector<uint64_t> sortKeys;
     for (const auto& key : queue) {
       sortKeys.push_back(key.sortKey);

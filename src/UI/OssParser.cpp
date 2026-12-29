@@ -608,7 +608,7 @@ bool OssParser::ParseDimension(std::string_view str, float& outValue, UIUnit& ou
     outUnit = UIUnit::Auto;
     return true;
   }
-  if (lower.ends_with("%")) {
+  if (lower.ends_with('%')) {
     float v = 0.0f;
     if (!ParseFloat(std::string_view(lower).substr(0, lower.size() - 1), v)) return false;
     outValue = v;

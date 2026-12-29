@@ -145,7 +145,7 @@ bool SerializeTable(const sol::table& table, std::string& out, std::string* erro
   if (!CollectOrderedKeys(table, orderedKeys, error)) return false;
 
   const std::string indent(static_cast<size_t>(depth + 1) * 2, ' ');
-  out += "{";
+  out += '{';
   bool first = true;
   for (const auto& key : orderedKeys) {
     const std::string keyText = KeyToLua(key, error);
@@ -158,10 +158,10 @@ bool SerializeTable(const sol::table& table, std::string& out, std::string* erro
     if (!SerializeValue(table.get<sol::object>(key), out, error, depth + 1, visited)) return false;
   }
   if (!first) {
-    out += "\n";
+    out += '\n';
     out += std::string(static_cast<size_t>(depth) * 2, ' ');
   }
-  out += "}";
+  out += '}';
 
   visited.erase(table.pointer());
   return true;

@@ -36,6 +36,7 @@ constexpr int kSocketError = -1;
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -264,6 +265,13 @@ void ServeConnection(socket_t cs, ListenerContext& ctx) {
   const std::uint32_t body_len = length - static_cast<std::uint32_t>(sizeof(std::uint32_t));
   std::vector<char> body(body_len);
   if (body_len > 0 && !ReadAll(cs, body.data(), body_len)) {
+    CloseSocket(cs);
+    return;
+  }
+
+  if (op > std::numeric_limits<std::uint8_t>::max()) {
+    Logger::Warn("DevListenServer: unknown op=" + std::to_string(op));
+    WriteFrame(cs, kErrorReplyOp, nullptr, 0);
     CloseSocket(cs);
     return;
   }

@@ -52,7 +52,7 @@ std::string WriteProjectFile(Registry& registry, const std::string& relPath, con
     Logger::Error("DevListenServer: no project base path configured for write");
     return {};
   }
-  const std::string abs = file_sandbox::Resolve(assets->GetBasePath(), relPath);
+  std::string abs = file_sandbox::Resolve(assets->GetBasePath(), relPath);
   if (abs.empty()) {
     Logger::Error("DevListenServer: rejected out-of-sandbox path: " + relPath);
     return {};

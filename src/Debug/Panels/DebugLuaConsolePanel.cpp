@@ -103,7 +103,7 @@ void ExecuteLuaCommand(Registry& registry, const std::string& command) {
   sol::state& lua = **luaPtr;
 
   std::string code = command;
-  if (code.starts_with("=")) {
+  if (code.starts_with('=')) {
     code = "return (" + code.substr(1) + ")";
   }
 
@@ -138,7 +138,7 @@ void DrawToolbar(ConsoleState& state) {
     std::string all;
     Logger::ForEachHistory([&all](const std::string& line) {
       all += line;
-      all += "\n";
+      all += '\n';
     });
     ImGui::SetClipboardText(all.c_str());
   }

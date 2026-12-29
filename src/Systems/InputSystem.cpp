@@ -980,7 +980,7 @@ std::string InputSystem::CanonicalizeGamepadButton(const std::string_view raw) {
 }
 
 std::string InputSystem::CanonicalizeKeyName(const std::string_view raw) {
-  const std::string lower = MakeKey(std::string(StripAnyDevicePrefix(raw)));
+  std::string lower = MakeKey(std::string(StripAnyDevicePrefix(raw)));
   if (lower == "ctrl" || lower == "control") return "ctrl";
   if (lower == "shift") return "shift";
   if (lower == "alt") return "alt";

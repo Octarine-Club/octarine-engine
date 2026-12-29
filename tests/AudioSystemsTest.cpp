@@ -1,6 +1,7 @@
 #include <SDL3/SDL.h>
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -40,6 +41,12 @@ using octarine::test::Check;
 using octarine::test::CheckEq;
 
 namespace {
+
+struct alignas(std::max_align_t) DummyTrackSlot {
+  std::byte storage{};
+};
+
+MIX_Track* AsDummyTrack(DummyTrackSlot& slot) noexcept { return reinterpret_cast<MIX_Track*>(&slot); }
 
 void TestUpdateListenerTransformSystem() {
   Registry registry;
@@ -205,8 +212,10 @@ void TestAudioTrackCacheGenerationAndVoiceLimits() {
   AudioTrackCache trackCache;
 
   const Entity gen0 = registry.CreateEntity();
-  auto* trackA = reinterpret_cast<MIX_Track*>(static_cast<std::uintptr_t>(0xCAFE));
-  auto* trackB = reinterpret_cast<MIX_Track*>(static_cast<std::uintptr_t>(0xBEEF));
+  DummyTrackSlot dummyTrackA{};
+  DummyTrackSlot dummyTrackB{};
+  MIX_Track* trackA = AsDummyTrack(dummyTrackA);
+  MIX_Track* trackB = AsDummyTrack(dummyTrackB);
   trackCache.Store(gen0, trackA, 1U);
   Check(trackCache.Track(gen0) == trackA, "AudioTrackCache finds track stored for generation-0 entity");
 
@@ -263,9 +272,12 @@ void TestAudioPlayEventPitchAndTrackPruning() {
     stoppedGen = entry.generation;
   });
 
-  auto* trackA = reinterpret_cast<MIX_Track*>(static_cast<std::uintptr_t>(0x1111));
-  auto* trackB = reinterpret_cast<MIX_Track*>(static_cast<std::uintptr_t>(0x2222));
-  auto* trackC = reinterpret_cast<MIX_Track*>(static_cast<std::uintptr_t>(0x3333));
+  DummyTrackSlot dummyTrackA{};
+  DummyTrackSlot dummyTrackB{};
+  DummyTrackSlot dummyTrackC{};
+  MIX_Track* trackA = AsDummyTrack(dummyTrackA);
+  MIX_Track* trackB = AsDummyTrack(dummyTrackB);
+  MIX_Track* trackC = AsDummyTrack(dummyTrackC);
 
   const Entity aliveEmitter = registry.CreateEntity();
   registry.AddComponent(aliveEmitter, AudioSourceComponent("bgm_gameplay", 0.75F, 1.0F, true));

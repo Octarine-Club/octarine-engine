@@ -396,7 +396,7 @@ std::string InjectMockControllerSnippets(const std::string_view serializedTableB
   }
   out += "return ";
   out += body;
-  out += "\n";
+  out += '\n';
   return out;
 }
 

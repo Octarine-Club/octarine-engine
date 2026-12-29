@@ -1988,9 +1988,9 @@ void ConfigureTooltipEntity(const std::shared_ptr<UIViewInstance>& view, const E
   tip.delaySeconds = std::max(0.0f, delay);
   tip.showOnFocus = ParseBoolStr(node.GetAttr("show-on-focus", "true"), true);
   if (reg->HasComponent<UITooltipComponent>(hostEnt)) {
-    reg->GetComponent<UITooltipComponent>(hostEnt) = tip;
+    reg->GetComponent<UITooltipComponent>(hostEnt) = std::move(tip);
   } else {
-    reg->AddComponent(hostEnt, tip);
+    reg->AddComponent(hostEnt, std::move(tip));
   }
 }
 

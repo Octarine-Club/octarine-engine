@@ -99,7 +99,7 @@ std::string FormatOverloadType(const LuaFunctionSchema& ov) {
       s += p.name + (p.optional ? "?: " : ": ") + p.type;
     }
   }
-  s += ")";
+  s += ')';
   if (!ov.returns.empty()) {
     s += ": ";
     for (std::size_t i = 0; i < ov.returns.size(); ++i) {

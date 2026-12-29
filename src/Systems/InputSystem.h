@@ -317,7 +317,7 @@ class InputSystem {
   static void Dispatch(const std::vector<CallbackEntry>& entries, const Args&... args) {
     if (entries.empty()) return;
     // Copy so a callback can safely unsubscribe during dispatch.
-    const auto snapshot = entries;
+    const auto snapshot = entries;  // NOLINT(performance-unnecessary-copy-initialization) -- re-entrancy snapshot
     for (const auto& entry : snapshot) {
       if (entry.fn == sol::lua_nil) continue;
       auto result = entry.fn(args...);

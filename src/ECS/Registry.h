@@ -121,7 +121,7 @@ class Registry {
 
   // Creates an entity populated with components in a single archetype transition.
   template <typename... TComponents>
-  Entity CreateEntityWithBundle(TComponents... components) {
+  Entity CreateEntityWithBundle(TComponents&&... components) {
     static_assert(sizeof...(TComponents) > 0, "CreateEntityWithBundle requires at least one component");
     std::array<Entity, sizeof...(TComponents)> componentEntities{Component<std::decay_t<TComponents>>()...};
     std::array<ComponentID, sizeof...(TComponents)> ids{};
@@ -144,8 +144,8 @@ class Registry {
     ++user_entity_count_;
     ++structural_epoch_;
 
-    PlaceBundle(archetype, location, componentEntities, std::forward_as_tuple(std::move(components)...),
-                std::index_sequence_for<TComponents...>{});
+    PlaceBundle(archetype, location, componentEntities, std::index_sequence_for<TComponents...>{},
+                std::forward<TComponents>(components)...);
     PromoteToActive(location);
     return entity;
   }
@@ -787,10 +787,11 @@ class Registry {
   void FlushPendingDestruction();
   void FlushDespawns(const std::vector<Entity>& despawns);
 
-  template <typename Tuple, size_t N, size_t... Is>
-  void PlaceBundle(Archetype* archetype, const EntityLocation& location, const std::array<Entity, N>& componentEntities,
-                   Tuple&& comps, std::index_sequence<Is...>) {
-    (archetype->AddComponent(location, componentEntities[Is], std::move(std::get<Is>(comps))), ...);
+  template <size_t N, size_t... Is, typename... TComponents>
+  static void PlaceBundle(Archetype* archetype, const EntityLocation& location,
+                          const std::array<Entity, N>& componentEntities, std::index_sequence<Is...>,
+                          TComponents&&... comps) {
+    (archetype->AddComponent(location, componentEntities[Is], std::forward<TComponents>(comps)), ...);
   }
 
   std::unique_ptr<EntityManager> entity_manager_;

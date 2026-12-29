@@ -1,11 +1,12 @@
 #pragma once
 
+#include <cstdint>
 #include <string_view>
 
 #include "EventBus/Event.h"
 
 struct WindowLifecycleEvent : Event {
-  enum class Reason {
+  enum class Reason : std::uint8_t {
     FocusLost,
     FocusGained,
     Minimized,

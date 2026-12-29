@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace octarine {
@@ -8,7 +9,7 @@ namespace octarine {
 // <saveDataPath>/.instance.lock. Automatically released on destruction or process exit.
 class InstanceLock {
  public:
-  enum class AcquireResult {
+  enum class AcquireResult : std::uint8_t {
     Acquired,
     AlreadyRunning,
     Error,
