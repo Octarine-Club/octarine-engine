@@ -4,20 +4,24 @@
 #include <cassert>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <source_location>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
-#include "Logger.h"
+#include "General/Logger.h"
+#include "General/TraceRecorder.h"
 
 namespace PerfUtils {
-inline std::string DurationToMs(std::chrono::time_point<std::chrono::high_resolution_clock> start,
-                                std::chrono::time_point<std::chrono::high_resolution_clock> end) {
+template <typename Clock>
+inline std::string DurationToMs(const std::chrono::time_point<Clock> start, const std::chrono::time_point<Clock> end) {
   const auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start).count();
   const auto ms = static_cast<double>(duration) * 0.001;
   return std::to_string(ms);
@@ -46,8 +50,22 @@ inline float GetPercentile(const std::vector<float>& samples, const float percen
 
 class ScopedTimer {
  public:
-  explicit ScopedTimer(std::string name = "", const std::source_location& loc = std::source_location::current())
-      : m_name(std::move(name)), m_location(loc), m_start(std::chrono::high_resolution_clock::now()) {}
+  explicit ScopedTimer(const char* name, const char* category = "profile",
+                       const std::source_location& loc = std::source_location::current())
+      : m_staticName(name),
+        m_category(category != nullptr ? category : "profile"),
+        m_location(loc),
+        m_start(std::chrono::steady_clock::now()) {}
+
+  explicit ScopedTimer(std::string name, const char* category = "profile",
+                       const std::source_location& loc = std::source_location::current())
+      : m_category(category != nullptr ? category : "profile"),
+        m_ownedName(std::move(name)),
+        m_location(loc),
+        m_start(std::chrono::steady_clock::now()) {}
+
+  explicit ScopedTimer(const std::source_location& loc = std::source_location::current())
+      : m_location(loc), m_start(std::chrono::steady_clock::now()) {}
 
   ScopedTimer(const ScopedTimer&) = delete;
   ScopedTimer& operator=(const ScopedTimer&) = delete;
@@ -57,9 +75,24 @@ class ScopedTimer {
 
   ~ScopedTimer() {
     try {
-      const auto end = std::chrono::high_resolution_clock::now();
-      const std::string finalName = m_name.empty() ? m_location.function_name() : m_name;
-      Logger::Info("TIMER: " + finalName + ": " + DurationToMs(m_start, end) + "ms");
+      const auto end = std::chrono::steady_clock::now();
+      const char* resolvedName = m_staticName;
+      if (resolvedName == nullptr) {
+        resolvedName = m_ownedName.empty() ? m_location.function_name() : m_ownedName.c_str();
+      } else if (resolvedName[0] == '\0') {
+        resolvedName = m_location.function_name();
+      }
+#ifdef OCTARINE_PROFILING
+      if (octarine::TraceRecorder::IsActive()) {
+        const auto startNs = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(m_start.time_since_epoch()).count());
+        const auto durNs =
+            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(end - m_start).count());
+        octarine::TraceRecorder::RecordComplete(resolvedName, m_category, startNs, durNs);
+        return;
+      }
+#endif
+      Logger::Info(std::string("TIMER: ") + resolvedName + ": " + DurationToMs(m_start, end) + "ms");
     } catch (const std::exception& e) {
       std::fprintf(stderr, "PerfUtils::ScopedTimer destructor error: %s\n", e.what());
     } catch (...) {
@@ -68,67 +101,86 @@ class ScopedTimer {
   }
 
  private:
-  std::string m_name;
+  const char* m_staticName{nullptr};
+  [[maybe_unused]] const char* m_category{"profile"};
+  std::string m_ownedName;
   std::source_location m_location;
-  std::chrono::time_point<std::chrono::high_resolution_clock> m_start;
+  std::chrono::time_point<std::chrono::steady_clock> m_start;
 };
 
+// Thread-local duration accumulator. Keeping state thread_local eliminates cross-thread
+// Reset() races between background workers (e.g., async collision) and the main thread.
 class ProfilingAccumulator {
  public:
+  struct ThreadState {
+    std::chrono::steady_clock::rep startTicks{0};
+    std::map<std::string, long long> accumulatedTimes;
+  };
+
   static void Add(const std::string& timerName, const long long duration_microseconds) {
-    std::scoped_lock lock(s_mutex);
-    s_accumulated_times[timerName] += duration_microseconds;
+    CurrentThreadState().accumulatedTimes[timerName] += duration_microseconds;
   }
 
   static void Reset() {
-    std::scoped_lock lock(s_mutex);
-    s_accumulated_times.clear();
-    s_start_ticks = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+    auto& state = CurrentThreadState();
+    state.accumulatedTimes.clear();
+    state.startTicks = std::chrono::steady_clock::now().time_since_epoch().count();
   }
 
   static void Report(const std::string& reportName) {
-    std::scoped_lock lock(s_mutex);
+    const auto& state = CurrentThreadState();
+    const auto start = std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(state.startTicks));
+    const auto end = std::chrono::steady_clock::now();
+#ifdef OCTARINE_PROFILING
+    if (octarine::TraceRecorder::IsActive()) {
+      const auto startNs = static_cast<std::uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count());
+      const auto durNs =
+          static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count());
+      octarine::TraceRecorder::RecordComplete(reportName.c_str(), "accum", startNs, durNs);
+      return;
+    }
+#endif
     const std::string header = "--- Accumulated Performance Report: " + reportName + " ---";
     Logger::Info(header);
-    const auto start = std::chrono::time_point<std::chrono::high_resolution_clock>(
-        std::chrono::high_resolution_clock::duration(s_start_ticks));
-    const auto end = std::chrono::high_resolution_clock::now();
     Logger::Info("ACCUM TOTAL: " + DurationToMs(start, end) + "ms");
-    for (const auto& [name, total_duration] : s_accumulated_times) {
-      const auto ms = static_cast<double>(total_duration.load()) * 0.001;
+    for (const auto& [name, total_duration] : state.accumulatedTimes) {
+      const auto ms = static_cast<double>(total_duration) * 0.001;
       Logger::Info("ACCUM: " + name + ": " + std::to_string(ms) + "ms");
     }
     Logger::Info(std::string(header.size(), '-'));
   }
 
-  static std::map<std::string, long long> GetAccumulatedTimes() {
-    std::scoped_lock lock(s_mutex);
-    std::map<std::string, long long> result;
-    for (const auto& [name, total_duration] : s_accumulated_times) {
-      result[name] = total_duration.load();
-    }
-    return result;
+  static std::map<std::string, long long> GetAccumulatedTimes() { return CurrentThreadState().accumulatedTimes; }
+
+  static void Clear() { CurrentThreadState().accumulatedTimes.clear(); }
+
+  // Swaps out the calling thread's current state and begins a clean nested session.
+  static ThreadState SwapAndResetForSession() {
+    auto& state = CurrentThreadState();
+    ThreadState fresh;
+    fresh.startTicks = std::chrono::steady_clock::now().time_since_epoch().count();
+    std::swap(state, fresh);
+    return fresh;
   }
 
-  static void Clear() {
-    std::scoped_lock lock(s_mutex);
-    s_accumulated_times.clear();
-  }
+  static void RestoreSessionState(ThreadState previous) { CurrentThreadState() = std::move(previous); }
 
  private:
-  inline static std::mutex s_mutex;
-  inline static std::chrono::high_resolution_clock::rep s_start_ticks{0};
-  inline static std::map<std::string, std::atomic<long long>> s_accumulated_times;
+  static ThreadState& CurrentThreadState() {
+    thread_local ThreadState state;
+    return state;
+  }
 };
 
 class AccumulatingScopedTimer {
  public:
   explicit AccumulatingScopedTimer(std::string name)
-      : m_name(std::move(name)), m_start(std::chrono::high_resolution_clock::now()) {}
+      : m_name(std::move(name)), m_start(std::chrono::steady_clock::now()) {}
 
   ~AccumulatingScopedTimer() {
     try {
-      const auto end = std::chrono::high_resolution_clock::now();
+      const auto end = std::chrono::steady_clock::now();
       const auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - m_start).count();
       ProfilingAccumulator::Add(m_name, duration);
     } catch (const std::exception& e) {
@@ -145,12 +197,13 @@ class AccumulatingScopedTimer {
 
  private:
   std::string m_name;
-  std::chrono::time_point<std::chrono::high_resolution_clock> m_start;
+  std::chrono::time_point<std::chrono::steady_clock> m_start;
 };
 
 class AggregateProfilingSession {
  public:
-  explicit AggregateProfilingSession(std::string name) : m_name(std::move(name)) { ProfilingAccumulator::Reset(); }
+  explicit AggregateProfilingSession(std::string name)
+      : m_name(std::move(name)), m_previousState(ProfilingAccumulator::SwapAndResetForSession()) {}
 
   ~AggregateProfilingSession() {
     try {
@@ -159,6 +212,11 @@ class AggregateProfilingSession {
       std::fprintf(stderr, "PerfUtils::AggregateProfilingSession destructor error: %s\n", e.what());
     } catch (...) {
       std::fputs("PerfUtils::AggregateProfilingSession destructor unknown error\n", stderr);
+    }
+    try {
+      ProfilingAccumulator::RestoreSessionState(std::move(m_previousState));
+    } catch (...) {
+      std::fputs("PerfUtils::AggregateProfilingSession restore error\n", stderr);
     }
   }
 
@@ -169,6 +227,7 @@ class AggregateProfilingSession {
 
  private:
   std::string m_name;
+  ProfilingAccumulator::ThreadState m_previousState;
 };
 
 // Frame-scoped integer counters, separate from duration-based profiling.
@@ -222,10 +281,20 @@ class PerfCounters {
     return result;
   }
 
-  // Emit each counter as `COUNTER: name: value` on the logger. Intended to be called once per
-  // frame so bench output gets the same per-frame granularity as `TIMER:` lines.
+  // Emit each counter as `COUNTER: name: value` on the logger, or as binary trace counter
+  // events when TraceRecorder is active (avoiding spdlog I/O distortion during trace captures).
   static void Report() {
     std::scoped_lock lock(s_mutex);
+#ifdef OCTARINE_PROFILING
+    if (octarine::TraceRecorder::IsActive()) {
+      const std::uint64_t tsNs = octarine::TraceRecorder::NowNs();
+      for (const auto& [name, counter] : s_counters) {
+        octarine::TraceRecorder::RecordCounter(name.c_str(), "counter", tsNs,
+                                               static_cast<std::int64_t>(counter->load(std::memory_order_relaxed)));
+      }
+      return;
+    }
+#endif
     for (const auto& [name, counter] : s_counters) {
       Logger::Info("COUNTER: " + name + ": " + std::to_string(counter->load(std::memory_order_relaxed)));
     }
@@ -238,15 +307,35 @@ class PerfCounters {
 
 template <typename Func>
 auto LogTime(const std::string& name, Func&& func) -> std::invoke_result_t<Func> {
-  const auto start = std::chrono::high_resolution_clock::now();
+  const auto start = std::chrono::steady_clock::now();
   if constexpr (std::is_void_v<std::invoke_result_t<Func>>) {
     std::forward<Func>(func)();
-    const auto end = std::chrono::high_resolution_clock::now();
+    const auto end = std::chrono::steady_clock::now();
+#ifdef OCTARINE_PROFILING
+    if (octarine::TraceRecorder::IsActive()) {
+      const auto startNs = static_cast<std::uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count());
+      const auto durNs =
+          static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count());
+      octarine::TraceRecorder::RecordComplete(name.c_str(), "profile", startNs, durNs);
+      return;
+    }
+#endif
     Logger::Info("TIMER: " + name + ": " + DurationToMs(start, end) + "ms");
     return;
   } else {
     auto result = std::forward<Func>(func)();
-    const auto end = std::chrono::high_resolution_clock::now();
+    const auto end = std::chrono::steady_clock::now();
+#ifdef OCTARINE_PROFILING
+    if (octarine::TraceRecorder::IsActive()) {
+      const auto startNs = static_cast<std::uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count());
+      const auto durNs =
+          static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count());
+      octarine::TraceRecorder::RecordComplete(name.c_str(), "profile", startNs, durNs);
+      return result;
+    }
+#endif
     Logger::Info("TIMER: " + name + ": " + DurationToMs(start, end) + "ms");
     return result;
   }
@@ -254,7 +343,8 @@ auto LogTime(const std::string& name, Func&& func) -> std::invoke_result_t<Func>
 }  // namespace PerfUtils
 
 // When OCTARINE_PROFILING is defined (via CMake), these macros create scoped timers
-// that log system-level frame timing. When NOT defined, they compile to nothing.
+// that log system-level frame timing (or record binary events into TraceRecorder when active).
+// When NOT defined, they compile to nothing.
 // NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- two-level token pasting required for __LINE__ guard names
 #define OCT_CONCAT_INNER(a, b) a##b
 // NOLINTNEXTLINE(cppcoreguidelines-macro-usage) -- two-level token pasting required for __LINE__ guard names

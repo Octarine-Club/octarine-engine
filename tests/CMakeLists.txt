@@ -268,6 +268,29 @@ endforeach ()
 octarine_add_engine_test(OctarineZeroAllocFrameTest ZeroAllocFrameTest ZeroAllocFrameTest.cpp)
 octarine_apply_test_pch(OctarineZeroAllocFrameTest)
 
+# Standalone profiling/tracing test target: compiles with OCTARINE_PROFILING so TraceRecorder,
+# PerfUtils trace routing, and multi-substep Registry timing are exercised even in default
+# non-profiling builds. Compiles TraceRecorder.cpp directly when octarine_core does not provide
+# profiling symbols (avoids touching src/CMakeLists.txt or duplicating symbols when profiling is ON).
+get_target_property(_octarine_core_srcs octarine_core SOURCES)
+set(_trace_and_timing_sources TraceAndTimingTest.cpp)
+if (NOT ";${_octarine_core_srcs};" MATCHES "TraceRecorder\\.cpp" OR NOT OCTARINE_ENABLE_PROFILING)
+    list(APPEND _trace_and_timing_sources "${PROJECT_SOURCE_DIR}/src/General/TraceRecorder.cpp")
+endif ()
+octarine_add_test(OctarineTraceAndTimingTest TraceAndTimingTest
+        SOURCES ${_trace_and_timing_sources}
+        DEFINES OCTARINE_PROFILING
+        INCLUDES "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/libs" "${PROJECT_SOURCE_DIR}/tests"
+        LIBS octarine_core nlohmann_json::nlohmann_json
+)
+if (NOT OCTARINE_ENABLE_PROFILING)
+    octarine_add_test(OctarineTraceAndTimingNoProfilingTest TraceAndTimingNoProfilingTest
+            SOURCES TraceAndTimingTest.cpp
+            INCLUDES "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/libs" "${PROJECT_SOURCE_DIR}/tests"
+            LIBS octarine_core
+    )
+endif ()
+
 # Dedicated shipped-semantics asset layer (OCTARINE_SHIPPED=ON, OCTARINE_ALLOW_LOOSE_ASSETS=OFF)
 # so ShippedPakSmokeTest exercises the exact shipped OpenAssetIO / AssetCatalog / DecryptLuaBytes
 # branches even when ctest runs under the player-debug or asan-ubsan presets.
@@ -357,8 +380,12 @@ set(_octarine_all_test_targets
         OctarineCoreTests
         OctarineEngineTests
         OctarineZeroAllocFrameTest
+        OctarineTraceAndTimingTest
         OctarineShippedPakSmokeTest
 )
+if (TARGET OctarineTraceAndTimingNoProfilingTest)
+    list(APPEND _octarine_all_test_targets OctarineTraceAndTimingNoProfilingTest)
+endif ()
 
 if (TARGET octarine_game_module AND EXISTS "${OCTARINE_GAME_MODULE_DIR}/tests/CMakeLists.txt")
     add_subdirectory("${OCTARINE_GAME_MODULE_DIR}/tests" GameModuleTests)
