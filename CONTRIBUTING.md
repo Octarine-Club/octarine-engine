@@ -20,6 +20,7 @@ on hygiene. If anything here is unclear or out of date, open an issue.
 | Run All Tests | `SDL_VIDEODRIVER=dummy ctest --test-dir build/player-debug --output-on-failure` |
 | Fast / Full / PR Gate | `scripts/octarine-verify.sh --fast` (or `--full` / `--pr`) |
 | Format Check | `scripts/octarine-verify.sh --format-only` |
+| Whole-Tree Lint Ratchet | `scripts/run-clang-tidy.sh --build-dir build/lint` |
 | Changed-Lines Lint | `scripts/lint-diff.sh` |
 | Architecture & Catalogs | `python3 scripts/check_architecture.py && python3 scripts/gen_api_catalogs.py --check` |
 | Diff Coverage (`>= 80%`) | `SDL_VIDEODRIVER=dummy ./scripts/coverage.sh --diff origin/main --threshold 80.0 --exclude-pattern "src/Debug/Panels"` |
@@ -122,25 +123,26 @@ If you trip either, the right fix is almost always to extract a helper.
 Suppressing with `// NOLINT` is reserved for genuinely unavoidable cases —
 add a one-line comment justifying it.
 
-**Local vs CI — where it's advisory, where it bites.** `.clang-tidy` deliberately
-leaves `WarningsAsErrors` empty, so clang-tidy stays *advisory* locally: editor
-squiggles and whole-tree `-DOCTARINE_ENABLE_LINTING=ON` builds surface warnings
-without hard-failing on pre-existing debt in files you didn't touch. The
-enforcement happens in CI, which promotes every check to an **error over your
-PR's changed lines only** (via `clang-tidy-diff`). So a check can scroll past
-locally as a warning yet fail the PR.
+**Local vs CI: whole-tree ratchet and changed-lines gate.** `.clang-tidy` locks
+its 4-wave ratchet (`bugprone-*`, `performance-*`, `modernize-*`,
+`cppcoreguidelines-*`, `misc-*`, and selected `readability-*` checks) into
+`WarningsAsErrors`, enforced across the entire `src/` and `tests/` tree on every
+PR and push to `main` via `scripts/run-clang-tidy.sh`. Remaining advisory checks
+outside `WarningsAsErrors` (such as cognitive complexity, function size, and
+`cert-*`) stay non-fatal on untouched legacy code while CI promotes every
+diagnostic to an **error over your PR's changed lines** (via `clang-tidy-diff`).
 
-To get CI's exact verdict before you push:
+To get CI's exact verdicts before you push:
 
 ```bash
-cmake --preset player-debug          # emits build/player-debug/compile_commands.json
-scripts/lint-diff.sh                   # tidies your changed lines, warnings-as-errors, vs origin/main
+cmake --preset lint -DOCTARINE_ENABLE_LINTING=OFF -DOCTARINE_ENABLE_TESTS=ON
+scripts/run-clang-tidy.sh --build-dir build/lint         # whole-tree WarningsAsErrors ratchet
+scripts/lint-diff.sh origin/main build/lint              # all checks (incl. advisory) on changed lines
 ```
 
-`scripts/lint-diff.sh [BASE_REF] [BUILD_DIR]` mirrors the CI gate line-for-line.
-Match CI's pinned major version for identical results — `apt install clang-tidy-18`
-(the script prefers `clang-tidy-18`, falling back to whatever `clang-tidy` is on
-`PATH` with a warning).
+Both scripts mirror the CI gates. On Linux, match CI's pinned major version with
+`apt install clang-18 clang-tidy-18` (both scripts prefer LLVM 18 on Linux and
+Homebrew LLVM on macOS, falling back to `PATH` with a warning).
 
 ### Includes
 

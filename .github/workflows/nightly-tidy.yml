@@ -1,10 +1,13 @@
 name: Nightly clang-tidy
 
-# Whole-tree clang-tidy sweep. The per-PR gate in build.yml only checks lines a PR touches, so
-# pre-existing debt and cross-file drift accumulate invisibly; this job walks every src/ + tests/
-# translation unit nightly and publishes the full report as an artifact. Non-blocking by design —
-# findings never fail the job (only infrastructure errors do), so it is a trend report, not a gate.
-# Same pinned clang-tidy major (18) as the PR gate so the two never disagree on check behavior.
+# Whole-tree clang-tidy nightly trend report and ratchet verification.
+# build.yml enforces .clang-tidy WarningsAsErrors (Waves 1-4) across the entire src/ + tests/
+# tree on every PR and push to main via scripts/run-clang-tidy.sh, plus blocking changed-lines
+# checks on PRs. This nightly job walks every src/ + tests/ translation unit to track remaining
+# advisory warnings outside WarningsAsErrors (e.g. cognitive complexity, function size, cert-*)
+# as a trend artifact while failing on any WarningsAsErrors regression or [clang-diagnostic-*]
+# parse error outside /vcpkg_installed/. Same pinned clang-tidy major (18) as build.yml so the
+# two never disagree on check behavior.
 on:
   workflow_dispatch:
   schedule:
@@ -75,18 +78,24 @@ jobs:
       - name: Build
         run: cmake --build --preset lint --parallel
 
-      # Full-tree sweep over src/ + tests/. Lint check warnings remain non-blocking trend metrics,
-      # while [clang-diagnostic-*] errors are preserved in the report and fail the job if clang-tidy
-      # fails to parse any translation unit.
-      - name: clang-tidy (whole tree, non-blocking lint checks)
+      # Full-tree sweep over src/ + tests/. Remaining advisory warnings outside .clang-tidy's
+      # WarningsAsErrors stay non-blocking trend metrics in the uploaded report, while any
+      # WarningsAsErrors error or [clang-diagnostic-*] parse error outside /vcpkg_installed/
+      # fails the job.
+      - name: clang-tidy (whole tree, advisory trend report + ratchet check)
         shell: bash
         run: |
-          runner="$(command -v run-clang-tidy-18 || find /usr/lib/llvm-18 -name 'run-clang-tidy*' | head -1)"
-          "$runner" -p build/lint -quiet "^$GITHUB_WORKSPACE/(src|tests)/" \
-            > build/lint/tidy-report.txt 2>&1 || true
+          runner="$(command -v run-clang-tidy-18 || find /usr/lib/llvm-18 -name 'run-clang-tidy*' \( -type f -o -type l \) | head -1)"
+          if [ -z "$runner" ]; then
+            echo "::error::Could not locate run-clang-tidy-18."
+            exit 1
+          fi
+          runner_rc=0
+          "$runner" -p build/lint -clang-tidy-binary clang-tidy-18 -quiet "^$GITHUB_WORKSPACE/(src|tests)/" \
+            > build/lint/tidy-report.txt 2>&1 || runner_rc=$?
 
           findings="$(grep -E '^[^ ]+:[0-9]+:[0-9]+: (warning|error):' build/lint/tidy-report.txt \
-            | sort -u || true)"
+            | grep -v '/vcpkg_installed/' | sort -u || true)"
           count="$(printf '%s' "$findings" | grep -c . || true)"
 
           {
@@ -99,10 +108,16 @@ jobs:
           cat build/lint/tidy-summary.txt
           echo "::notice::clang-tidy whole-tree findings: $count (report in artifact)"
 
-          diag_errors="$(grep -E 'error:.*\[clang-diagnostic-' build/lint/tidy-report.txt | grep -v '/vcpkg_installed/' || true)"
-          if [ -n "$diag_errors" ]; then
-            echo "::error::clang-tidy hit compiler/parse errors ([clang-diagnostic-*]):"
-            printf '%s\n' "$diag_errors" | head -50
+          ratchet_or_diag_errors="$(grep -E '(^[^ ]+:[0-9]+:[0-9]+: (fatal )?error:|^(fatal )?error:|error:.*\[clang-diagnostic-|\b[0-9]+ warnings? treated as errors?\b|Unable to run clang-tidy\.|terminated by signal|Traceback \(most recent call last\):|LLVM ERROR:|Error parsing |YAML:[0-9]+:[0-9]+: error:)' build/lint/tidy-report.txt | grep -v '/vcpkg_installed/' || true)"
+          vcpkg_diag_errors="$(grep -E '^[^ ]+:[0-9]+:[0-9]+: (fatal )?error:.*\[clang-diagnostic-' build/lint/tidy-report.txt | grep '/vcpkg_installed/' | grep -v -- '-warnings-as-errors' || true)"
+          if [ -n "$ratchet_or_diag_errors" ]; then
+            echo "::error::clang-tidy hit WarningsAsErrors, tool failure, or compiler/parse errors:"
+            printf '%s\n' "$ratchet_or_diag_errors" | head -50
+            exit 1
+          fi
+          if [ "$runner_rc" -ne 0 ] && [ -z "$vcpkg_diag_errors" ]; then
+            echo "::error::run-clang-tidy-18 exited with status $runner_rc without known /vcpkg_installed/ diagnostics:"
+            tail -50 build/lint/tidy-report.txt
             exit 1
           fi
 
