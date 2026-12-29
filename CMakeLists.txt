@@ -62,6 +62,7 @@ option(OCTARINE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors in all con
 option(OCTARINE_ENABLE_LINTING "Run clang-tidy during compilation" OFF)
 option(OCTARINE_ENABLE_BENCHMARKS "Build benchmarks" OFF)
 option(OCTARINE_ENABLE_TESTS "Build engine tests" OFF)
+option(OCTARINE_BUILD_FUZZERS "Build libFuzzer fuzz targets (requires LLVM Clang with libFuzzer)" OFF)
 option(OCTARINE_ENABLE_COVERAGE "Build with source-based code coverage instrumentation (Clang/GCC)" OFF)
 
 # =============================================================================
@@ -207,6 +208,30 @@ if (NOT OCTARINE_SANITIZE STREQUAL "OFF")
     add_compile_options(${OCTARINE_SANITIZE_FLAGS})
     add_link_options(${OCTARINE_SANITIZE_FLAGS})
     message(STATUS "Octarine: sanitizers ENABLED (${OCTARINE_SANITIZE})")
+endif ()
+
+# libFuzzer + ASan + UBSan instrumentation (opt-in; requires LLVM Clang with libFuzzer)
+if (OCTARINE_BUILD_FUZZERS)
+    if (NOT OCTARINE_SANITIZE STREQUAL "OFF")
+        message(FATAL_ERROR "Do not combine OCTARINE_BUILD_FUZZERS=ON with OCTARINE_SANITIZE; fuzz builds already enable ASan+UBSan.")
+    endif ()
+    if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        if (CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
+            message(FATAL_ERROR
+                    "OCTARINE_BUILD_FUZZERS requires LLVM Clang with libFuzzer (Apple Clang does not ship libFuzzer). "
+                    "Install Homebrew LLVM (`brew install llvm`) and configure with `--preset clang-fuzz` "
+                    "or pass -DCMAKE_C_COMPILER=$(brew --prefix llvm)/bin/clang -DCMAKE_CXX_COMPILER=$(brew --prefix llvm)/bin/clang++.")
+        else ()
+            message(FATAL_ERROR "OCTARINE_BUILD_FUZZERS requires LLVM Clang with libFuzzer (got ${CMAKE_CXX_COMPILER_ID})")
+        endif ()
+    endif ()
+    # Instrument engine libraries for coverage-guided fuzzing without linking libFuzzer's main().
+    # Individual fuzz executables add -fsanitize=fuzzer via octarine_add_fuzz_target().
+    set(OCTARINE_FUZZ_COMPILE_FLAGS -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer -g -O1)
+    set(OCTARINE_FUZZ_LINK_FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer)
+    add_compile_options(${OCTARINE_FUZZ_COMPILE_FLAGS})
+    add_link_options(${OCTARINE_FUZZ_LINK_FLAGS})
+    message(STATUS "Octarine: libFuzzer + ASan + UBSan instrumentation ENABLED")
 endif ()
 
 # Source-based Code Coverage (Clang/GCC)
@@ -621,6 +646,10 @@ endif ()
 if (OCTARINE_ENABLE_TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif ()
+
+if (OCTARINE_BUILD_FUZZERS)
+    add_subdirectory(tests/fuzz)
 endif ()
 
 # =============================================================================
