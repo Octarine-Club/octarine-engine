@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <nlohmann/json.hpp>
+#include <utility>
 
 namespace {
 
@@ -11,8 +12,7 @@ namespace {
 // when a malformed JSON document supplies a float, negative, out-of-range, or non-numeric value.
 // Missing keys use `fallback`; present keys with invalid types/ranges return false so the caller
 // rejects the malformed reflection document cleanly.
-bool ReadUint32Field(const nlohmann::json& obj, const char* key, const std::uint32_t fallback,
-                     std::uint32_t& out) noexcept {
+bool ReadUint32Field(const nlohmann::json& obj, const char* key, const std::uint32_t fallback, std::uint32_t& out) {
   const auto it = obj.find(key);
   if (it == obj.end()) {
     out = fallback;
@@ -28,7 +28,7 @@ bool ReadUint32Field(const nlohmann::json& obj, const char* key, const std::uint
   }
   if (it->is_number_integer()) {
     const auto v = it->get<std::int64_t>();
-    if (v >= 0 && v <= static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) {
+    if (std::in_range<std::uint32_t>(v)) {
       out = static_cast<std::uint32_t>(v);
       return true;
     }

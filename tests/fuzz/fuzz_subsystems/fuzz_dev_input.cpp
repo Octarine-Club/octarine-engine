@@ -401,7 +401,7 @@ void FuzzDevDispatchAndShortcut(const uint8_t* data, std::size_t size) {
   static constexpr octarine::dev::OpCode kOps[] = {
       octarine::dev::OpCode::EvalLua,   octarine::dev::OpCode::ReloadScene, octarine::dev::OpCode::PushScript,
       octarine::dev::OpCode::PushAsset, octarine::dev::OpCode::Step,        octarine::dev::OpCode::Pause,
-      octarine::dev::OpCode::Inspect,   octarine::dev::OpCode::Capture,     static_cast<octarine::dev::OpCode>(999),
+      octarine::dev::OpCode::Inspect,   octarine::dev::OpCode::Capture,     static_cast<octarine::dev::OpCode>(255),
   };
 
   const octarine::dev::OpCode op = kOps[(data[0] >> 1U) % (sizeof(kOps) / sizeof(kOps[0]))];

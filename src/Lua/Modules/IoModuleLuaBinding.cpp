@@ -137,7 +137,7 @@ std::string NormalizeImportPath(const std::string& modulePath) {
   }
   if (IsDottedModuleId(modulePath)) {
     std::string converted = modulePath;
-    std::replace(converted.begin(), converted.end(), '.', '/');
+    std::ranges::replace(converted, '.', '/');
     return converted + ".lua";
   }
   return modulePath + ".lua";
@@ -160,7 +160,7 @@ std::string ResolveImportFullPath(LuaBindingContext& ctx, const AssetManager* as
   if (!primary.empty() && CanReadImportCandidate(normalizedReq, primary, assets)) {
     return primary;
   }
-  if (IsDottedModuleId(relPath) && normalizedReq.rfind("scripts/", 0) != 0) {
+  if (IsDottedModuleId(relPath) && !normalizedReq.starts_with("scripts/")) {
     const std::string scriptsReq = "scripts/" + normalizedReq;
     std::string fallback = ResolveSandboxedAssetPath(ctx, assets, scriptsReq, "import");
     if (!fallback.empty() && CanReadImportCandidate(scriptsReq, fallback, assets)) {

@@ -52,7 +52,7 @@ std::string WriteProjectFile(Registry& registry, const std::string& relPath, con
     Logger::Error("DevListenServer: no project base path configured for write");
     return {};
   }
-  const std::string abs = file_sandbox::Resolve(assets->GetBasePath(), relPath);
+  std::string abs = file_sandbox::Resolve(assets->GetBasePath(), relPath);
   if (abs.empty()) {
     Logger::Error("DevListenServer: rejected out-of-sandbox path: " + relPath);
     return {};
@@ -160,6 +160,23 @@ constexpr std::string_view kEntityPrefix = "entity:";
 constexpr std::string_view kQueryPrefix = "query:";
 constexpr int kDecimalRadix = 10;
 
+void ParseStepBody(const std::vector<char>& body, uint32_t& ticks, float& dt) {
+  if (body.empty()) {
+    return;
+  }
+  if (body.size() >= sizeof(uint32_t) && (body[0] < '0' || body[0] > '9')) {
+    std::memcpy(&ticks, body.data(), sizeof(ticks));
+    if (body.size() >= sizeof(uint32_t) + sizeof(float)) {
+      std::memcpy(&dt, body.data() + sizeof(uint32_t), sizeof(dt));
+    }
+    return;
+  }
+  const std::string str(body.data(), body.size());
+  std::istringstream iss(str);
+  if (!(iss >> ticks)) ticks = 1;
+  if (!(iss >> dt)) dt = Game::kDefaultStepDeltaTime;
+}
+
 void HandleStep(Game* game, const std::vector<char>& body, std::string& reply_body) {
   if (game == nullptr) {
     reply_body = ErrReply("no game instance");
@@ -167,19 +184,7 @@ void HandleStep(Game* game, const std::vector<char>& body, std::string& reply_bo
   }
   uint32_t ticks = 1;
   float dt = Game::kDefaultStepDeltaTime;
-  if (!body.empty()) {
-    if (body.size() >= sizeof(uint32_t) && !(body[0] >= '0' && body[0] <= '9')) {
-      std::memcpy(&ticks, body.data(), sizeof(ticks));
-      if (body.size() >= sizeof(uint32_t) + sizeof(float)) {
-        std::memcpy(&dt, body.data() + sizeof(uint32_t), sizeof(dt));
-      }
-    } else {
-      std::string str(body.data(), body.size());
-      std::istringstream iss(str);
-      if (!(iss >> ticks)) ticks = 1;
-      if (!(iss >> dt)) dt = Game::kDefaultStepDeltaTime;
-    }
-  }
+  ParseStepBody(body, ticks, dt);
   game->StepTicks(ticks, dt);
   reply_body = OkReply();
 }
@@ -237,11 +242,11 @@ void HandleInspect(Game* game, Registry& registry, const std::vector<char>& body
     reply_body = OkReply(inspect::StateInspector::DumpSummary(registry, currentTick));
   } else if (cmd == "entities") {
     reply_body = OkReply(inspect::StateInspector::DumpEntities(registry));
-  } else if (cmd == "hash" || cmd.rfind(kHashPrefix, 0) == 0) {
+  } else if (cmd == "hash" || cmd.starts_with(kHashPrefix)) {
     reply_body = HandleInspectHash(registry, cmd);
-  } else if (cmd.rfind(kEntityPrefix, 0) == 0) {
+  } else if (cmd.starts_with(kEntityPrefix)) {
     reply_body = HandleInspectEntity(registry, cmd);
-  } else if (cmd.rfind(kQueryPrefix, 0) == 0) {
+  } else if (cmd.starts_with(kQueryPrefix)) {
     reply_body = HandleInspectQuery(registry, cmd);
   } else {
     reply_body = ErrReply("unknown inspect mode: " + cmd);

@@ -2,43 +2,39 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstring>
 #include <new>
 #include <optional>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
 #include "Entity.h"
 
-constexpr size_t kChunkSize = 16 * 1024;  // 16KB
-
-#include <mutex>
-#include <string_view>
-#include <unordered_map>
+constexpr size_t kChunkSize = size_t{16} * size_t{1024};  // 16KB
 
 class Archetype;
 
 class ComponentTypeManager {
  public:
-  static uint32_t GetId(std::string_view name) {
-    static std::unordered_map<std::string_view, uint32_t> name_to_id;
-    static uint32_t next_id = 0;
-    static std::mutex mutex;
-    std::lock_guard<std::mutex> lock(mutex);
-    auto it = name_to_id.find(name);
-    if (it != name_to_id.end()) return it->second;
-    uint32_t id = next_id++;
-    name_to_id[name] = id;
-    return id;
+  static uint32_t NextId() noexcept {
+    static std::atomic<uint32_t> next_id{0};
+    return next_id.fetch_add(1, std::memory_order_relaxed);
   }
 };
 
 template <typename T>
-inline uint32_t GetComponentFamily() {
-  static uint32_t id = ComponentTypeManager::GetId(typeid(T).name());
-  return id;
+inline uint32_t GetComponentFamily() noexcept {
+  using CleanT = std::remove_cvref_t<T>;
+  if constexpr (!std::is_same_v<T, CleanT>) {
+    return GetComponentFamily<CleanT>();
+  } else {
+    static const uint32_t id = ComponentTypeManager::NextId();
+    return id;
+  }
 }
 
 struct ChunkHeader {
@@ -137,7 +133,7 @@ class Chunk {
   Chunk(const Chunk&) = delete;
   Chunk& operator=(const Chunk&) = delete;
 
-  [[nodiscard]] void* GetComponentArray(const size_t offset) const {
+  [[nodiscard]] void* GetComponentArray(const size_t offset) const noexcept {
     assert(offset < kUsableSpace);
     return buffer_ + offset;
   }
@@ -287,7 +283,6 @@ class Archetype {
   explicit Archetype(const std::vector<ComponentInfo>& componentsInfo, const bool retainFirstChunk = false)
       : archetype_id_(Internal::GetNextArchetypeID()),
         component_infos_(componentsInfo),
-        chunk_capacity_(0),
         retain_first_chunk_(retainFirstChunk) {
     archetype_type_.reserve(component_infos_.size());
 
@@ -374,6 +369,7 @@ class Archetype {
   // Allocation-free entity removal invoking onRelocate(Entity, chunkIndex, indexInChunk) for displaced entities.
   template <typename RelocateFn>
   void RemoveEntity(const EntityLocation& location, RelocateFn&& onRelocate) {
+    auto&& relocate = std::forward<RelocateFn>(onRelocate);
     AssertLocation(location);
     const size_t targetChunk = location.chunkIndex;
     const auto localSwaps =
@@ -382,11 +378,11 @@ class Archetype {
     for (uint8_t i = 0; i < localSwaps.count; ++i) {
       const auto& swap = localSwaps.items[i];
       assert(swap.indexInChunk < chunks_[targetChunk].GetEntityCount());
-      onRelocate(swap.entity, targetChunk, swap.indexInChunk);
+      relocate(swap.entity, targetChunk, swap.indexInChunk);
     }
 
     if (chunks_[targetChunk].GetEntityCount() == 0) {
-      PruneEmptyChunkAt(targetChunk, std::forward<RelocateFn>(onRelocate));
+      PruneEmptyChunkAt(targetChunk, relocate);
     } else if (targetChunk < first_non_full_chunk_) {
       first_non_full_chunk_ = targetChunk;
     }
@@ -440,7 +436,7 @@ class Archetype {
 
   static constexpr size_t kInvalidComponentIndex = static_cast<size_t>(-1);
 
-  [[nodiscard]] size_t GetComponentIndex(const ComponentID id) const {
+  [[nodiscard]] size_t GetComponentIndex(const ComponentID id) const noexcept {
     for (size_t i = 0; i < archetype_type_.size(); ++i) {
       if (archetype_type_[i] == id) return i;
       if (archetype_type_[i] > id) break;
@@ -468,20 +464,20 @@ class Archetype {
   }
 
   template <typename T>
-  T* GetComponentArrayByIndex(const size_t chunkIndex, const size_t componentIndex) const {
+  [[nodiscard]] T* GetComponentArrayByIndex(const size_t chunkIndex, const size_t componentIndex) const noexcept {
     assert(chunkIndex < chunks_.size());
     assert(componentIndex < component_offsets_.size());
     return static_cast<T*>(chunks_[chunkIndex].GetComponentArray(component_offsets_[componentIndex]));
   }
 
   template <typename T>
-  T* GetComponentArrayByOffset(const size_t chunkIndex, const size_t byteOffset) const {
+  [[nodiscard]] T* GetComponentArrayByOffset(const size_t chunkIndex, const size_t byteOffset) const {
     assert(chunkIndex < chunks_.size());
     return static_cast<T*>(chunks_[chunkIndex].GetComponentArray(byteOffset));
   }
 
   template <typename T>
-  T* GetComponentArray(const size_t chunkIndex, const ComponentID componentId) const {
+  [[nodiscard]] T* GetComponentArray(const size_t chunkIndex, const ComponentID componentId) const {
     assert(chunkIndex < chunks_.size());
     const auto index = GetComponentIndex(componentId);
     assert(index != kInvalidComponentIndex);
@@ -597,7 +593,7 @@ class Archetype {
   }
 
   template <typename RelocateFn>
-  void PruneEmptyChunkAt(const size_t targetChunk, RelocateFn&& onRelocate) {
+  void PruneEmptyChunkAt(const size_t targetChunk, RelocateFn& onRelocate) {
     assert(!chunks_.empty());
     assert(targetChunk < chunks_.size());
     assert(chunks_[targetChunk].GetEntityCount() == 0);
@@ -632,7 +628,7 @@ class Archetype {
   std::vector<ComponentInfo> component_infos_;
   std::vector<size_t> component_offsets_;
   std::vector<Chunk> chunks_;
-  size_t chunk_capacity_;
+  size_t chunk_capacity_ = 0;
   size_t first_non_full_chunk_ = 0;
   bool retain_first_chunk_ = false;
 };

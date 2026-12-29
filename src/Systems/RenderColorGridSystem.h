@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -14,12 +15,28 @@
 #include "General/PerfUtils.h"
 #include "General/Rect.h"
 #include "Renderer/RenderCommands.h"
+#include "Renderer/RenderKey.h"
 #include "Renderer/RenderQueue.h"
 
 class RenderColorGridSystem {
  public:
-  static constexpr uintptr_t kBatchKeyColor1 = 0x100;
-  static constexpr uintptr_t kBatchKeyColor2 = 0x200;
+  [[nodiscard]] static const void* BatchKeyColor1() noexcept { return nullptr; }
+
+  [[nodiscard]] static const void* BatchKeyColor2() noexcept {
+    // nullptr hashes to 0 in RenderKey::ComputeSortKey (the minimum 16-bit bucket), so opaque
+    // background squares (color1) always sort before foreground cells (color2) as long as color2
+    // uses a sentinel address with a non-zero 16-bit batch hash. Three 16-byte static sentinels
+    // guarantee at least one non-zero hash under any ASLR layout.
+    static const void* const kKey = []() noexcept -> const void* {
+      for (const auto& sentinel : kBatchSentinels) {
+        if ((RenderKey::ComputeSortKey(0U, 0.0F, RenderableType::SQUARE_PRIMITIVE, &sentinel) & 0xFFFFU) != 0U) {
+          return &sentinel;
+        }
+      }
+      return &kBatchSentinels[0];
+    }();
+    return kKey;
+  }
 
   void Prepare(Registry* registry) {
     const auto& gameConfig = registry->Get<GameConfig>();
@@ -169,8 +186,9 @@ class RenderColorGridSystem {
     const float bgW = grid.isFixed ? (reg.viewR - reg.viewL) : ((reg.viewR - reg.viewL) * zoom_);
     const float bgH = grid.isFixed ? (reg.viewB - reg.viewT) : ((reg.viewB - reg.viewT) * zoom_);
 
-    auto& bgCmd =
-        renderQueue_->EmplaceSquare(layer, depth, reinterpret_cast<const void*>(kBatchKeyColor1), grid.blendMode);
+    const void* const batchKeyColor1 = BatchKeyColor1();
+    const void* const batchKeyColor2 = BatchKeyColor2();
+    auto& bgCmd = renderQueue_->EmplaceSquare(layer, depth, batchKeyColor1, grid.blendMode);
     bgCmd.destRect = {bgX, bgY, bgW, bgH};
     bgCmd.color = SDL_Color{grid.color1.r, grid.color1.g, grid.color1.b, grid.color1.a};
     bgCmd.rotation = 0.0f;
@@ -180,15 +198,14 @@ class RenderColorGridSystem {
     const SDL_Color c2{grid.color2.r, grid.color2.g, grid.color2.b, grid.color2.a};
     for (int r = reg.rowMin; r <= reg.rowMax; ++r) {
       for (int c = reg.colMin; c <= reg.colMax; ++c) {
-        if (((c & 1) ^ (r & 1)) == 0) continue;
+        if (((static_cast<unsigned int>(c) & 1u) ^ (static_cast<unsigned int>(r) & 1u)) == 0u) continue;
 
         const float cellX = originX + static_cast<float>(c) * cellW;
         const float cellY = originY + static_cast<float>(r) * cellH;
         const auto placement = ComputeCellPlacement(cellX, cellY, cellW, cellH, reg, isBounded, grid.isFixed);
         if (!placement.visible) continue;
 
-        auto& cmd =
-            renderQueue_->EmplaceSquare(layer, depth, reinterpret_cast<const void*>(kBatchKeyColor2), grid.blendMode);
+        auto& cmd = renderQueue_->EmplaceSquare(layer, depth, batchKeyColor2, grid.blendMode);
         cmd.destRect = placement.destRect;
         cmd.color = c2;
         cmd.rotation = 0.0f;
@@ -207,11 +224,13 @@ class RenderColorGridSystem {
 
     const SDL_Color c1{grid.color1.r, grid.color1.g, grid.color1.b, grid.color1.a};
     const SDL_Color c2{grid.color2.r, grid.color2.g, grid.color2.b, grid.color2.a};
+    const void* const batchKeyColor1 = BatchKeyColor1();
+    const void* const batchKeyColor2 = BatchKeyColor2();
 
     for (int r = reg.rowMin; r <= reg.rowMax; ++r) {
       for (int c = reg.colMin; c <= reg.colMax; ++c) {
-        const bool isColor2 = (((c & 1) ^ (r & 1)) != 0);
-        const void* batchKey = reinterpret_cast<const void*>(isColor2 ? kBatchKeyColor2 : kBatchKeyColor1);
+        const bool isColor2 = (((static_cast<unsigned int>(c) & 1u) ^ (static_cast<unsigned int>(r) & 1u)) != 0u);
+        const void* batchKey = isColor2 ? batchKeyColor2 : batchKeyColor1;
         const SDL_Color& color = isColor2 ? c2 : c1;
 
         const float cellX = originX + static_cast<float>(c) * cellW;
@@ -228,6 +247,11 @@ class RenderColorGridSystem {
       }
     }
   }
+
+  struct BatchSentinel {
+    std::array<std::uint64_t, 2> words{};
+  };
+  static constexpr std::array<BatchSentinel, 3> kBatchSentinels{{{{1U, 0U}}, {{2U, 0U}}, {{3U, 0U}}}};
 
   RenderQueue* renderQueue_ = nullptr;
   float windowWidth_ = 0.0f;

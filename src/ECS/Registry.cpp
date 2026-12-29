@@ -315,8 +315,8 @@ void LinkAddArchetypeEdge(Archetype* oldArchetype, const ComponentID componentId
 template <typename MatchFn, typename SecondaryKeyFn>
 void CleanupPairsByEndpoint(const std::uint32_t endpointId, PairReverseIndex& primaryIndex,
                             PairReverseIndex& secondaryIndex,
-                            std::unordered_map<EntityID, std::unordered_set<EcsId>>& pairs, MatchFn&& matchesEndpoint,
-                            SecondaryKeyFn&& getSecondaryKey) {
+                            std::unordered_map<EntityID, std::unordered_set<EcsId>>& pairs,
+                            const MatchFn& matchesEndpoint, const SecondaryKeyFn& getSecondaryKey) {
   if (primaryIndex.empty()) return;
   const auto revIt = primaryIndex.find(endpointId);
   if (revIt == primaryIndex.end()) return;
@@ -415,9 +415,9 @@ void Registry::BlamEntity(const Entity entity) {
 void Registry::ClearUserEntities() {
   ++clear_user_entities_generation_;
   pending_blams_.clear();
-  std::fill(pending_blam_seen_.begin(), pending_blam_seen_.end(), kInvalidEntityID);
+  std::ranges::fill(pending_blam_seen_, kInvalidEntityID);
   pending_despawns_.clear();
-  std::fill(pending_despawn_seen_.begin(), pending_despawn_seen_.end(), kInvalidEntityID);
+  std::ranges::fill(pending_despawn_seen_, kInvalidEntityID);
 
   const auto entities = GetUserEntities();
   for (const auto entity : entities) {
@@ -908,7 +908,7 @@ void CommandBuffer::Playback(Registry* registry) const {
   }
   chan.Clear();
 
-  std::sort(cmdScratch.begin(), cmdScratch.end(), [](const EntityCommand& a, const EntityCommand& b) {
+  std::ranges::sort(cmdScratch, [](const EntityCommand& a, const EntityCommand& b) {
     if (a.entity.id != b.entity.id) return a.entity.id < b.entity.id;
     return a.sequence < b.sequence;
   });
@@ -935,7 +935,7 @@ void CommandBuffer::Playback(Registry* registry) const {
   }
   deferred.Clear();
 
-  std::sort(defScratch.begin(), defScratch.end(), [](const DeferredCommand& a, const DeferredCommand& b) {
+  std::ranges::sort(defScratch, [](const DeferredCommand& a, const DeferredCommand& b) {
     if (a.entity.id != b.entity.id) return a.entity.id < b.entity.id;
     return a.sequence < b.sequence;
   });

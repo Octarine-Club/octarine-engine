@@ -177,7 +177,7 @@ void EnsureBorrowMetatableGuarded(lua_State* L, int udIdx, const char* luaKey) {
 }
 
 template <typename T>
-sol::object WrapBorrowedPtr(sol::this_state s, const Registry* reg, const Entity entity, T* ptr, const char* luaKey) {
+sol::object WrapBorrowedPtr(sol::this_state s, Registry* reg, const Entity entity, T* ptr, const char* luaKey) {
   if (reg == nullptr || ptr == nullptr) {
     return sol::lua_nil;
   }
@@ -207,7 +207,7 @@ sol::object WrapBorrowedPtr(sol::this_state s, const Registry* reg, const Entity
 
   PushWeakRegistryTable(L, kBorrowRegKey);
   lua_pushvalue(L, udIdx);
-  lua_pushlightuserdata(L, const_cast<Registry*>(reg));
+  lua_pushlightuserdata(L, static_cast<void*>(reg));
   lua_rawset(L, -3);
   lua_pop(L, 1);
 

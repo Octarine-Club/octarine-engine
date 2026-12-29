@@ -120,8 +120,9 @@ sol::table UnwrapObservableShallow(const sol::table& tbl) {
   return tbl;
 }
 
+namespace {
 // Recursively copies data tables while stripping observable proxies and non-serializable types.
-// NOLINTNEXTLINE(misc-no-recursion)
+// NOLINTNEXTLINE(misc-no-recursion) -- bounded depth (<= 24) deep copy of Lua observable tables with cycle set
 sol::object UnwrapObservableDataDeepImpl(sol::state& lua, const sol::object& val, const int depth,
                                          std::unordered_set<const void*>& visited) {
   if (!val.valid() || val == sol::lua_nil || depth > 24) return sol::lua_nil;
@@ -142,6 +143,7 @@ sol::object UnwrapObservableDataDeepImpl(sol::state& lua, const sol::object& val
   visited.erase(raw.pointer());
   return copy;
 }
+}  // namespace
 
 sol::object UnwrapObservableDataDeep(sol::state& lua, const sol::object& val) {
   std::unordered_set<const void*> visited;
@@ -158,13 +160,11 @@ bool ContainsFunctionValue(const sol::table& tbl, const int depth) {
     stack.pop_back();
     if (!cur.valid() || d > 2) continue;
     const sol::table raw = UnwrapObservableShallow(cur);
-    const bool found = std::any_of(raw.cbegin(), raw.cend(), [&](const auto& kv) {
-      const sol::object& v = kv.second;
+    for (const auto& [k, v] : raw) {
+      static_cast<void>(k);
       if (v.template is<sol::protected_function>()) return true;
       if (d < 2 && v.template is<sol::table>()) stack.emplace_back(v.template as<sol::table>(), d + 1);
-      return false;
-    });
-    if (found) return true;
+    }
   }
   return false;
 }
@@ -240,10 +240,8 @@ void AppendJsonIssuesArray(std::ostringstream& ss, const std::vector<UILayoutIss
 
 }  // namespace octarine::ui_preview_detail
 
-using octarine::ui_preview_detail::AppendCallbackCommentHeader;
 using octarine::ui_preview_detail::AppendJsonIssuesArray;
 using octarine::ui_preview_detail::AppendJsonStringList;
-using octarine::ui_preview_detail::ApplyMockTableFields;
 using octarine::ui_preview_detail::AreSameDiskPath;
 using octarine::ui_preview_detail::BuildDefaultScalarValue;
 using octarine::ui_preview_detail::BuildSeededArrayForPattern;
@@ -255,9 +253,7 @@ using octarine::ui_preview_detail::LoadSandboxedMockScript;
 using octarine::ui_preview_detail::MockSeedVariant;
 using octarine::ui_preview_detail::MockSourceModeName;
 using octarine::ui_preview_detail::PinLuaRegistryObject;
-using octarine::ui_preview_detail::ReadFileOrAssetText;
 using octarine::ui_preview_detail::RecordMockMtime;
-using octarine::ui_preview_detail::ResolveEffectivePresetTable;
 using octarine::ui_preview_detail::ResolveMockDiskPath;
 using octarine::ui_preview_detail::SeedFieldsIntoTableWithVariant;
 using octarine::ui_preview_detail::TryGetActiveViewContext;
@@ -280,7 +276,7 @@ std::string MakeDisplayPath(const std::string& fullPath, const std::string& base
   const fs::path rel = fs::relative(fs::path(fullPath), fs::path(basePath), ec);
   if (!ec) {
     const std::string relStr = rel.generic_string();
-    if (!relStr.empty() && relStr.rfind("..", 0) != 0) {
+    if (!relStr.empty() && !relStr.starts_with("..")) {
       return relStr;
     }
   }
@@ -1083,6 +1079,7 @@ void SeedFieldsIntoTableWithVariant(sol::state& lua, const Registry* reg, sol::t
   }
 }
 
+namespace {
 std::string PickSortedFirstPresetKey(const sol::table& presets) {
   std::vector<std::string> sortedKeys;
   for (const auto& [k, v] : presets) {
@@ -1091,6 +1088,7 @@ std::string PickSortedFirstPresetKey(const sol::table& presets) {
   std::ranges::sort(sortedKeys);
   return sortedKeys.empty() ? std::string() : sortedKeys.front();
 }
+}  // namespace
 
 sol::table ResolveEffectivePresetTable(const sol::table& rootTbl, const std::string& requestedPreset,
                                        std::string& outPresetKey) {
@@ -1555,19 +1553,21 @@ void ApplyAutoSeedContextToMountedView(UIRuntime& uiRuntime, const Registry* reg
 sol::object MakeWrappedControllerFn(const sol::state_view& lua, const std::shared_ptr<UIPreviewer*>& handle,
                                     const std::string& key, const sol::table& backing,
                                     const sol::protected_function& userFn) {
-  return sol::make_object(
-      lua, [handle, key, backing, userFn](const sol::table&, sol::variadic_args args) -> sol::object {
-        const sol::object firstArg = args.size() > 0 ? args.get<sol::object>(0) : sol::object(sol::lua_nil);
-        if (handle && *handle != nullptr) {
-          (*handle)->RecordCallbackEvent(key + "(" + FormatFallbackArg(firstArg) + ")");
-        }
-        return InvokeUserCtrlFn(userFn, backing, args);
-      });
+  return sol::make_object(lua,
+                          [handle = handle, key = key, backing = backing, userFn = userFn](
+                              const sol::table&, sol::variadic_args args) -> sol::object {
+                            const sol::object firstArg =
+                                args.size() > 0 ? args.get<sol::object>(0) : sol::object(sol::lua_nil);
+                            if (handle && *handle != nullptr) {
+                              (*handle)->RecordCallbackEvent(key + "(" + FormatFallbackArg(firstArg) + ")");
+                            }
+                            return InvokeUserCtrlFn(userFn, backing, args);
+                          });
 }
 
 sol::object MakeStubControllerFn(const sol::state_view& lua, const std::shared_ptr<UIPreviewer*>& handle,
                                  const std::string& key) {
-  return sol::make_object(lua, [handle, key](const sol::table&, const sol::object& arg) {
+  return sol::make_object(lua, [handle = handle, key = key](const sol::table&, const sol::object& arg) {
     const std::string msg = key + "(" + FormatFallbackArg(arg) + ")";
     if (handle && *handle != nullptr) {
       (*handle)->RecordCallbackEvent(msg);

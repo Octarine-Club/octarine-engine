@@ -286,8 +286,8 @@ void TestPureDataDeserializeRejectsMaliciousAndLimits() {
   sol::table dst;
   std::string err;
 
-  const lua_State* L = lua.lua_state();
-  const int topBefore = lua_gettop(const_cast<lua_State*>(L));
+  lua_State* L = lua.lua_state();
+  const int topBefore = lua_gettop(L);
 
   Check(!lua_table_serializer::Deserialize(lua, "while true do end", dst, &err), "Rejects infinite loop");
   Check(!lua_table_serializer::Deserialize(lua, R"(return { ["x"] = ("a"):rep(10^9) })", dst, &err),
@@ -341,7 +341,7 @@ void TestPureDataDeserializeRejectsMaliciousAndLimits() {
   Check(!lua_table_serializer::Deserialize(lua, "return { [\"abc\"] = 123 }", dst, &err, smallBytes),
         "Rejects input exceeding maxBytes");
 
-  CheckEq(lua_gettop(const_cast<lua_State*>(L)), topBefore, "Lua stack cleanly restored after rejections");
+  CheckEq(lua_gettop(L), topBefore, "Lua stack cleanly restored after rejections");
 }
 
 void TestPureDataDeserializeEscapes() {

@@ -8,6 +8,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 using socket_t = SOCKET;
@@ -36,6 +39,7 @@ constexpr int kSocketError = -1;
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -75,7 +79,10 @@ void SetSocketBlocking(socket_t s, bool blocking) {
 #else
   const int flags = ::fcntl(s, F_GETFL, 0);
   if (flags < 0) return;
-  ::fcntl(s, F_SETFL, blocking ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK));
+  const auto uflags = static_cast<unsigned int>(flags);
+  const auto nonblock = static_cast<unsigned int>(O_NONBLOCK);
+  const auto nextFlags = blocking ? (uflags & ~nonblock) : (uflags | nonblock);
+  ::fcntl(s, F_SETFL, static_cast<int>(nextFlags));
 #endif
 }
 
@@ -155,17 +162,17 @@ struct ReplySlot {
 };
 
 struct PendingCommand {
-  OpCode op{};
+  OpCode op = OpCode::Invalid;
   std::vector<char> body;
   std::shared_ptr<ReplySlot> slot;
 };
 
-// The subset of Impl the connection helpers touch, passed by reference so the free helpers need
-// not name the private DevListenServer::Impl type.
+// The subset of Impl the connection helpers touch, passed via non-owning pointers so the free
+// helpers need not name the private DevListenServer::Impl type.
 struct ListenerContext {
-  std::mutex& queue_mutex;
-  std::deque<PendingCommand>& queue;
-  std::atomic<bool>& stop_requested;
+  std::mutex* queue_mutex{nullptr};
+  std::deque<PendingCommand>* queue{nullptr};
+  std::atomic<bool>* stop_requested{nullptr};
 };
 
 bool IsMainThreadOp(OpCode op) {
@@ -206,11 +213,11 @@ namespace {
 void ParkAndReply(socket_t cs, ListenerContext& ctx, OpCode op, std::vector<char> body) {
   auto slot = std::make_shared<ReplySlot>();
   {
-    std::lock_guard<std::mutex> lk(ctx.queue_mutex);
-    ctx.queue.push_back(PendingCommand{op, std::move(body), slot});
+    std::scoped_lock lk(*ctx.queue_mutex);
+    ctx.queue->push_back(PendingCommand{op, std::move(body), slot});
   }
   std::unique_lock<std::mutex> lk(slot->m);
-  while (!slot->done && !ctx.stop_requested.load(std::memory_order_acquire)) {
+  while (!slot->done && !ctx.stop_requested->load(std::memory_order_acquire)) {
     slot->cv.wait_for(lk, std::chrono::milliseconds(kPumpWaitMs));
   }
   if (slot->done) {
@@ -265,6 +272,13 @@ void ServeConnection(socket_t cs, ListenerContext& ctx) {
     return;
   }
 
+  if (op > std::numeric_limits<std::uint8_t>::max()) {
+    Logger::Warn("DevListenServer: unknown op=" + std::to_string(op));
+    WriteFrame(cs, kErrorReplyOp, nullptr, 0);
+    CloseSocket(cs);
+    return;
+  }
+
   const auto opcode = static_cast<OpCode>(op);
   if (IsMainThreadOp(opcode)) {
     ParkAndReply(cs, ctx, opcode, std::move(body));
@@ -295,7 +309,7 @@ void DevListenServer::Pump() {
 
   std::deque<PendingCommand> batch;
   {
-    std::lock_guard<std::mutex> lk(impl_->queue_mutex);
+    std::scoped_lock lk(impl_->queue_mutex);
     batch.swap(impl_->queue);
   }
 
@@ -310,7 +324,7 @@ void DevListenServer::Pump() {
     }
 
     {
-      std::lock_guard<std::mutex> lk(cmd.slot->m);
+      std::scoped_lock lk(cmd.slot->m);
       cmd.slot->reply_op = reply_op;
       cmd.slot->reply_body = std::move(reply_body);
       cmd.slot->done = true;
@@ -375,7 +389,7 @@ bool DevListenServer::Start(const ServerOptions& opts) {
 
   impl_->listener = std::thread([this]() {
     socket_t ls = impl_->listen_sock;
-    ListenerContext ctx{impl_->queue_mutex, impl_->queue, impl_->stop_requested};
+    ListenerContext ctx{&impl_->queue_mutex, &impl_->queue, &impl_->stop_requested};
     while (!impl_->stop_requested.load(std::memory_order_acquire)) {
       // Wait up to kSelectTimeoutMs for a pending connection, then re-check stop_requested. This
       // is what makes Stop() prompt and deadlock-free: no blocking accept() to interrupt.
@@ -384,7 +398,8 @@ bool DevListenServer::Start(const ServerOptions& opts) {
       FD_SET(ls, &readable);
       timeval timeout{};
       timeout.tv_sec = 0;
-      timeout.tv_usec = kSelectTimeoutMs * kMicrosPerMilli;
+      using TvUsec = decltype(timeout.tv_usec);
+      timeout.tv_usec = static_cast<TvUsec>(kSelectTimeoutMs) * static_cast<TvUsec>(kMicrosPerMilli);
       const int ready = ::select(static_cast<int>(ls + 1), &readable, nullptr, nullptr, &timeout);
       if (ready <= 0) {
         // 0 = timeout, <0 = interrupted/error; loop and re-test stop_requested.

@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <numbers>
 #include <random>
 #include <string>
 #include <thread>
@@ -74,7 +75,8 @@ void WriteBytes(const std::filesystem::path& path, const std::vector<std::uint8_
 std::vector<std::uint8_t> MakePatternBytes(const std::size_t len, const std::uint8_t seed) {
   std::vector<std::uint8_t> out(len);
   for (std::size_t i = 0; i < len; ++i) {
-    out[i] = static_cast<std::uint8_t>((i * 31U + seed * 17U + (i >> 6U)) & 0xFFU);
+    out[i] =
+        static_cast<std::uint8_t>((i * 31U + static_cast<std::size_t>(seed) * std::size_t{17} + (i >> 6U)) & 0xFFU);
   }
   return out;
 }
@@ -85,7 +87,7 @@ void WriteSyntheticWav(const std::filesystem::path& path, const std::uint32_t sa
   std::vector<std::int16_t> samples(frames);
   for (std::uint32_t i = 0; i < frames; ++i) {
     const double t = static_cast<double>(i) / static_cast<double>(sampleRate);
-    const double v = 0.25 * std::sin(2.0 * 3.14159265358979323846 * 440.0 * t);
+    const double v = 0.25 * std::sin(2.0 * std::numbers::pi * 440.0 * t);
     samples[i] = static_cast<std::int16_t>(std::lrint(v * 32767.0));
   }
   const auto dataBytes = static_cast<std::uint32_t>(samples.size() * sizeof(std::int16_t));
@@ -342,7 +344,7 @@ void TestCorruptTruncatedAndZeroByteRejection() {
       io.seekg(44);
       char b = 0;
       io.read(&b, 1);
-      b = static_cast<char>(b ^ 0x01);
+      b = static_cast<char>(static_cast<unsigned char>(b) ^ 0x01U);
       io.seekp(44);
       io.write(&b, 1);
     }

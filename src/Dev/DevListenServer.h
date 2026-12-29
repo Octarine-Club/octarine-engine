@@ -24,9 +24,12 @@
 #include <vector>
 
 namespace octarine::dev {
-enum class OpCode : std::uint32_t {
-  Hello = 1,  // body: empty        -> reply Hello with banner
-  Ping = 2,   // body: u64 LE nonce -> reply Pong with same nonce
+// Wire format carries opcodes in a uint32 LE header field (see protocol above), while the
+// known opcode values fit in uint8_t; ServeConnection rejects any wire op > 255 before casting.
+enum class OpCode : std::uint8_t {
+  Invalid = 0,  // default/sentinel value; never valid on the wire
+  Hello = 1,    // body: empty        -> reply Hello with banner
+  Ping = 2,     // body: u64 LE nonce -> reply Pong with same nonce
   // Engine-mutating ops, parked by the listener and dispatched to the main thread via Pump():
   EvalLua = 10,      // body: lua source        -> reply { u8 ok, utf8 result/error }
   ReloadScene = 11,  // body: empty             -> re-runs the active scene; reply { u8 ok }
@@ -70,8 +73,8 @@ class DevListenServer {
   // any thread; idempotent.
   void Stop();
 
-  bool IsRunning() const;
-  std::uint16_t BoundPort() const;
+  [[nodiscard]] bool IsRunning() const;
+  [[nodiscard]] std::uint16_t BoundPort() const;
 
   // Install the main-thread handler for engine-mutating ops. Call before Start() (or any time;
   // commands park until a handler exists). Without one, parked ops reply with an error frame.

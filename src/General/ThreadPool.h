@@ -2,12 +2,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
 #include <functional>
 #include <mutex>
-#include <string>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -44,7 +44,7 @@ class ThreadPool {
   // Runs fn(batchIndex, begin, end) over contiguous sub-ranges in parallel across the pool.
   // fn must be thread-safe for disjoint writes and must not be called from a worker thread.
   template <typename Fn>
-  static void ParallelChunks(size_t count, Fn&& fn) {
+  static void ParallelChunks(size_t count, const Fn& fn) {
     if (count == 0) return;
 
     const size_t numBatches = IsForceSerial() ? 1 : std::min(count, Instance().AvailableConcurrency());
@@ -60,7 +60,7 @@ class ThreadPool {
       std::condition_variable cv;
       explicit Barrier(size_t n) : remaining(n) {}
       void Signal() {
-        std::lock_guard<std::mutex> lk(mutex);
+        std::scoped_lock lk(mutex);
         if (--remaining == 0) cv.notify_one();
       }
       void Wait() {
@@ -71,18 +71,18 @@ class ThreadPool {
 
     const size_t per = (count + numBatches - 1) / numBatches;
     struct Context {
-      std::remove_reference_t<Fn>& fn;
-      Barrier& barrier;
+      const Fn* fn{nullptr};
+      Barrier* barrier{nullptr};
       size_t count{0};
       size_t per{0};
-    } ctx{fn, barrier, count, per};
+    } ctx{&fn, &barrier, count, per};
 
     Instance().SubmitBatch(numBatches - 1, [&ctx](const size_t b) {
       return [&ctx, b] {
         const size_t begin = b * ctx.per;
         const size_t end = std::min(begin + ctx.per, ctx.count);
-        ctx.fn(b, begin, end);
-        ctx.barrier.Signal();
+        (*ctx.fn)(b, begin, end);
+        ctx.barrier->Signal();
       };
     });
 
@@ -98,7 +98,7 @@ class ThreadPool {
 
   void Submit(std::function<void()> task) {
     {
-      std::lock_guard<std::mutex> lk(jobs_mutex_);
+      std::scoped_lock lk(jobs_mutex_);
       EnsureCapacityLocked(1);
       EnqueueLocked(std::move(task));
     }
@@ -107,12 +107,13 @@ class ThreadPool {
 
   template <typename TaskFactory>
   void SubmitBatch(const size_t taskCount, TaskFactory&& factory) {
+    auto&& makeTask = std::forward<TaskFactory>(factory);
     if (taskCount == 0) return;
     {
-      std::lock_guard<std::mutex> lk(jobs_mutex_);
+      std::scoped_lock lk(jobs_mutex_);
       EnsureCapacityLocked(taskCount);
       for (size_t i = 0; i < taskCount; ++i) {
-        EnqueueLocked(factory(i));
+        EnqueueLocked(makeTask(i));
       }
     }
     if (taskCount == 1) {
@@ -129,7 +130,7 @@ class ThreadPool {
 
   ~ThreadPool() {
     {
-      std::lock_guard<std::mutex> lk(jobs_mutex_);
+      std::scoped_lock lk(jobs_mutex_);
       stop_ = true;
     }
     jobs_cv_.notify_all();
@@ -139,31 +140,30 @@ class ThreadPool {
   }
 
  private:
-  static size_t ResolveThreadCount() {
-    const size_t hw = std::max<size_t>(1u, std::thread::hardware_concurrency());
-    std::string raw;
+  static size_t ResolveThreadCount() noexcept {
+    const size_t hw = std::max<size_t>(1U, std::thread::hardware_concurrency());
+    const auto parseCount = [hw](const char* text) noexcept -> size_t {
+      if (text == nullptr || *text == '\0') return hw;
+      errno = 0;
+      char* end = nullptr;
+      const long parsed = std::strtol(text, &end, 10);
+      if (errno == 0 && end != text && parsed >= 1) {
+        return static_cast<size_t>(parsed);
+      }
+      return hw;
+    };
 #ifdef _MSC_VER
     char* value = nullptr;
     size_t len = 0;
+    size_t resolved = hw;
     if (_dupenv_s(&value, &len, "OCTARINE_THREADS") == 0 && value != nullptr) {
-      raw = value;
+      resolved = parseCount(value);
     }
     free(value);
+    return resolved;
 #else
-    if (const char* value = std::getenv("OCTARINE_THREADS")) {
-      raw = value;
-    }
+    return parseCount(std::getenv("OCTARINE_THREADS"));
 #endif
-    if (!raw.empty()) {
-      try {
-        const long parsed = std::stol(raw);
-        if (parsed >= 1) {
-          return static_cast<size_t>(parsed);
-        }
-      } catch (...) {
-      }
-    }
-    return hw;
   }
 
   static std::atomic<bool>& ForceSerialFlag() {

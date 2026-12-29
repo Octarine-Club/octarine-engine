@@ -26,7 +26,6 @@
 
 using octarine::tilemap::ActiveChunk;
 using octarine::tilemap::ChunkTemplate;
-using octarine::tilemap::FloorDiv;
 using octarine::tilemap::GlobalTileToChunk;
 using octarine::tilemap::GlobalTileToLocalTile;
 using octarine::tilemap::kTileChannel6;
@@ -642,7 +641,7 @@ std::string TilemapSystem::GetChunkTemplateId(const int32_t chunkX, const int32_
   return tmpl != nullptr ? tmpl->identifier : std::string{};
 }
 
-void TilemapSystem::MarkPropConsumed(const int32_t chunkX, const int32_t chunkY, const uint32_t propIndex) noexcept {
+void TilemapSystem::MarkPropConsumed(const int32_t chunkX, const int32_t chunkY, const uint32_t propIndex) {
   if (propIndex >= 256u) {
     return;
   }
@@ -782,26 +781,32 @@ namespace {
 
 bool ShouldSpawnProp(const PropSpawnDesc& prop, const int32_t chunkX, const int32_t chunkY,
                      const uint32_t seed) noexcept {
-  for (const char* chanceKey : {"spawn_chance", "SpawnChance"}) {
-    const auto chanceIt = prop.fields.find(chanceKey);
-    if (chanceIt == prop.fields.end()) {
-      continue;
+  const PropFieldVal* chanceVal = nullptr;
+  for (const auto& [key, val] : prop.fields) {
+    if (key == "spawn_chance") {
+      chanceVal = &val;
+      break;
     }
-    double chance = 1.0;
-    if (const auto* d = std::get_if<double>(&chanceIt->second)) {
-      chance = *d;
-    } else if (const auto* i = std::get_if<int64_t>(&chanceIt->second)) {
-      chance = static_cast<double>(*i);
+    if (key == "SpawnChance" && chanceVal == nullptr) {
+      chanceVal = &val;
     }
-    if (chance >= 1.0) {
-      return true;
-    }
-    const uint64_t rollHash =
-        octarine::tilemap::HashChunkCoord(chunkX, chunkY, seed ^ ((prop.propIndex + 1u) * 0x9E3779B9u));
-    const double roll01 = static_cast<double>(rollHash & 0x00FFFFFFu) / static_cast<double>(0x01000000u);
-    return roll01 < std::clamp(chance, 0.0, 1.0);
   }
-  return true;
+  if (chanceVal == nullptr) {
+    return true;
+  }
+  double chance = 1.0;
+  if (const auto* d = std::get_if<double>(chanceVal)) {
+    chance = *d;
+  } else if (const auto* i = std::get_if<int64_t>(chanceVal)) {
+    chance = static_cast<double>(*i);
+  }
+  if (chance >= 1.0) {
+    return true;
+  }
+  const uint64_t rollHash =
+      octarine::tilemap::HashChunkCoord(chunkX, chunkY, seed ^ ((prop.propIndex + 1u) * 0x9E3779B9u));
+  const double roll01 = static_cast<double>(rollHash & 0x00FFFFFFu) / static_cast<double>(0x01000000u);
+  return roll01 < std::clamp(chance, 0.0, 1.0);
 }
 
 sol::table BuildPropFieldsTable(sol::state_view& lua, const PropSpawnDesc& prop, sol::table& emptyFieldsTbl) {
@@ -1264,14 +1269,16 @@ glm::vec2 TilemapSystem::ResolveAABB(const float worldX, const float worldY, con
                               [this](const int32_t gx, const int32_t gy) { return GetTileByGlobalCoord(gx, gy); });
 }
 
+namespace {
 template <typename Fn>
-void ForEachProjectTemplate(octarine::tilemap::TilemapData& data, Fn&& fn) {
+void ForEachProjectTemplate(octarine::tilemap::TilemapData& data, const Fn& fn) {
   for (auto& tmpl : data.templates) fn(tmpl);
   for (auto& [_, vars] : data.templateVariants) {
     for (auto& var : vars) fn(var);
   }
   fn(data.borderTemplate);
 }
+}  // namespace
 
 void TilemapSystem::ApplyStaticLayerMaterials() {
   if (static_layer_materials_.empty()) return;

@@ -43,7 +43,7 @@ std::string NumberToLua(const sol::object& obj) {
   std::memcpy(&bits, &value, sizeof(bits));
   constexpr uint64_t kExponentMask = 0x7ff0000000000000ULL;
   constexpr uint64_t kMantissaMask = 0x000fffffffffffffULL;
-  constexpr int kSignBitShift = 63;
+  constexpr unsigned int kSignBitShift = 63U;
   if ((bits & kExponentMask) == kExponentMask) {
     if ((bits & kMantissaMask) != 0) return "0/0";         // NaN
     return (bits >> kSignBitShift) != 0 ? "-1/0" : "1/0";  // +/- infinity
@@ -108,14 +108,13 @@ bool CollectOrderedKeys(const sol::table& table, std::vector<sol::object>& order
         return false;
     }
   }
-  std::sort(numberKeys.begin(), numberKeys.end(), [](const OrderedNumberKey& a, const OrderedNumberKey& b) {
+  std::ranges::sort(numberKeys, [](const OrderedNumberKey& a, const OrderedNumberKey& b) {
     if (a.asDouble != b.asDouble) return a.asDouble < b.asDouble;
     if (a.isInt != b.isInt) return a.isInt;
     return a.asInt < b.asInt;
   });
-  std::sort(stringKeys.begin(), stringKeys.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-  std::sort(boolKeys.begin(), boolKeys.end(),
-            [](const sol::object& a, const sol::object& b) { return !a.as<bool>() && b.as<bool>(); });
+  std::ranges::sort(stringKeys, [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::ranges::sort(boolKeys, [](const sol::object& a, const sol::object& b) { return !a.as<bool>() && b.as<bool>(); });
 
   orderedKeys.reserve(numberKeys.size() + stringKeys.size() + boolKeys.size());
   for (auto& item : numberKeys) orderedKeys.push_back(std::move(item.key));
@@ -145,7 +144,7 @@ bool SerializeTable(const sol::table& table, std::string& out, std::string* erro
   if (!CollectOrderedKeys(table, orderedKeys, error)) return false;
 
   const std::string indent(static_cast<size_t>(depth + 1) * 2, ' ');
-  out += "{";
+  out += '{';
   bool first = true;
   for (const auto& key : orderedKeys) {
     const std::string keyText = KeyToLua(key, error);
@@ -158,10 +157,10 @@ bool SerializeTable(const sol::table& table, std::string& out, std::string* erro
     if (!SerializeValue(table.get<sol::object>(key), out, error, depth + 1, visited)) return false;
   }
   if (!first) {
-    out += "\n";
+    out += '\n';
     out += std::string(static_cast<size_t>(depth) * 2, ' ');
   }
-  out += "}";
+  out += '}';
 
   visited.erase(table.pointer());
   return true;
@@ -195,10 +194,10 @@ bool IsIdentChar(char c) noexcept {
 
 bool IsHexDigit(char c) noexcept { return std::isxdigit(static_cast<unsigned char>(c)) != 0; }
 
-int HexVal(char c) noexcept {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-  return 10 + (c - 'A');
+unsigned int HexVal(char c) noexcept {
+  if (c >= '0' && c <= '9') return static_cast<unsigned int>(c - '0');
+  if (c >= 'a' && c <= 'f') return 10U + static_cast<unsigned int>(c - 'a');
+  return 10U + static_cast<unsigned int>(c - 'A');
 }
 
 void PushIeeeDouble(lua_State* L, uint64_t bits) noexcept {
@@ -273,8 +272,8 @@ class CanonicalLuaParser {
   }
 
   bool MatchKeyword(std::string_view kw) noexcept {
-    if (src_.size() - pos_ < kw.size()) return false;
-    if (src_.compare(pos_, kw.size(), kw) != 0) return false;
+    if (pos_ > src_.size() || src_.size() - pos_ < kw.size()) return false;
+    if (std::string_view(src_.data() + pos_, kw.size()) != kw) return false;
     if (pos_ + kw.size() < src_.size() && IsIdentChar(src_[pos_ + kw.size()])) return false;
     pos_ += kw.size();
     return true;
@@ -329,7 +328,7 @@ class CanonicalLuaParser {
     if (pos_ + 2 > src_.size() || !IsHexDigit(src_[pos_]) || !IsHexDigit(src_[pos_ + 1])) {
       return Fail("invalid \\x escape sequence");
     }
-    const int byteVal = (HexVal(src_[pos_]) << 4) | HexVal(src_[pos_ + 1]);
+    const unsigned int byteVal = (HexVal(src_[pos_]) << 4U) | HexVal(src_[pos_ + 1]);
     out.push_back(static_cast<char>(static_cast<unsigned char>(byteVal)));
     pos_ += 2;
     return true;

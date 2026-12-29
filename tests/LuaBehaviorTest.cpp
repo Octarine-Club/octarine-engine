@@ -9,6 +9,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <numbers>
 #include <sol/sol.hpp>
 #include <string>
 
@@ -698,7 +699,8 @@ OCTARINE_TEST_SUITE(LuaBehaviorTest) {
 
     Check(RunLua(lua, "assert(registry.get_parent(hier_child) == nil)"), "get_parent is nil before set_parent");
     Check(RunLua(lua, "registry.set_parent(hier_child, hier_parent)"), "Lua: set_parent call succeeds");
-    Check(reg->GetParent(child).has_value() && reg->GetParent(child)->id == parent.id,
+    const auto parentAfterSet = reg->GetParent(child);
+    Check(parentAfterSet.has_value() && parentAfterSet->id == parent.id,
           "set_parent wired child->parent in the registry");
     Check(RunLua(lua, "assert(registry.get_parent(hier_child):get_id() == hier_parent:get_id())"),
           "get_parent returns the parent handle");
@@ -706,14 +708,15 @@ OCTARINE_TEST_SUITE(LuaBehaviorTest) {
     const Entity second = reg->CreateEntity();
     lua["hier_second"] = second;
     Check(RunLua(lua, "registry.set_parent(hier_child, hier_second)"), "Lua: reparent call succeeds");
-    Check(reg->GetParent(child).has_value() && reg->GetParent(child)->id == second.id,
+    const auto parentAfterReparent = reg->GetParent(child);
+    Check(parentAfterReparent.has_value() && parentAfterReparent->id == second.id,
           "reparent moved the child to the new parent");
     Check(reg->GetChildren(parent).empty(), "reparent detached the child from the old parent");
 
     // Self-parenting and cycles are rejected with an error log, not a Lua error.
     Check(RunLua(lua, "registry.set_parent(hier_child, hier_child)"), "Lua: self-parent call tolerated");
-    Check(reg->GetParent(child).has_value() && reg->GetParent(child)->id == second.id,
-          "self-parent rejected, parent unchanged");
+    const auto parentAfterSelf = reg->GetParent(child);
+    Check(parentAfterSelf.has_value() && parentAfterSelf->id == second.id, "self-parent rejected, parent unchanged");
     Check(RunLua(lua, "registry.set_parent(hier_second, hier_child)"), "Lua: cycle call tolerated");
     Check(!reg->GetParent(second).has_value(), "cycle rejected, would-be grandparent unchanged");
   }
@@ -775,13 +778,13 @@ OCTARINE_TEST_SUITE(LuaBehaviorTest) {
           "reading rotation.value back gives 90, not the stored radians");
 
     const auto degTable = lua.script("return { value = 180 }");
-    Check(std::fabs(LuaBinding<RotationComponent>::fromLua(degTable).value - 3.1415927F) < 1e-4F,
+    Check(std::fabs(LuaBinding<RotationComponent>::fromLua(degTable).value - std::numbers::pi_v<float>) < 1e-4F,
           "component table value=180 stores pi radians in degrees mode");
 
     // Radians mode is opt-in via AngleUnit=radians and must leave authored values untouched.
     octarine::AngleUnits::Set(octarine::AngleUnit::Radians);
     const auto radTable = lua.script("return { value = 3.1415927 }");
-    Check(std::fabs(LuaBinding<RotationComponent>::fromLua(radTable).value - 3.1415927F) < 1e-4F,
+    Check(std::fabs(LuaBinding<RotationComponent>::fromLua(radTable).value - std::numbers::pi_v<float>) < 1e-4F,
           "radians mode stores the authored value unchanged");
     Check(RunLua(lua, "set_rotation(angle_entity, 1.5707964)"), "set_rotation runs in radians mode");
     Check(std::fabs(reg->GetComponent<RotationComponent>(e).value - 1.5707964F) < 1e-4F,

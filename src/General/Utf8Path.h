@@ -14,19 +14,19 @@ namespace octarine {
   if (sv.empty()) {
     return {};
   }
-  return std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(sv.data()), sv.size()));
+  return {std::u8string_view(reinterpret_cast<const char8_t*>(sv.data()), sv.size())};
 }
 
 // Convert a std::filesystem::path to a UTF-8 encoded std::string (native separators).
 [[nodiscard]] inline std::string PathToUtf8(const std::filesystem::path& p) {
   const std::u8string u8 = p.u8string();
-  return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+  return {reinterpret_cast<const char*>(u8.data()), u8.size()};
 }
 
 // Convert a std::filesystem::path to a UTF-8 encoded std::string with forward-slash separators.
 [[nodiscard]] inline std::string PathToGenericUtf8(const std::filesystem::path& p) {
   const std::u8string u8 = p.generic_u8string();
-  return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+  return {reinterpret_cast<const char*>(u8.data()), u8.size()};
 }
 
 }  // namespace octarine

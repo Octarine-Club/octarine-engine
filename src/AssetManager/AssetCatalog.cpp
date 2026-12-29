@@ -23,13 +23,12 @@ namespace fs = std::filesystem;
 // Classify a file by extension. `.meta` sidecars and anything unrecognized return nullopt.
 std::optional<AssetType> ClassifyByExtension(const fs::path& path) {
   std::string filename = path.filename().string();
-  std::transform(filename.begin(), filename.end(), filename.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  std::ranges::transform(filename, filename.begin(),
+                         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   if (filename.ends_with(".shader.json")) return AssetType::Shader;
 
   std::string ext = path.extension().string();
-  std::transform(ext.begin(), ext.end(), ext.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
   if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp") return AssetType::Texture;
   if (ext == ".ttf" || ext == ".otf") return AssetType::Font;
@@ -45,7 +44,7 @@ std::optional<AssetType> ClassifyByExtension(const fs::path& path) {
 }
 
 std::optional<ScaleMode> ParseScaleMode(const std::string& s) {
-  if (const auto parsed = ParseScaleModeString(s)) return *parsed;
+  if (const auto parsed = ParseScaleModeString(s)) return parsed;
   Logger::Warn("AssetCatalog: unknown scale_mode '" + s + "', ignoring");
   return std::nullopt;
 }
@@ -299,8 +298,7 @@ bool ShouldSkipCatalogDirectory(const fs::path& dirPath, const int depth, const 
   static constexpr std::string_view kRootOnlySkippedDirs[] = {
       "build", "cloud", "dist", "docs", "generated", "lua_types", "native", "reports", "saves", "tools", "types",
   };
-  return std::find(std::begin(kRootOnlySkippedDirs), std::end(kRootOnlySkippedDirs), name) !=
-         std::end(kRootOnlySkippedDirs);
+  return std::ranges::find(kRootOnlySkippedDirs, name) != std::ranges::end(kRootOnlySkippedDirs);
 }
 
 bool IsGeneratedAtlasArtifact(const fs::path& path) {
@@ -310,7 +308,7 @@ bool IsGeneratedAtlasArtifact(const fs::path& path) {
 
 template <typename InsertFn>
 void ScanCatalogFile(const fs::path& path, sol::state& lua, const std::optional<ScaleMode> defaultScaleMode,
-                     InsertFn&& insert) {
+                     const InsertFn& insert) {
   if (path.extension() == ".meta" || IsGeneratedAtlasArtifact(path)) return;
   const std::optional<AssetType> type = ClassifyByExtension(path);
   if (!type) return;
@@ -442,7 +440,7 @@ std::optional<fs::path> ResolveContainedScanDir(const fs::path& root, const fs::
 
 template <typename InsertFn>
 void WalkCatalogTree(const fs::path& scanRoot, sol::state& lua, const std::optional<ScaleMode> defaultScaleMode,
-                     const bool scanningProjectRoot, InsertFn&& insert) {
+                     const bool scanningProjectRoot, const InsertFn& insert) {
   std::error_code ec;
   for (auto it = fs::recursive_directory_iterator(scanRoot, fs::directory_options::skip_permission_denied, ec);
        it != fs::recursive_directory_iterator(); it.increment(ec)) {
@@ -458,6 +456,16 @@ void WalkCatalogTree(const fs::path& scanRoot, sol::state& lua, const std::optio
     if (!it->is_regular_file(ec)) continue;
     ScanCatalogFile(it->path(), lua, defaultScaleMode, insert);
   }
+}
+
+std::string ResolveManifestRelativePath(const std::string& fullPath, const std::filesystem::path& root) {
+  const std::filesystem::path normFull = std::filesystem::path(fullPath).lexically_normal();
+  std::filesystem::path rel = normFull.lexically_relative(root);
+  std::error_code ec;
+  if (rel.empty() || *rel.begin() == "..") {
+    rel = std::filesystem::relative(normFull, root, ec);
+  }
+  return (ec || rel.empty() || *rel.begin() == "..") ? fullPath : rel.generic_string();
 }
 }  // namespace
 
@@ -497,7 +505,7 @@ bool AssetCatalog::ScanFilesystem(const std::string& basePath, sol::state& lua,
     for (const auto& relDir : scanDirs) {
       const auto resolved = ResolveContainedScanDir(root, canonicalRoot, relDir);
       if (!resolved) continue;
-      if (std::find(visitedDirs.begin(), visitedDirs.end(), *resolved) != visitedDirs.end()) continue;
+      if (std::ranges::find(visitedDirs, *resolved) != visitedDirs.end()) continue;
       visitedDirs.push_back(*resolved);
       WalkCatalogTree(*resolved, lua, defaultScaleMode, false, insert);
     }
@@ -556,7 +564,7 @@ bool AssetCatalog::LoadManifestFromStream(SDL_IOStream* io, sol::state& lua, con
   }
 
   sol::protected_function_result result = lua.safe_script(chunk, sol::script_pass_on_error, debugChunkName);
-  std::fill(chunk.begin(), chunk.end(), '\0');
+  std::ranges::fill(chunk, '\0');
   chunk.clear();
   if (!result.valid()) {
     const sol::error err = result;
@@ -630,8 +638,7 @@ void AssetCatalog::UpdateDefaultScaleMode(const ScaleMode newDefault) {
 
 namespace {
 std::string LowerAsciiString(std::string s) {
-  std::transform(s.begin(), s.end(), s.begin(),
-                 [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  std::ranges::transform(s, s.begin(), [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return s;
 }
 
@@ -646,7 +653,7 @@ bool ShouldKeepShaderArtifact(const CatalogEntry& entry, const std::vector<std::
   const fs::path p(entry.fullPath);
   if (LowerAsciiString(p.filename().string()).ends_with(".shader.json")) return true;
   const std::string ext = NormalizeShaderExt(p.extension().string());
-  return std::find(lowerAllowed.begin(), lowerAllowed.end(), ext) != lowerAllowed.end();
+  return std::ranges::find(lowerAllowed, ext) != lowerAllowed.end();
 }
 }  // namespace
 
@@ -677,16 +684,6 @@ void AssetCatalog::DumpToLog() const {
   for (const auto& [id, entry] : entries_) {
     Logger::Info(std::string("  catalog[") + toAssetTypeString(entry.type) + "] " + id + " -> " + entry.fullPath);
   }
-}
-
-std::string ResolveManifestRelativePath(const std::string& fullPath, const std::filesystem::path& root) {
-  const std::filesystem::path normFull = std::filesystem::path(fullPath).lexically_normal();
-  std::filesystem::path rel = normFull.lexically_relative(root);
-  std::error_code ec;
-  if (rel.empty() || *rel.begin() == "..") {
-    rel = std::filesystem::relative(normFull, root, ec);
-  }
-  return (ec || rel.empty() || *rel.begin() == "..") ? fullPath : rel.generic_string();
 }
 
 bool AssetCatalog::WriteManifest(const std::string& outPath, const std::string& basePath) const {

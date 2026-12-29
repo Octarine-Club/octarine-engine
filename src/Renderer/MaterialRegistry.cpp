@@ -1,6 +1,7 @@
 #include "Renderer/MaterialRegistry.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <limits>
@@ -777,6 +778,7 @@ void MaterialRegistry::WarnParamOnce(const std::string& shaderId, const std::str
       Logger::Warn("MaterialRegistry::SetParam ('" + shaderId + "." + std::string(name) + "'): " + detail);
     }
   } catch (...) {
+    static_cast<void>(std::fputs("MaterialRegistry::WarnParamOnce: failed to emit parameter warning\n", stderr));
   }
 }
 

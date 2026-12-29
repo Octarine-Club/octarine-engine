@@ -1,12 +1,15 @@
 #include "General/ZipWriter.h"
 
+#define ZLIB_CONST
 #include <zlib.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include <limits>
 #include <string>
@@ -38,8 +41,9 @@ void SetError(std::string* outError, const std::string& msg) {
 }
 
 void AppendLe16(std::string& out, std::uint16_t v) {
-  out.push_back(static_cast<char>(v & 0xFFU));
-  out.push_back(static_cast<char>((v >> 8U) & 0xFFU));
+  const auto u = static_cast<unsigned int>(v);
+  out.push_back(static_cast<char>(u & 0xFFU));
+  out.push_back(static_cast<char>((u >> 8U) & 0xFFU));
 }
 
 void AppendLe32(std::string& out, std::uint32_t v) {
@@ -58,15 +62,15 @@ std::pair<std::uint16_t, std::uint16_t> CurrentDosDateTime() noexcept {
 #else
   localtime_r(&tt, &tmBuf);
 #endif
-  const int year = std::clamp(tmBuf.tm_year + 1900, 1980, 2107);
-  const int month = std::clamp(tmBuf.tm_mon + 1, 1, 12);
-  const int day = std::clamp(tmBuf.tm_mday, 1, 31);
-  const int hour = std::clamp(tmBuf.tm_hour, 0, 23);
-  const int minute = std::clamp(tmBuf.tm_min, 0, 59);
-  const int second = std::clamp(tmBuf.tm_sec, 0, 59);
+  const auto year = static_cast<unsigned int>(std::clamp(tmBuf.tm_year + 1900, 1980, 2107));
+  const auto month = static_cast<unsigned int>(std::clamp(tmBuf.tm_mon + 1, 1, 12));
+  const auto day = static_cast<unsigned int>(std::clamp(tmBuf.tm_mday, 1, 31));
+  const auto hour = static_cast<unsigned int>(std::clamp(tmBuf.tm_hour, 0, 23));
+  const auto minute = static_cast<unsigned int>(std::clamp(tmBuf.tm_min, 0, 59));
+  const auto second = static_cast<unsigned int>(std::clamp(tmBuf.tm_sec, 0, 59));
 
-  const auto dosTime = static_cast<std::uint16_t>((hour << 11) | (minute << 5) | (second / 2));
-  const auto dosDate = static_cast<std::uint16_t>(((year - 1980) << 9) | (month << 5) | day);
+  const auto dosTime = static_cast<std::uint16_t>((hour << 11U) | (minute << 5U) | (second / 2U));
+  const auto dosDate = static_cast<std::uint16_t>(((year - 1980U) << 9U) | (month << 5U) | day);
   return {dosTime, dosDate};
 }
 
@@ -97,7 +101,7 @@ bool ValidateAndNormalizeEntryName(std::string_view rawName, std::string& normal
     return false;
   }
   normalized.assign(rawName.begin(), rawName.end());
-  std::replace(normalized.begin(), normalized.end(), '\\', '/');
+  std::ranges::replace(normalized, '\\', '/');
   if (normalized.front() == '/' || normalized.back() == '/') {
     SetError(outError, "zip entry name must be a relative file path");
     return false;
@@ -133,7 +137,7 @@ bool DeflateRaw(const void* data, std::size_t size, std::vector<std::uint8_t>& o
     return false;
   }
   outCompressed.resize(static_cast<std::size_t>(bound));
-  strm.next_in = const_cast<Bytef*>(static_cast<const Bytef*>(data));
+  strm.next_in = static_cast<const Bytef*>(data);
   strm.avail_in = static_cast<uInt>(size);
   strm.next_out = outCompressed.data();
   strm.avail_out = static_cast<uInt>(outCompressed.size());
@@ -214,7 +218,13 @@ std::string EncodeEocd(std::uint16_t entryCount, std::uint32_t cdSize, std::uint
 
 ZipWriter::~ZipWriter() {
   if (file_.is_open() && !finalized_) {
-    static_cast<void>(Finalize(nullptr));
+    try {
+      static_cast<void>(Finalize(nullptr));
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "ZipWriter destructor Finalize error: %s\n", e.what());
+    } catch (...) {
+      std::fputs("ZipWriter destructor Finalize unknown error\n", stderr);
+    }
   }
 }
 
@@ -230,7 +240,13 @@ ZipWriter::ZipWriter(ZipWriter&& other) noexcept
 ZipWriter& ZipWriter::operator=(ZipWriter&& other) noexcept {
   if (this != &other) {
     if (file_.is_open() && !finalized_) {
-      static_cast<void>(Finalize(nullptr));
+      try {
+        static_cast<void>(Finalize(nullptr));
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "ZipWriter move-assign Finalize error: %s\n", e.what());
+      } catch (...) {
+        std::fputs("ZipWriter move-assign Finalize unknown error\n", stderr);
+      }
     }
     file_ = std::move(other.file_);
     entries_ = std::move(other.entries_);

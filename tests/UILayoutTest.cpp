@@ -70,10 +70,10 @@ void TestRenderKeySizeAndTextSortOrder() {
   std::cout << "[phase1] RenderKey 80-byte invariant and TEXT sort precedence\n";
   CheckEq(sizeof(RenderKey), static_cast<size_t>(80), "sizeof(RenderKey) remains 80 bytes with clipId");
 
-  const std::uint64_t capKey = RenderKey::ComputeSortKey(1, 32.0f, CAPSULE_PRIMITIVE, nullptr);
-  const std::uint64_t sqKey = RenderKey::ComputeSortKey(1, 32.0f, SQUARE_PRIMITIVE, nullptr);
-  const std::uint64_t lineKey = RenderKey::ComputeSortKey(1, 32.0f, LINE_PRIMITIVE, nullptr);
-  const std::uint64_t textKey = RenderKey::ComputeSortKey(1, 32.0f, TEXT, nullptr);
+  const std::uint64_t capKey = RenderKey::ComputeSortKey(1, 32.0f, RenderableType::CAPSULE_PRIMITIVE, nullptr);
+  const std::uint64_t sqKey = RenderKey::ComputeSortKey(1, 32.0f, RenderableType::SQUARE_PRIMITIVE, nullptr);
+  const std::uint64_t lineKey = RenderKey::ComputeSortKey(1, 32.0f, RenderableType::LINE_PRIMITIVE, nullptr);
+  const std::uint64_t textKey = RenderKey::ComputeSortKey(1, 32.0f, RenderableType::TEXT, nullptr);
   Check(textKey > capKey, "TEXT sorts after CAPSULE_PRIMITIVE on same layer/depthBand (pill button fix)");
   Check(textKey > sqKey, "TEXT sorts after SQUARE_PRIMITIVE on same layer/depthBand");
   Check(textKey > lineKey, "TEXT sorts after LINE_PRIMITIVE on same layer/depthBand");
@@ -2672,7 +2672,7 @@ void TestGlyphAtlasIntegerScaleAndRenderTextTwoLevelCache() {
       ttfOut.write(reinterpret_cast<const char*>(kMinimalTestTtf), sizeof(kMinimalTestTtf));
     }
     {
-      std::vector<unsigned char> pixels(8 * 8 * 4, 255);
+      std::vector<unsigned char> pixels(std::size_t{8} * std::size_t{8} * std::size_t{4}, 255);
       Check(stbi_write_png((tmpDir / "assets" / "atlases" / "atlas-16.atlas.png").string().c_str(), 8, 8, 4,
                            pixels.data(), 32) != 0,
             "synthetic 8x8 atlas PNG written");
@@ -3387,7 +3387,7 @@ void TestUiPreviewerHeadlessGameCliCaptureAndDispatch() {
     game2->StepTicks(1);
     Check(std::filesystem::exists(panelPngPath) && HasPngMagicHeader(panelPngPath),
           "paused UI preview + RequestCapture wrote lossless PNG");
-    Check(p2 != nullptr && p2->LastCaptureStatus().find("Saved ") == 0,
+    Check(p2 != nullptr && p2->LastCaptureStatus().starts_with("Saved "),
           "RequestCapture updated LastCaptureStatus cleanly");
     game2->Destroy();
   }
@@ -4585,6 +4585,7 @@ void TestBatchDUIRuntimeLifecycleExprAndSelectiveRefresh() {
   // Recycle initial entity slots so mounted UI widgets receive generation > 0 EntityIDs (ENG-ECS-04).
   {
     std::vector<Entity> recycled;
+    recycled.reserve(16);
     for (int i = 0; i < 16; ++i) {
       recycled.push_back(reg.CreateEntity());
     }

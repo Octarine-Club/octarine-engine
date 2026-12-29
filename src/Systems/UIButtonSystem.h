@@ -9,6 +9,7 @@
 #include <optional>
 #include <sol/sol.hpp>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -196,7 +197,7 @@ class UIButtonSystem {
     for (std::size_t i = 0; i < dd.options.size(); ++i) {
       const Entity itemEnt = dd.options[i].itemEntity;
       if (registry_->IsAlive(itemEnt) && registry_->HasComponent<UIFocusComponent>(itemEnt)) {
-        registry_->GetComponent<UIFocusComponent>(itemEnt).isChecked = (static_cast<int>(i) == index);
+        registry_->GetComponent<UIFocusComponent>(itemEnt).isChecked = std::cmp_equal(i, index);
       }
     }
     if (registry_->IsAlive(dd.labelEntity) && registry_->HasComponent<TextLabelComponent>(dd.labelEntity)) {
@@ -371,7 +372,7 @@ class UIButtonSystem {
   }
 
   template <typename Pred>
-  size_t TriggerMatchingButtons(Pred&& matches) {
+  size_t TriggerMatchingButtons(const Pred& matches) {
     if (!buttonQuery_) buttonQuery_ = registry_->CreateQuery<UIButtonComponent>();
     if (!buttonQuery_) return 0;
     buttonQuery_->Update();
@@ -553,8 +554,7 @@ class UIButtonSystem {
       }
     });
     if (candidates.empty()) return false;
-    std::stable_sort(candidates.begin(), candidates.end(),
-                     [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::ranges::stable_sort(candidates, [](const auto& a, const auto& b) { return a.first < b.first; });
 
     const Entity current = GetFocusedEntity();
     size_t nextIdx = 0;
@@ -906,7 +906,7 @@ class UIButtonSystem {
   }
 
   template <typename Fn>
-  static bool ForEachCommaToken(const std::string& spec, Fn&& fn) {
+  static bool ForEachCommaToken(const std::string& spec, const Fn& fn) {
     if (spec.empty()) return false;
     size_t start = 0;
     while (start < spec.size()) {

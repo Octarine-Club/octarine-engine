@@ -23,7 +23,6 @@ using octarine::kSaveEnvelopeHeaderSize;
 using octarine::SaveEnvelopeError;
 using octarine::SaveErrorCode;
 using octarine::SaveListOptions;
-using octarine::SaveReadOptions;
 using octarine::SaveSortOrder;
 using octarine::SaveStore;
 using octarine::SaveStoreDefaults;
@@ -255,6 +254,29 @@ void TestBinaryArchive() {
   BinaryReader brBadBool(badBoolBytes);
   bool bv = false;
   Check(!brBadBool.ReadBool(bv), "ReadBool rejects non-0/1 byte");
+
+  // WriteVector and ReadVector accept inline mutable lambdas.
+  std::string mutBuf;
+  BinaryWriter mutWriter(mutBuf);
+  int wroteCount = 0;
+  const bool writeOk =
+      mutWriter.WriteVector(nums, [&wroteCount, seen = 0](BinaryWriter& bw, const std::uint16_t v) mutable {
+        ++seen;
+        wroteCount = seen;
+        bw.WriteU16(v);
+      });
+  Check(writeOk, "WriteVector accepts inline mutable lambda");
+  Check(wroteCount == 3, "WriteVector invoked mutable lambda for each element");
+
+  BinaryReader mutReader(mutBuf);
+  std::vector<std::uint16_t> mutOut;
+  int readCount = 0;
+  const bool readOk = mutReader.ReadVector(mutOut, [&readCount, seen = 0](BinaryReader& br, std::uint16_t& v) mutable {
+    ++seen;
+    readCount = seen;
+    return br.ReadU16(v);
+  });
+  Check(readOk && mutOut == nums && readCount == 3, "ReadVector accepts inline mutable lambda");
 }
 
 void TestSaveStoreTypedAndMigrations(const std::filesystem::path& root) {
@@ -300,8 +322,10 @@ void TestSaveStoreTypedAndMigrations(const std::filesystem::path& root) {
   const auto peekRes = store.PeekSaveMetaTyped<PlayerSlotMeta>("slots/hero.csav");
   Check(peekRes.ok && peekRes.hasMeta && peekRes.meta.has_value(), "PeekSaveMetaTyped succeeds");
   CheckEq(peekRes.header.schemaVersion, 2U, "SaveSerializer::kSchemaVersion auto-populated header");
-  CheckEq(peekRes.meta->zoneName, std::string("Dockyard"), "PeekSaveMetaTyped decoded binary meta zoneName");
-  CheckEq(peekRes.meta->gold, 4500ULL, "PeekSaveMetaTyped decoded binary meta gold");
+  if (peekRes.meta.has_value()) {
+    CheckEq(peekRes.meta->zoneName, std::string("Dockyard"), "PeekSaveMetaTyped decoded binary meta zoneName");
+    CheckEq(peekRes.meta->gold, 4500ULL, "PeekSaveMetaTyped decoded binary meta gold");
+  }
 
   const auto readRes = store.ReadSaveTyped<PlayerSaveData, PlayerSlotMeta>("slots/hero.csav");
   Check(readRes.ok && readRes.meta.has_value(), "ReadSaveTyped succeeds");
@@ -567,7 +591,8 @@ void TestSchemaVersionGuard(const std::filesystem::path& root) {
 
   // PeekSaveMeta and ListSaves remain version-agnostic so UI can display 'Newer version (v3)'
   const auto peekFuture = store.PeekSaveMetaTyped<PlayerSlotMeta>("slots/future.csav");
-  Check(peekFuture.ok && peekFuture.header.schemaVersion == 3U && peekFuture.meta->zoneName == "Citadel",
+  Check(peekFuture.ok && peekFuture.header.schemaVersion == 3U && peekFuture.meta.has_value() &&
+            peekFuture.meta->zoneName == "Citadel",
         "PeekSaveMetaTyped remains version-agnostic for future v3 saves");
   const auto listedFuture = store.ListSaves("slots", {.peekMeta = true, .extensions = {".csav"}});
   Check(listedFuture.size() == std::size_t{1} && listedFuture[0].valid && listedFuture[0].schemaVersion == 3U,

@@ -51,7 +51,7 @@ class TilemapStitcher {
     }
     const uint64_t linearIdx =
         static_cast<uint64_t>(wrappedY) * static_cast<uint64_t>(cols) + static_cast<uint64_t>(wrappedX);
-    const size_t fallbackIdx = static_cast<size_t>(linearIdx % project.templates.size());
+    const auto fallbackIdx = static_cast<size_t>(linearIdx % project.templates.size());
     return &project.templates[fallbackIdx];
   }
 

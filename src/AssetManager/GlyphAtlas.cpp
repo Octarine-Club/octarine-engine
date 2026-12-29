@@ -1,5 +1,6 @@
 #include "AssetManager/GlyphAtlas.h"
 
+#include <algorithm>
 #include <cstring>
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -93,7 +94,7 @@ bool GlyphAtlas::Load(SDL_IOStream* pngIo, SDL_IOStream* luaIo, const std::strin
     return false;
   }
   sol::protected_function_result rc = lua.safe_script(luaChunk, sol::script_pass_on_error, "@" + debugLuaName);
-  std::fill(luaChunk.begin(), luaChunk.end(), '\0');
+  std::ranges::fill(luaChunk, '\0');
   luaChunk.clear();
   if (!rc.valid()) {
     const sol::error err = rc;

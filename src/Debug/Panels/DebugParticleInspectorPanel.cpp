@@ -100,7 +100,7 @@ struct ParticleStudioState {
   return registry.Set<ParticleStudioState>(ParticleStudioState{});
 }
 
-[[nodiscard]] AssetManager* ResolveAssetManager(Registry& registry) noexcept {
+[[nodiscard]] AssetManager* ResolveAssetManager(Registry& registry) {
   if (auto* direct = registry.TryGet<AssetManager>()) {
     return direct;
   }
@@ -110,7 +110,7 @@ struct ParticleStudioState {
   return nullptr;
 }
 
-[[nodiscard]] MaterialRegistry* ResolveMaterialRegistry(Registry& registry) noexcept {
+[[nodiscard]] MaterialRegistry* ResolveMaterialRegistry(Registry& registry) {
   if (auto* direct = registry.TryGet<MaterialRegistry>()) {
     return direct;
   }
@@ -124,10 +124,9 @@ struct ParticleStudioState {
   if (needle.empty()) {
     return true;
   }
-  const auto it = std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(), [](char a, char b) {
-    return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
-  });
-  return it != haystack.end();
+  return !std::ranges::search(haystack, needle, [](char a, char b) {
+            return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+          }).empty();
 }
 
 [[nodiscard]] std::string NormalizePathKey(const std::string_view rawPath) {
@@ -140,7 +139,7 @@ struct ParticleStudioState {
   return ec ? octarine::PathToGenericUtf8(p.lexically_normal()) : octarine::PathToGenericUtf8(canon.lexically_normal());
 }
 
-[[nodiscard]] octarine::Rect ResolveCameraRect(const Registry& registry, const ViewportInfo* vp) noexcept {
+[[nodiscard]] octarine::Rect ResolveCameraRect(const Registry& registry, const ViewportInfo* vp) {
   if (const auto* cam = registry.TryGet<CameraComponent>()) {
     if (cam->viewport.w > 0.0F && cam->viewport.h > 0.0F) {
       return cam->viewport;
@@ -167,7 +166,7 @@ struct ParticleStudioState {
   return {sx, sy};
 }
 
-void ResolveViewportCenter(const Registry& registry, float& outX, float& outY) noexcept {
+void ResolveViewportCenter(const Registry& registry, float& outX, float& outY) {
   const octarine::Rect cam = ResolveCameraRect(registry, registry.TryGet<ViewportInfo>());
   outX = cam.x + (cam.w * 0.5F);
   outY = cam.y + (cam.h * 0.5F);
@@ -191,7 +190,7 @@ void ResolveViewportCenter(const Registry& registry, float& outX, float& outY) n
   return false;
 }
 
-void ResolvePreviewOrigin(const Registry& registry, ParticleStudioState& state, float& outX, float& outY) noexcept {
+void ResolvePreviewOrigin(const Registry& registry, ParticleStudioState& state, float& outX, float& outY) {
   if (state.originMode == PreviewOriginMode::WorldClick) {
     if (!state.worldOriginInitialized) {
       ResolveViewportCenter(registry, state.worldOriginX, state.worldOriginY);
@@ -241,7 +240,7 @@ void ClearStudioPreview(octarine::particles::ParticleWorld& world, ParticleStudi
   world.SetStudioPreviewClockOverride(0.0F, false);
 }
 
-void CleanupStudioPreviewOnClose(Registry& registry, ParticleStudioState& state) noexcept {
+void CleanupStudioPreviewOnClose(Registry& registry, ParticleStudioState& state) {
   if (auto* world = registry.TryGet<octarine::particles::ParticleWorld>()) {
     ClearStudioPreview(*world, state);
   }
@@ -418,10 +417,14 @@ void ShiftLayerMasksOnSwap(LayerPreviewMasks& masks, const std::uint32_t a, cons
 }
 
 void ShiftLayerMasksOnRemove(LayerPreviewMasks& masks, const std::uint32_t removedIdx) noexcept {
+  if (removedIdx >= 8U) {
+    return;
+  }
   auto shiftBits = [removedIdx](std::uint8_t& bits) noexcept {
-    const auto lowMask = static_cast<std::uint8_t>((1U << removedIdx) - 1U);
-    const auto low = static_cast<std::uint8_t>(bits & lowMask);
-    const auto high = static_cast<std::uint8_t>((bits >> 1U) & static_cast<std::uint8_t>(~lowMask));
+    const unsigned int bitsU = bits;
+    const unsigned int lowMask = (1U << removedIdx) - 1U;
+    const unsigned int low = bitsU & lowMask;
+    const unsigned int high = (bitsU >> 1U) & (~lowMask & 0xFFU);
     bits = static_cast<std::uint8_t>(low | high);
   };
   shiftBits(masks.soloMask);
@@ -569,7 +572,7 @@ void DrawEffectBrowserPane(Registry& registry, octarine::particles::ParticleWorl
       entries.emplace_back(std::string(name), id);
     }
   }
-  std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::ranges::sort(entries, [](const auto& a, const auto& b) { return a.first < b.first; });
 
   for (const auto& [name, id] : entries) {
     const auto* auth = world.Effects().GetAuthoring(id);

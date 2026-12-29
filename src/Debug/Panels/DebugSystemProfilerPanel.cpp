@@ -168,44 +168,60 @@ int ComputeColumnCount(const ProfilerFilterState& filters) {
 }
 
 void SetupTableColumns(const ProfilerFilterState& filters) {
-  ImGui::TableSetupColumn("Order", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultSort, 45.0f);
-  ImGui::TableSetupColumn("System Name", ImGuiTableColumnFlags_WidthStretch);
-  if (filters.showLastUs) ImGui::TableSetupColumn("Last (us)", ImGuiTableColumnFlags_WidthFixed, 75.0f);
-  if (filters.showAvgUs) ImGui::TableSetupColumn("Avg (us)", ImGuiTableColumnFlags_WidthFixed, 75.0f);
-  if (filters.showP95Us) ImGui::TableSetupColumn("P95 (us)", ImGuiTableColumnFlags_WidthFixed, 75.0f);
-  if (filters.showPeakUs) ImGui::TableSetupColumn("Peak (us)", ImGuiTableColumnFlags_WidthFixed, 75.0f);
-  if (filters.showAvgMs) ImGui::TableSetupColumn("Avg (ms)", ImGuiTableColumnFlags_WidthFixed, 75.0f);
-  if (filters.showPctUpdate) ImGui::TableSetupColumn("% Update", ImGuiTableColumnFlags_WidthFixed, 120.0f);
+  ImGui::TableSetupColumn("Order", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultSort, 45.0f,
+                          static_cast<ImGuiID>(ProfilerSortColumn::Order));
+  ImGui::TableSetupColumn("System Name", ImGuiTableColumnFlags_WidthStretch, 0.0f,
+                          static_cast<ImGuiID>(ProfilerSortColumn::Name));
+  if (filters.showLastUs) {
+    ImGui::TableSetupColumn("Last (us)", ImGuiTableColumnFlags_WidthFixed, 75.0f,
+                            static_cast<ImGuiID>(ProfilerSortColumn::LastUs));
+  }
+  if (filters.showAvgUs) {
+    ImGui::TableSetupColumn("Avg (us)", ImGuiTableColumnFlags_WidthFixed, 75.0f,
+                            static_cast<ImGuiID>(ProfilerSortColumn::AvgUs));
+  }
+  if (filters.showP95Us) {
+    ImGui::TableSetupColumn("P95 (us)", ImGuiTableColumnFlags_WidthFixed, 75.0f,
+                            static_cast<ImGuiID>(ProfilerSortColumn::P95Us));
+  }
+  if (filters.showPeakUs) {
+    ImGui::TableSetupColumn("Peak (us)", ImGuiTableColumnFlags_WidthFixed, 75.0f,
+                            static_cast<ImGuiID>(ProfilerSortColumn::PeakUs));
+  }
+  if (filters.showAvgMs) {
+    ImGui::TableSetupColumn("Avg (ms)", ImGuiTableColumnFlags_WidthFixed, 75.0f,
+                            static_cast<ImGuiID>(ProfilerSortColumn::AvgUs));
+  }
+  if (filters.showPctUpdate) {
+    ImGui::TableSetupColumn("% Update", ImGuiTableColumnFlags_WidthFixed, 120.0f,
+                            static_cast<ImGuiID>(ProfilerSortColumn::ShareOfUpdate));
+  }
   ImGui::TableHeadersRow();
 }
 
-[[nodiscard]] std::vector<const SystemTimingStats*> CollectDisplaySystems(const ProfilerSnapshot& snap,
-                                                                          const ProfilerFilterState& filters) {
-  std::vector<const SystemTimingStats*> displaySystems;
+[[nodiscard]] std::vector<std::size_t> CollectDisplaySystems(const ProfilerSnapshot& snap,
+                                                             const ProfilerFilterState& filters) {
+  std::vector<std::size_t> displaySystems;
   displaySystems.reserve(snap.systems.size());
   const std::string filterStr(filters.searchBuf);
 
-  for (const auto& sys : snap.systems) {
+  for (std::size_t i = 0; i < snap.systems.size(); ++i) {
+    const auto& sys = snap.systems[i];
     if (filters.hideIdle && sys.avgUs < 1.0) continue;
     if (!filterStr.empty() && sys.name.find(filterStr) == std::string::npos) continue;
-    displaySystems.push_back(&sys);
+    displaySystems.push_back(i);
   }
   return displaySystems;
 }
 
-void SortSystems(std::vector<const SystemTimingStats*>& systems) {
+void SortSystems(const ProfilerSnapshot& snap, std::vector<std::size_t>& systemIndices) {
   ImGuiTableSortSpecs* sortSpecs = ImGui::TableGetSortSpecs();
   if (!sortSpecs || sortSpecs->SpecsCount <= 0 || !sortSpecs->SpecsDirty) return;
 
   const auto& spec = sortSpecs->Specs[0];
   const bool asc = (spec.SortDirection == ImGuiSortDirection_Ascending);
-  const int col = spec.ColumnIndex;
-
-  std::sort(systems.begin(), systems.end(), [col, asc](const SystemTimingStats* a, const SystemTimingStats* b) {
-    if (col == 0) return asc ? (a->orderIndex < b->orderIndex) : (a->orderIndex > b->orderIndex);
-    if (col == 1) return asc ? (a->name < b->name) : (a->name > b->name);
-    return asc ? (a->avgUs < b->avgUs) : (a->avgUs > b->avgUs);
-  });
+  const auto column = static_cast<ProfilerSortColumn>(spec.ColumnUserID);
+  SortProfilerSystemIndices(snap.systems, systemIndices, column, asc);
 }
 
 void DrawSystemTooltip(const SystemTimingStats& sys) {
@@ -265,9 +281,10 @@ void DrawSystemRow(const SystemTimingStats& sys, const ProfilerFilterState& filt
 }
 
 void DrawSystemsTable(const ProfilerSnapshot& snap, const ProfilerFilterState& filters) {
-  constexpr ImGuiTableFlags kTableFlags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
-                                          ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollY |
-                                          ImGuiTableFlags_Sortable | ImGuiTableFlags_Hideable;
+  constexpr auto kTableFlags = static_cast<ImGuiTableFlags>(
+      static_cast<unsigned int>(ImGuiTableFlags_Borders) | static_cast<unsigned int>(ImGuiTableFlags_RowBg) |
+      static_cast<unsigned int>(ImGuiTableFlags_SizingFixedFit) | static_cast<unsigned int>(ImGuiTableFlags_ScrollY) |
+      static_cast<unsigned int>(ImGuiTableFlags_Sortable) | static_cast<unsigned int>(ImGuiTableFlags_Hideable));
 
   const int columnCount = ComputeColumnCount(filters);
   if (!ImGui::BeginTable("##systems_profiler_table", columnCount, kTableFlags)) return;
@@ -275,10 +292,10 @@ void DrawSystemsTable(const ProfilerSnapshot& snap, const ProfilerFilterState& f
   SetupTableColumns(filters);
 
   auto displaySystems = CollectDisplaySystems(snap, filters);
-  SortSystems(displaySystems);
+  SortSystems(snap, displaySystems);
 
-  for (const auto* sys : displaySystems) {
-    DrawSystemRow(*sys, filters);
+  for (const std::size_t idx : displaySystems) {
+    DrawSystemRow(snap.systems[idx], filters);
   }
   ImGui::EndTable();
 }

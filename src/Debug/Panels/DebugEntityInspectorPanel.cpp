@@ -32,7 +32,7 @@ std::string GetEntityDisplayName(const Registry& registry, Entity ent) {
 bool PassesFilter(const Registry& registry, Entity ent, const std::string& filter) {
   if (filter.empty()) return true;
 
-  if (filter.starts_with("@")) {
+  if (filter.starts_with('@')) {
     const std::string compFilter = filter.substr(1);
     const auto& all = DebugComponentInspectorRegistry::All();
     return std::ranges::any_of(all, [&](const auto& entry) {

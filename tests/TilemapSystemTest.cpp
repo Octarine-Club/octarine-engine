@@ -41,7 +41,6 @@ using octarine::tilemap::HashChunkCoord;
 using octarine::tilemap::kTileChasm;
 using octarine::tilemap::kTileEmpty;
 using octarine::tilemap::kTileHazard;
-using octarine::tilemap::kTileMaskChasm;
 using octarine::tilemap::kTileMaskGroundBlocked;
 using octarine::tilemap::kTileMaskHazard;
 using octarine::tilemap::kTileMaskSolid;
@@ -64,7 +63,7 @@ using octarine::tilemap::WorldToGlobalTile;
 namespace {
 
 // 2-level synthetic LDtk JSON (each level is 4x4 tiles at 16px = 64x64px chunk for compact test assertions).
-const char* kTestLdtkJson = R"JSON({
+constexpr const char* kTestLdtkJson = R"JSON({
   "defaultGridSize": 16,
   "defs": {
     "tilesets": [
@@ -333,10 +332,10 @@ void TestSlidingWindowHysteresisAndStitching() {
   CheckEq(sys.GetCameraChunkX(), 0, "camera chunk X with zoom=2.0 stays at chunk 0");
   CheckEq(sys.GetCameraChunkY(), 0, "camera chunk Y with zoom=2.0 stays at chunk 0");
   for (const auto& key : rq) {
-    if (key.type == SPRITE) {
+    if (key.type == RenderableType::SPRITE) {
       Check(std::abs(key.payload.sprite.rotation) < 1e-6f, "YSort sprite rotation initialized to 0");
       CheckEq(static_cast<int>(key.payload.sprite.colorMod.a), 255, "YSort sprite alpha initialized to 255");
-    } else if (key.type == SQUARE_PRIMITIVE) {
+    } else if (key.type == RenderableType::SQUARE_PRIMITIVE) {
       Check(std::abs(key.payload.square.rotation) < 1e-6f, "Debug overlay square rotation initialized to 0");
     }
   }
@@ -830,12 +829,26 @@ void TestPaletteAndProceduralVariants() {
   playable.edgeWest = "*";
   Check(playable.IsUnconstrainedSocketTemplate(), "generic open/none/* socket prefixes are unconstrained");
 
+  Check(TilemapBuilder::IsPaletteTemplateName("Chunk_Palette"), "IsPaletteTemplateName matches exact Chunk_Palette");
+  Check(TilemapBuilder::IsPaletteTemplateName("Biome_PALETTE_Props"),
+        "IsPaletteTemplateName matches mixed-case substring");
+  Check(!TilemapBuilder::IsPaletteTemplateName("Room_0_0"), "IsPaletteTemplateName rejects non-palette name");
+
   octarine::tilemap::PropSpawnDesc zeroChanceProp;
   zeroChanceProp.identifier = "NeverSpawns";
   zeroChanceProp.localX = 0.0f;
   zeroChanceProp.localY = 0.0f;
   zeroChanceProp.fields["spawn_chance"] = 0.0;
+  zeroChanceProp.fields["SpawnChance"] = 1.0;  // snake_case spawn_chance takes precedence over SpawnChance
   playable.propSpawns.push_back(zeroChanceProp);
+
+  octarine::tilemap::PropSpawnDesc camelZeroProp;
+  camelZeroProp.identifier = "NeverSpawns";
+  camelZeroProp.localX = 16.0f;
+  camelZeroProp.localY = 0.0f;
+  camelZeroProp.propIndex = 1u;
+  camelZeroProp.fields["SpawnChance"] = 0.0;
+  playable.propSpawns.push_back(camelZeroProp);
   data.templates.push_back(std::move(playable));
 
   TilemapBuilder::FinalizeTilemapData(data);
@@ -1073,7 +1086,7 @@ void TestDataDrivenCollisionLayersAndOptions() {
   CheckEq(lua["tilemap"]["TILE_SURFACE"].get<int>(), 4, "Lua TILE_SURFACE is 4");
   CheckEq(lua["tilemap"]["TILE_1"].get<int>(), 1, "Lua TILE_1 is 1");
   CheckEq(lua["tilemap"]["TILE_7"].get<int>(), 7, "Lua TILE_7 is 7");
-  CheckEq(lua["tilemap"]["MASK_WALL"].get<int>(), 1 << 5, "Lua MASK_WALL is 32");
+  CheckEq(lua["tilemap"]["MASK_WALL"].get<int>(), static_cast<int>(1u << 5u), "Lua MASK_WALL is 32");
 
   lua["multi_json"] = multiLayerJson;
   auto loadRes = lua.safe_script(R"LUA(
@@ -1126,7 +1139,7 @@ bool WriteGutteredTilesetPng(const std::string& path) {
   // 34x34 RGBA PNG: 2x2 grid of 16x16 tiles with a 1px transparent-black (0,0,0,0) gutter.
   // Top-left & bottom tiles = solid ground (200, 180, 120, 255); top-right tile = YSort (100, 210, 140, 255).
   constexpr int kSize = 34;
-  std::vector<unsigned char> pixels(kSize * kSize * 4, 0);
+  std::vector<unsigned char> pixels(static_cast<std::size_t>(kSize) * static_cast<std::size_t>(kSize) * 4u, 0);
   auto fillTile = [&](const int ox, const int oy, const unsigned char r, const unsigned char g, const unsigned char b) {
     for (int y = 0; y < 16; ++y) {
       for (int x = 0; x < 16; ++x) {
@@ -1290,7 +1303,7 @@ void TestExpandSubpixelTargetPixelSnapping() {
 
       int unalignedVertices = 0;
       for (const RenderKey& key : rq) {
-        if (key.type != TILE_CHUNK) continue;
+        if (key.type != RenderableType::TILE_CHUNK) continue;
         const auto& cmd = key.payload.tileChunk;
         for (int v = 0; v < cmd.vertexCount; ++v) {
           const float px = cmd.vertices[v].position.x * scaleX;
@@ -1553,8 +1566,8 @@ void TestExternalLdtklPakAndAtlasTilesetLifecycle() {
 
   // Write two 16x16 PNGs into the same atlas group so TextureAtlasBaker packs `crypt` at a non-zero slice or shared
   // atlas.
-  std::vector<unsigned char> pxA(16 * 16 * 4, 200);
-  std::vector<unsigned char> pxB(32 * 32 * 4, 120);
+  std::vector<unsigned char> pxA(std::size_t{16} * 16 * 4, 200);
+  std::vector<unsigned char> pxB(std::size_t{32} * 32 * 4, 120);
   Check(stbi_write_png((tmpDir / "textures" / "pad_big.png").string().c_str(), 32, 32, 4, pxB.data(), 32 * 4) != 0 &&
             stbi_write_png((tmpDir / "textures" / "crypt.png").string().c_str(), 16, 16, 4, pxA.data(), 16 * 4) != 0,
         "wrote atlas test PNGs");
@@ -1923,8 +1936,8 @@ void TestTilemapMaterialLuaBindings() {
   bool sawStatic17 = false;
   bool sawYsort31 = false;
   for (const auto& key : rq) {
-    if (key.type == TILE_CHUNK && key.materialId == 17) sawStatic17 = true;
-    if (key.type == SPRITE && key.materialId == 31) sawYsort31 = true;
+    if (key.type == RenderableType::TILE_CHUNK && key.materialId == 17) sawStatic17 = true;
+    if (key.type == RenderableType::SPRITE && key.materialId == 31) sawYsort31 = true;
   }
   Check(sawStatic17, "Static tile chunk emitted with materialId 17");
   Check(sawYsort31, "YSort tile emitted with materialId 31");
@@ -1934,7 +1947,7 @@ void TestTilemapMaterialLuaBindings() {
   sys.Tick(&reg);
   bool sawStatic17AfterSeedChange = false;
   for (const auto& key : rq) {
-    if (key.type == TILE_CHUNK && key.materialId == 17) sawStatic17AfterSeedChange = true;
+    if (key.type == RenderableType::TILE_CHUNK && key.materialId == 17) sawStatic17AfterSeedChange = true;
   }
   Check(sawStatic17AfterSeedChange, "Static layer material 17 survives SetStitchMode seed change on variants");
 
@@ -1946,7 +1959,7 @@ void TestTilemapMaterialLuaBindings() {
   sys.Tick(&reg);
   bool sawNonZeroAfterClear = false;
   for (const auto& key : rq) {
-    if ((key.type == TILE_CHUNK || key.type == SPRITE) && key.materialId != 0) {
+    if ((key.type == RenderableType::TILE_CHUNK || key.type == RenderableType::SPRITE) && key.materialId != 0) {
       sawNonZeroAfterClear = true;
     }
   }

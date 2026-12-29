@@ -346,7 +346,7 @@ void InspectLuaTable(const std::string& key, const sol::table& tbl, int depth) {
       if (!kstr.starts_with("__")) keys.push_back(kstr);
     }
   }
-  std::sort(keys.begin(), keys.end());
+  std::ranges::sort(keys);
   sol::table mutableTbl = tbl;
   for (const auto& subKey : keys) {
     InspectLuaValue(subKey, mutableTbl.get<sol::object>(subKey), mutableTbl, depth + 1);
@@ -388,7 +388,7 @@ void DrawScriptComponentLuaTableInspector(Registry& registry, Entity entity) {
       }
     }
   }
-  std::sort(keys.begin(), keys.end());
+  std::ranges::sort(keys);
 
   if (keys.empty()) {
     ImGui::TextDisabled("No editable state fields found.");

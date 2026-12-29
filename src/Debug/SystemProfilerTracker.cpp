@@ -1,6 +1,7 @@
 #include "Debug/SystemProfilerTracker.h"
 
 #include <algorithm>
+#include <cmath>
 #include <numeric>
 
 #include "ECS/Registry.h"
@@ -23,6 +24,40 @@ double ComputeAvg(const std::vector<float>& samples) {
   if (samples.empty()) return 0.0;
   const double sum = std::accumulate(samples.begin(), samples.end(), 0.0);
   return sum / static_cast<double>(samples.size());
+}
+
+int CompareDoubleNaNSafe(const double lhs, const double rhs, const bool ascending) noexcept {
+  const bool lhsNaN = std::isnan(lhs);
+  const bool rhsNaN = std::isnan(rhs);
+  if (lhsNaN && rhsNaN) return 0;
+  if (lhsNaN != rhsNaN) return lhsNaN ? 1 : -1;
+  if (lhs == rhs) return 0;
+  const bool less = ascending ? (lhs < rhs) : (lhs > rhs);
+  return less ? -1 : 1;
+}
+
+int CompareSystemsByColumn(const SystemTimingStats& a, const SystemTimingStats& b, const ProfilerSortColumn column,
+                           const bool ascending) noexcept {
+  switch (column) {
+    case ProfilerSortColumn::Order:
+      if (a.orderIndex == b.orderIndex) return 0;
+      return (ascending ? (a.orderIndex < b.orderIndex) : (a.orderIndex > b.orderIndex)) ? -1 : 1;
+    case ProfilerSortColumn::Name:
+      if (a.name == b.name) return 0;
+      return (ascending ? (a.name < b.name) : (a.name > b.name)) ? -1 : 1;
+    case ProfilerSortColumn::LastUs:
+      return CompareDoubleNaNSafe(a.lastUs, b.lastUs, ascending);
+    case ProfilerSortColumn::AvgUs:
+      return CompareDoubleNaNSafe(a.avgUs, b.avgUs, ascending);
+    case ProfilerSortColumn::P95Us:
+      return CompareDoubleNaNSafe(a.p95Us, b.p95Us, ascending);
+    case ProfilerSortColumn::PeakUs:
+      return CompareDoubleNaNSafe(a.maxUs, b.maxUs, ascending);
+    case ProfilerSortColumn::ShareOfUpdate:
+      return CompareDoubleNaNSafe(static_cast<double>(a.shareOfUpdate), static_cast<double>(b.shareOfUpdate),
+                                  ascending);
+  }
+  return CompareDoubleNaNSafe(a.avgUs, b.avgUs, ascending);
 }
 
 }  // namespace
@@ -118,6 +153,21 @@ void SystemProfilerTracker::RecomputeSnapshot(const Registry& registry) {
       stats.shareOfUpdate = 0.0f;
     }
   }
+}
+
+void SortProfilerSystemIndices(const std::vector<SystemTimingStats>& systems, std::vector<std::size_t>& indices,
+                               const ProfilerSortColumn column, const bool ascending) {
+  std::ranges::sort(indices, [&systems, column, ascending](const std::size_t aIdx, const std::size_t bIdx) noexcept {
+    if (aIdx >= systems.size() || bIdx >= systems.size()) {
+      return aIdx < bIdx;
+    }
+    const auto& a = systems[aIdx];
+    const auto& b = systems[bIdx];
+    const int cmp = CompareSystemsByColumn(a, b, column, ascending);
+    if (cmp != 0) return cmp < 0;
+    if (a.orderIndex != b.orderIndex) return a.orderIndex < b.orderIndex;
+    return aIdx < bIdx;
+  });
 }
 
 }  // namespace octarine::debug

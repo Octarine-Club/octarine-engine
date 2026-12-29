@@ -11,12 +11,12 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <numbers>
 #include <vector>
 
 #include "General/Logger.h"
 
 namespace {
-constexpr double kPi = 3.14159265358979323846;
 constexpr double kAbsoluteGateLufs = -70.0;
 constexpr double kRelativeGateLU = 10.0;
 
@@ -119,7 +119,7 @@ bool WriteWav(const std::string& path, const WavData& in) {
     Logger::Error("AudioNormalizer: cannot open " + path + " for writing");
     return false;
   }
-  const std::uint32_t dataBytes = static_cast<std::uint32_t>(in.samples.size() * sizeof(std::int16_t));
+  const auto dataBytes = static_cast<std::uint32_t>(in.samples.size() * sizeof(std::int16_t));
   WavHeader h{};
   std::memcpy(h.riff, "RIFF", 4);
   h.fileSize = 36 + dataBytes;
@@ -137,7 +137,7 @@ bool WriteWav(const std::string& path, const WavData& in) {
   f.write(reinterpret_cast<const char*>(&dataBytes), 4);
   for (const float s : in.samples) {
     const float scaled = std::clamp(s, -1.0F, 1.0F) * 32767.0F;
-    const std::int16_t out_s = static_cast<std::int16_t>(std::lrintf(scaled));
+    const auto out_s = static_cast<std::int16_t>(std::lrintf(scaled));
     f.write(reinterpret_cast<const char*>(&out_s), 2);
   }
   return static_cast<bool>(f);
@@ -153,7 +153,7 @@ struct Biquad {
 
 Biquad MakeHighShelf(double fc, double gainDb, double Q, double fs) {
   const double A = std::pow(10.0, gainDb / 40.0);
-  const double w0 = 2.0 * kPi * fc / fs;
+  const double w0 = 2.0 * std::numbers::pi * fc / fs;
   const double cosW = std::cos(w0);
   const double sinW = std::sin(w0);
   const double alpha = sinW / (2.0 * Q);
@@ -169,7 +169,7 @@ Biquad MakeHighShelf(double fc, double gainDb, double Q, double fs) {
 }
 
 Biquad MakeHighPass(double fc, double Q, double fs) {
-  const double w0 = 2.0 * kPi * fc / fs;
+  const double w0 = 2.0 * std::numbers::pi * fc / fs;
   const double cosW = std::cos(w0);
   const double sinW = std::sin(w0);
   const double alpha = sinW / (2.0 * Q);
@@ -281,7 +281,7 @@ double MeasurePcmLufs(const WavData& data) {
   if (absCount == 0) {
     return std::numeric_limits<double>::quiet_NaN();
   }
-  const double ungatedLufs = -0.691 + 10.0 * std::log10(absSum / absCount);
+  const double ungatedLufs = -0.691 + 10.0 * std::log10(absSum / static_cast<double>(absCount));
   const double relGate = std::max(kAbsoluteGateLufs, ungatedLufs - kRelativeGateLU);
 
   // Relative gate; final integrated loudness from blocks past both thresholds.
@@ -290,7 +290,7 @@ double MeasurePcmLufs(const WavData& data) {
   if (finalCount == 0) {
     return ungatedLufs;
   }
-  return -0.691 + 10.0 * std::log10(finalSum / finalCount);
+  return -0.691 + 10.0 * std::log10(finalSum / static_cast<double>(finalCount));
 }
 
 bool DecodeAudioWithMixer(const std::string& path, WavData& out) {

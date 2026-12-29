@@ -33,6 +33,8 @@
 
 namespace octarine::debug {
 
+namespace {
+
 void* SettingsReadOpen(ImGuiContext*, ImGuiSettingsHandler*, const char* name) {
   if (std::strcmp(name, "OpenState") == 0) {
     return reinterpret_cast<void*>(1);
@@ -67,6 +69,8 @@ void SettingsWriteAll(ImGuiContext*, ImGuiSettingsHandler* handler, ImGuiTextBuf
   buf->append(serialized.c_str());
   buf->append("\n");
 }
+
+}  // namespace
 
 void InstallImGuiSettingsHandler(Registry& registry) {
   ImGuiContext* ctx = ImGui::GetCurrentContext();
@@ -245,7 +249,7 @@ void RenderDebugGUISystem::EnsureBuiltInsInstalled(Registry& registry) {
   }
 }
 
-void RenderDebugGUISystem::DrawDebugOverlays(Registry* registry, const EngineOptions& engineOptions,
+void RenderDebugGUISystem::DrawDebugOverlays(Registry* registry, EngineOptions& engineOptions,
                                              const bool showGameOverlays, const bool projectLoaded,
                                              const float deltaTime) {
   if (!showGameOverlays) {
@@ -274,7 +278,7 @@ void RenderDebugGUISystem::DrawDebugOverlays(Registry* registry, const EngineOpt
     EntityInfoWindow(registry);
   }
   if (engineOptions.showImGuiDemoWindow) {
-    ImGui::ShowDemoWindow(&const_cast<EngineOptions&>(engineOptions).showImGuiDemoWindow);
+    ImGui::ShowDemoWindow(&engineOptions.showImGuiDemoWindow);
   }
 
   octarine::debug::DrawDebugViewportGizmos(*registry);
@@ -354,7 +358,7 @@ bool IsToastFresh(const Logger::ScriptError& error) {
 
 bool RenderDebugGUISystem::HasActiveScriptErrorToast() {
   const auto errors = Logger::RecentScriptErrors();
-  return std::any_of(errors.begin(), errors.end(), [](const Logger::ScriptError& e) { return IsToastFresh(e); });
+  return std::ranges::any_of(errors, [](const Logger::ScriptError& e) { return IsToastFresh(e); });
 }
 
 void RenderDebugGUISystem::ScriptErrorToastWindow() {
@@ -371,10 +375,12 @@ void RenderDebugGUISystem::ScriptErrorToastWindow() {
                                  viewport->WorkPos.y + viewport->WorkSize.y - kMargin),
                           ImGuiCond_Always, ImVec2(1.0f, 1.0f));
   ImGui::SetNextWindowBgAlpha(kToastBgAlpha);
-  constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
-                                      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs |
-                                      ImGuiWindowFlags_AlwaysAutoResize;
+  constexpr auto kFlags = static_cast<ImGuiWindowFlags>(
+      static_cast<unsigned int>(ImGuiWindowFlags_NoDecoration) | static_cast<unsigned int>(ImGuiWindowFlags_NoMove) |
+      static_cast<unsigned int>(ImGuiWindowFlags_NoSavedSettings) |
+      static_cast<unsigned int>(ImGuiWindowFlags_NoFocusOnAppearing) |
+      static_cast<unsigned int>(ImGuiWindowFlags_NoNav) | static_cast<unsigned int>(ImGuiWindowFlags_NoInputs) |
+      static_cast<unsigned int>(ImGuiWindowFlags_AlwaysAutoResize));
   ImGui::Begin("##script-error-toast", nullptr, kFlags);
   ImGui::TextColored(kToastHeaderColor, "Script error%s (%d)", fresh.size() == 1 ? "" : "s",
                      static_cast<int>(fresh.size()));

@@ -40,11 +40,11 @@ inline octarine::Color SafeGetColor(const sol::table& parentTable, const std::st
 }
 
 template <typename T>
-T SafeGetOptionalValue(const sol::table& dataTable, const std::string& key, T defaultValue) {
+T SafeGetOptionalValue(const sol::table& dataTable, const std::string& key, const T& defaultValue) {
   if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
     return octarine::lua_safe::ReadIntegralOr<T>(dataTable, key.c_str(), defaultValue);
   } else {
-    return dataTable[key].get_or(defaultValue);
+    return dataTable[key].template get_or<T>(defaultValue);
   }
 }
 

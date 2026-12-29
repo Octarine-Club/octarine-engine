@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <variant>
 
 #include "AssetManager/AssetManager.h"
@@ -50,8 +51,8 @@ constexpr size_t kDefaultMaxDepth = 5;
 #ifndef OCTARINE_SHIPPED
 bool IsAllowedEnvVar(const std::string_view name) {
   constexpr std::array<std::string_view, 4> kAllowedPrefixes = {"OCT_", "OCTARINE_", "GAME_", "BOT_"};
-  return std::any_of(kAllowedPrefixes.begin(), kAllowedPrefixes.end(),
-                     [name](const std::string_view prefix) { return name.starts_with(prefix); });
+  return std::ranges::any_of(kAllowedPrefixes,
+                             [name](const std::string_view prefix) { return name.starts_with(prefix); });
 }
 
 std::string ReadEnvVar(const std::string& name) {
@@ -470,7 +471,7 @@ void BindWorldAndCamera(sol::state& lua, LuaBindingContext& ctx) {
   LuaSchemaRegistry::SetFunction(
       lua, "set_layer_y_sort",
       [&ctx](const int layer, const bool enabled, const sol::optional<float> bandPxOpt) -> bool {
-        if (layer < 0 || layer >= static_cast<int>(RenderQueue::kMaxConfiguredLayers)) return false;
+        if (layer < 0 || std::cmp_greater_equal(layer, RenderQueue::kMaxConfiguredLayers)) return false;
         auto* registry = ctx.GetRegistry();
         if (registry == nullptr) return false;
         auto* rq = registry->TryGet<RenderQueue>();
@@ -749,7 +750,7 @@ bool SetPresentationModeState(LuaBindingContext& ctx, const std::string_view mod
     SyncLogicalDimensionsOnPresentationMode(ctx, *config, *parsed);
   }
   if (auto* settings = GetOrCreateUserSettings(ctx)) {
-    settings->presentationMode = *parsed;
+    settings->presentationMode = parsed;
   }
   return true;
 }
@@ -759,10 +760,11 @@ std::string GetTextureScaleModeState(LuaBindingContext& ctx) {
       settings && settings->textureScaleMode.has_value() && !settings->textureScaleMode->empty()) {
     return *settings->textureScaleMode;
   }
-  if (const auto* config = ctx.GetRegistry()->TryGet<GameConfig>();
-      config && config->HasLoadedConfig() && config->GetDefaultScaleMode().has_value()) {
-    if (const auto parsed = ParseScaleModeString(*config->GetDefaultScaleMode())) {
-      return toScaleModeString(*parsed);
+  if (const auto* config = ctx.GetRegistry()->TryGet<GameConfig>(); config && config->HasLoadedConfig()) {
+    if (const auto defaultMode = config->GetDefaultScaleMode(); defaultMode.has_value()) {
+      if (const auto parsed = ParseScaleModeString(*defaultMode)) {
+        return toScaleModeString(*parsed);
+      }
     }
   }
   if (const auto* settings = GetOrCreateUserSettings(ctx);
@@ -1329,7 +1331,7 @@ constexpr std::array<std::string_view, 19> kBuiltInSettingKeys = {"fullscreen",
 
 bool IsBuiltInSettingKey(std::string_view rawKey) {
   const std::string key = NormalizeBuiltInKey(rawKey);
-  return std::find(kBuiltInSettingKeys.begin(), kBuiltInSettingKeys.end(), key) != kBuiltInSettingKeys.end();
+  return std::ranges::find(kBuiltInSettingKeys, key) != kBuiltInSettingKeys.end();
 }
 
 bool TryGetBuiltInDefaultWindow(const octarine::UserSettings::BuiltInDefaults& d, const std::string& key,
@@ -1711,7 +1713,7 @@ void AppendUniqueDisplayMode(std::vector<DisplayModeRecord>& records, const SDL_
   if (m == nullptr || m->w <= 0 || m->h <= 0) return;
   const float hz = m->refresh_rate > 0.0F ? m->refresh_rate : 60.0F;
   const int hzInt = static_cast<int>(std::lround(hz));
-  const bool duplicate = std::any_of(records.begin(), records.end(), [&](const DisplayModeRecord& r) {
+  const bool duplicate = std::ranges::any_of(records, [&](const DisplayModeRecord& r) {
     return r.width == m->w && r.height == m->h && r.refreshHzRounded == hzInt;
   });
   if (!duplicate) {
@@ -1720,7 +1722,7 @@ void AppendUniqueDisplayMode(std::vector<DisplayModeRecord>& records, const SDL_
 }
 
 void SortDisplayModesDescending(std::vector<DisplayModeRecord>& records) {
-  std::sort(records.begin(), records.end(), [](const DisplayModeRecord& a, const DisplayModeRecord& b) {
+  std::ranges::sort(records, [](const DisplayModeRecord& a, const DisplayModeRecord& b) {
     if (a.width != b.width) return a.width > b.width;
     if (a.height != b.height) return a.height > b.height;
     return a.refreshRate > b.refreshRate;
@@ -1745,7 +1747,7 @@ std::vector<DisplayModeRecord> QuerySdlDisplayModes(const int displayIndex) {
   for (int i = 0; i < modeCount; ++i) {
     AppendUniqueDisplayMode(records, modes[i]);
   }
-  SDL_free(modes);
+  SDL_free(reinterpret_cast<void*>(modes));
   SortDisplayModesDescending(records);
   return records;
 }
@@ -1996,8 +1998,8 @@ void BindAudioSettings(sol::state& lua, LuaBindingContext& ctx) {
 
 bool IsSafeHttpsUrl(const std::string& url) {
   if (url.size() < 10 || url.size() > 2048) return false;
-  if (url.rfind("https://", 0) != 0) return false;
-  return std::none_of(url.begin(), url.end(), [](const char ch) {
+  if (!url.starts_with("https://")) return false;
+  return std::ranges::none_of(url, [](const char ch) {
     const auto byte = static_cast<unsigned char>(ch);
     return byte <= 0x20 || ch == 0x7f;
   });
@@ -2011,18 +2013,21 @@ bool IsHeadlessMode(const LuaBindingContext& ctx) {
 }
 
 #ifndef OCTARINE_SHIPPED
-std::atomic<bool> g_verifyFailed{false};
+std::atomic<bool>& VerifyFailedFlag() noexcept {
+  constinit static std::atomic<bool> failed{false};
+  return failed;
+}
 
 void InstallVerifyBindings(sol::state& lua, LuaBindingContext& ctx) {
-  g_verifyFailed.store(false, std::memory_order_relaxed);
+  VerifyFailedFlag().store(false, std::memory_order_relaxed);
   LuaSchemaRegistry::SetFunction(lua, "mark_verify_failed", [&ctx](const std::string& reason) {
-    g_verifyFailed.store(true, std::memory_order_relaxed);
+    VerifyFailedFlag().store(true, std::memory_order_relaxed);
     Logger::Error("[VERIFY_FAILED] " + reason);
     ctx.MarkFatalError();
     ctx.RequestQuit();
   });
   LuaSchemaRegistry::SetFunction(lua, "has_verify_failed",
-                                 []() -> bool { return g_verifyFailed.load(std::memory_order_relaxed); });
+                                 []() -> bool { return VerifyFailedFlag().load(std::memory_order_relaxed); });
 }
 #endif
 
@@ -2306,7 +2311,7 @@ std::string SerializeLuaTableToJson(const sol::table& tbl, const std::size_t dep
       entries.emplace_back(kv.first.as<std::string>(), kv.second);
     }
   }
-  std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::ranges::sort(entries, [](const auto& a, const auto& b) { return a.first < b.first; });
   std::string out = "{";
   for (std::size_t i = 0; i < entries.size(); ++i) {
     if (i > 0U) out.append(", ");
@@ -2447,7 +2452,8 @@ sol::table ExportDiagnosticBundleLua(sol::this_state ts, LuaBindingContext& ctx,
     auto syncRes = std::make_shared<std::optional<octarine::DiagnosticBundleResult>>();
     const bool queued = requester->request(
         saveDataPath, relShotPath,
-        [cb, saveDataPath, metadataJson, runtimeInfo, syncRes](const bool shotOk, const std::string& shotPath) {
+        [cb = cb, saveDataPath = saveDataPath, metadataJson = metadataJson, runtimeInfo = runtimeInfo,
+         syncRes = syncRes](const bool shotOk, const std::string& shotPath) {
           octarine::DiagnosticBundleOptions opts{};
           opts.saveDataPath = saveDataPath;
           opts.screenshotPath = shotOk ? shotPath : std::string{};
@@ -2462,8 +2468,9 @@ sol::table ExportDiagnosticBundleLua(sol::this_state ts, LuaBindingContext& ctx,
     if (queued) {
       return MakeDiagnosticResultTable(sv, true, "", "", true);
     }
-    if (syncRes->has_value()) {
-      return MakeDiagnosticResultTable(sv, (*syncRes)->ok, (*syncRes)->bundlePath, (*syncRes)->error);
+    if (const auto& syncResult = *syncRes; syncResult.has_value()) {
+      const auto& result = *syncResult;
+      return MakeDiagnosticResultTable(sv, result.ok, result.bundlePath, result.error);
     }
   }
 
@@ -2503,9 +2510,9 @@ sol::table CaptureScreenshotLua(sol::this_state ts, LuaBindingContext& ctx, cons
   if (queued) {
     return MakeDiagnosticResultTable(sv, true, "", "", true);
   }
-  if (syncState->has_value()) {
-    const bool ok = (*syncState)->first;
-    return MakeDiagnosticResultTable(sv, ok, (*syncState)->second, ok ? "" : "Screenshot capture failed");
+  if (const auto& syncCapture = *syncState; syncCapture.has_value()) {
+    const auto& [ok, path] = *syncCapture;
+    return MakeDiagnosticResultTable(sv, ok, path, ok ? "" : "Screenshot capture failed");
   }
   return MakeDiagnosticResultTable(sv, false, "", "Screenshot capture failed");
 }

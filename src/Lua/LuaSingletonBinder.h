@@ -80,7 +80,7 @@ struct CustomSingletonTraits<Ret (FnObj::*)(SysParam, Args...) noexcept> {
 };
 
 template <typename Sys>
-Sys* TryGetSingleton(LuaBindingContext* ctx) noexcept {
+Sys* TryGetSingleton(LuaBindingContext* ctx) {
   auto* registry = ctx != nullptr ? ctx->GetRegistry() : nullptr;
   return registry != nullptr ? registry->TryGet<Sys>() : nullptr;
 }
@@ -149,7 +149,7 @@ template <typename Sys>
 class LuaSingletonBinder {
  public:
   LuaSingletonBinder(sol::table& table, std::string_view tablePrefix, LuaBindingContext& ctx)
-      : table_(table), prefix_(tablePrefix), ctx_(ctx) {}
+      : table_(&table), prefix_(tablePrefix), ctx_(&ctx) {}
 
   template <typename MemFn>
   LuaSingletonBinder& Method(std::string_view name, MemFn fn, std::initializer_list<std::string_view> paramNames = {},
@@ -213,7 +213,7 @@ class LuaSingletonBinder {
   template <typename Fn>
   LuaSingletonBinder& Raw(std::string_view name, Fn&& fn, std::initializer_list<std::string_view> paramNames = {},
                           std::string_view returnTypeOverride = {}) {
-    LuaSchemaRegistry::SetFunction(table_, prefix_, name, std::forward<Fn>(fn), paramNames, returnTypeOverride);
+    LuaSchemaRegistry::SetFunction(*table_, prefix_, name, std::forward<Fn>(fn), paramNames, returnTypeOverride);
     return *this;
   }
 
@@ -221,7 +221,7 @@ class LuaSingletonBinder {
   template <typename MemFn, typename... Args>
   void BindVoidMethodImpl(std::string_view name, MemFn fn, std::initializer_list<std::string_view> paramNames,
                           std::string_view returnTypeOverride, detail::TypeList<Args...>) {
-    LuaSchemaRegistry::SetFunction(table_, prefix_, name, detail::VoidMethodInvoker<Sys, MemFn, Args...>{&ctx_, fn},
+    LuaSchemaRegistry::SetFunction(*table_, prefix_, name, detail::VoidMethodInvoker<Sys, MemFn, Args...>{ctx_, fn},
                                    paramNames, returnTypeOverride);
   }
 
@@ -229,16 +229,16 @@ class LuaSingletonBinder {
   void BindRetMethodImpl(std::string_view name, MemFn fn, Ret defaultVal,
                          std::initializer_list<std::string_view> paramNames, std::string_view returnTypeOverride,
                          detail::TypeList<Args...>) {
-    LuaSchemaRegistry::SetFunction(table_, prefix_, name,
-                                   detail::RetMethodInvoker<Sys, Ret, MemFn, Args...>{&ctx_, fn, std::move(defaultVal)},
+    LuaSchemaRegistry::SetFunction(*table_, prefix_, name,
+                                   detail::RetMethodInvoker<Sys, Ret, MemFn, Args...>{ctx_, fn, std::move(defaultVal)},
                                    paramNames, returnTypeOverride);
   }
 
   template <typename FnDecayed, typename Fn, typename... Args>
   void BindVoidCustomImpl(std::string_view name, Fn&& fn, std::initializer_list<std::string_view> paramNames,
                           std::string_view returnTypeOverride, detail::TypeList<Args...>) {
-    LuaSchemaRegistry::SetFunction(table_, prefix_, name,
-                                   detail::VoidCustomInvoker<Sys, FnDecayed, Args...>{&ctx_, std::forward<Fn>(fn)},
+    LuaSchemaRegistry::SetFunction(*table_, prefix_, name,
+                                   detail::VoidCustomInvoker<Sys, FnDecayed, Args...>{ctx_, std::forward<Fn>(fn)},
                                    paramNames, returnTypeOverride);
   }
 
@@ -247,14 +247,14 @@ class LuaSingletonBinder {
                          std::initializer_list<std::string_view> paramNames, std::string_view returnTypeOverride,
                          detail::TypeList<Args...>) {
     LuaSchemaRegistry::SetFunction(
-        table_, prefix_, name,
-        detail::RetCustomInvoker<Sys, Ret, FnDecayed, Args...>{&ctx_, std::forward<Fn>(fn), std::move(defaultVal)},
+        *table_, prefix_, name,
+        detail::RetCustomInvoker<Sys, Ret, FnDecayed, Args...>{ctx_, std::forward<Fn>(fn), std::move(defaultVal)},
         paramNames, returnTypeOverride);
   }
 
-  sol::table& table_;
+  sol::table* table_;
   std::string_view prefix_;
-  LuaBindingContext& ctx_;
+  LuaBindingContext* ctx_;
 };
 
 template <typename Sys>

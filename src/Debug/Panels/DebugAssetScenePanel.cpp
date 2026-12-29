@@ -291,8 +291,10 @@ void DrawCatalogTab([[maybe_unused]] Registry& registry, AssetManager* assets) {
 #else
   constexpr int kCols = 4;
 #endif
-  if (!ImGui::BeginTable("##catalog_all_table", kCols,
-                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY)) {
+  constexpr auto kCatalogTableFlags = static_cast<ImGuiTableFlags>(static_cast<unsigned int>(ImGuiTableFlags_Borders) |
+                                                                   static_cast<unsigned int>(ImGuiTableFlags_RowBg) |
+                                                                   static_cast<unsigned int>(ImGuiTableFlags_ScrollY));
+  if (!ImGui::BeginTable("##catalog_all_table", kCols, kCatalogTableFlags)) {
     return;
   }
   ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 180.0f);

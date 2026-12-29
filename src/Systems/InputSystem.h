@@ -33,7 +33,7 @@ class AssetManager;
 // and script-installed callbacks with unsubscribe handles.
 class InputSystem {
  public:
-  InputSystem() : registry_(nullptr) {
+  InputSystem() {
     keyAliases_["ctrl"] = {"left ctrl", "right ctrl", "ctrl"};
     keyAliases_["shift"] = {"left shift", "right shift", "shift"};
     keyAliases_["alt"] = {"left alt", "right alt", "alt"};
@@ -48,8 +48,8 @@ class InputSystem {
 
   static std::string MakeKey(const std::string& key) {
     std::string lower = key;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::ranges::transform(lower, lower.begin(),
+                           [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return lower;
   }
 
@@ -317,7 +317,7 @@ class InputSystem {
   static void Dispatch(const std::vector<CallbackEntry>& entries, const Args&... args) {
     if (entries.empty()) return;
     // Copy so a callback can safely unsubscribe during dispatch.
-    const auto snapshot = entries;
+    const auto snapshot = entries;  // NOLINT(performance-unnecessary-copy-initialization) -- re-entrancy snapshot
     for (const auto& entry : snapshot) {
       if (entry.fn == sol::lua_nil) continue;
       auto result = entry.fn(args...);
@@ -350,10 +350,10 @@ class InputSystem {
   bool AnyBoundKey(const std::string& action, Pred&& pred) const {
     const auto it = actions_.find(MakeKey(action));
     if (it == actions_.end()) return false;
-    return std::ranges::any_of(it->second, pred);
+    return std::ranges::any_of(it->second, std::forward<Pred>(pred));
   }
 
-  Registry* registry_;
+  Registry* registry_ = nullptr;
   EventBus* eventBus_ = nullptr;
   // One handle per SubscribeToEvents subscription; their destructors drop the bus callbacks when
   // this system is torn down, regardless of whether the bus outlives it.

@@ -13,10 +13,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <numbers>
 #include <optional>
 #include <set>
 #include <sol/sol.hpp>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "AssetManager/AssetCatalog.h"
@@ -34,18 +36,7 @@
 #include "TestHarness.h"
 #include "stb/stb_image_write.h"  // header-only; IMPL lives in AtlasBaker.cpp
 
-namespace {
-int g_failures = 0;
-
-void Check(const bool condition, const std::string& what) {
-  if (condition) {
-    std::cout << "  ok   " << what << "\n";
-  } else {
-    std::cerr << "  FAIL " << what << "\n";
-    ++g_failures;
-  }
-}
-}  // namespace
+using octarine::test::Check;
 
 OCTARINE_TEST_SUITE(AssetPipelineTest) {
   std::cout << "[metadata] default-fill\n";
@@ -320,7 +311,7 @@ OCTARINE_TEST_SUITE(AssetPipelineTest) {
     std::filesystem::remove_all(tmpDir, ec);
     std::filesystem::create_directories(tmpDir / "sprites", ec);
 
-    std::vector<unsigned char> px(4 * 4 * 4, 255);
+    std::vector<unsigned char> px(std::size_t{4} * 4 * 4, 255);
     Check(stbi_write_png((tmpDir / "sprites" / "a.png").string().c_str(), 4, 4, 4, px.data(), 16) != 0 &&
               stbi_write_png((tmpDir / "sprites" / "b.png").string().c_str(), 4, 4, 4, px.data(), 16) != 0,
           "atlas source PNGs written");
@@ -391,7 +382,7 @@ OCTARINE_TEST_SUITE(AssetPipelineTest) {
     std::filesystem::create_directories(tmpDir / "sprites", ec);
     std::filesystem::create_directories(tmpDir / "maps" / "sub", ec);
 
-    std::vector<unsigned char> px(8 * 8 * 4, 255);
+    std::vector<unsigned char> px(std::size_t{8} * 8 * 4, 255);
     Check(stbi_write_png((tmpDir / "sprites" / "tiles_a.png").string().c_str(), 8, 8, 4, px.data(), 32) != 0 &&
               stbi_write_png((tmpDir / "sprites" / "tiles_b.png").string().c_str(), 8, 8, 4, px.data(), 32) != 0,
           "wrote PNGs for atlas reload & scanner test");
@@ -587,7 +578,7 @@ OCTARINE_TEST_SUITE(AssetPipelineTest) {
       }
       ++compared;
     }
-    Check(compared == static_cast<int>(catalog.Size()), "every catalog entry resolves through the pak");
+    Check(std::cmp_equal(compared, catalog.Size()), "every catalog entry resolves through the pak");
     Check(mismatch == 0, "every pak entry's bytes match the source file exactly");
 
     std::filesystem::remove_all(tmpDir, ec);
@@ -611,7 +602,7 @@ OCTARINE_TEST_SUITE(AssetPipelineTest) {
 
     // 4×4 fully-opaque white via stbi_write — easier than handcrafting a PNG byte stream.
     {
-      std::vector<unsigned char> pixels(4 * 4 * 4, 255);
+      std::vector<unsigned char> pixels(std::size_t{4} * 4 * 4, 255);
       Check(stbi_write_png(pngPath.c_str(), 4, 4, 4, pixels.data(), 16) != 0,
             "synthetic 4x4 atlas PNG written via stbi_write_png");
     }
@@ -684,7 +675,7 @@ OCTARINE_TEST_SUITE(AssetPipelineTest) {
       std::vector<std::int16_t> samples(frames);
       for (std::uint32_t i = 0; i < frames; ++i) {
         const double t = static_cast<double>(i) / sampleRate;
-        const double v = amplitude * std::sin(2.0 * 3.14159265358979323846 * freq * t);
+        const double v = amplitude * std::sin(2.0 * std::numbers::pi * freq * t);
         samples[i] = static_cast<std::int16_t>(std::lrint(v * 32767.0));
       }
       // Hand-rolled minimal WAV writer mirroring AudioNormalizer's expected shape.
@@ -762,10 +753,5 @@ OCTARINE_TEST_SUITE(AssetPipelineTest) {
     std::filesystem::remove_all(tmpDir, ec);
   }
 
-  if (g_failures == 0) {
-    std::cout << "\nAsset pipeline test: PASS\n";
-  } else {
-    std::cerr << "\nAsset pipeline test: " << g_failures << " FAILED\n";
-  }
-  return g_failures;
+  return octarine::test::ReportSummary("Asset pipeline test");
 }

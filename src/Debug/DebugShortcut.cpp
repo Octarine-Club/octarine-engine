@@ -13,8 +13,7 @@ std::string TrimAndLower(std::string_view sv) {
   if (first == std::string_view::npos) return {};
   const auto last = sv.find_last_not_of(" \t\r\n");
   std::string out(sv.substr(first, last - first + 1));
-  std::transform(out.begin(), out.end(), out.begin(),
-                 [](const unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+  std::ranges::transform(out, out.begin(), [](const unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
   return out;
 }
 

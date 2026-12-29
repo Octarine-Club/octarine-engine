@@ -162,12 +162,14 @@ void TestNestedDagPrefabReuseAndOrdering(sol::state& lua) {
   CheckEq(branches.size(), std::size_t{2}, "DAG root has 2 branch children");
   Check(branches[0] != branches[1], "shared sibling branch instances are distinct entities");
   for (const Entity branch : branches) {
-    Check(reg.GetParent(branch).has_value() && *reg.GetParent(branch) == *rootOpt, "branch parent points to root");
+    const auto branchParent = reg.GetParent(branch);
+    Check(branchParent.has_value() && *branchParent == *rootOpt, "branch parent points to root");
     const auto leaves = reg.GetChildren(branch);
     CheckEq(leaves.size(), std::size_t{2}, "each shared branch creates 2 leaf children");
     Check(leaves[0] != leaves[1], "shared sibling leaves are distinct entities");
     for (const Entity leaf : leaves) {
-      Check(reg.GetParent(leaf).has_value() && *reg.GetParent(leaf) == branch, "leaf parent points to its branch");
+      const auto leafParent = reg.GetParent(leaf);
+      Check(leafParent.has_value() && *leafParent == branch, "leaf parent points to its branch");
       Check(reg.HasComponent<PositionComponent>(leaf), "shared leaf attaches PositionComponent");
     }
   }

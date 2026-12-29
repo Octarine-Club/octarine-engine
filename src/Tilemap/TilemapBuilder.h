@@ -3,11 +3,11 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -46,12 +46,11 @@ class TilemapBuilder {
     if (identifier == "Chunk_Palette" || identifier == "Palette" || identifier == "__Palette") {
       return true;
     }
-    const std::string needle = "palette";
-    const auto it = std::search(
-        identifier.begin(), identifier.end(), needle.begin(), needle.end(), [](const char c1, const char c2) {
-          return std::tolower(static_cast<unsigned char>(c1)) == std::tolower(static_cast<unsigned char>(c2));
-        });
-    return it != identifier.end();
+    constexpr std::string_view kNeedle = "palette";
+    return !std::ranges::search(identifier, kNeedle, [](const char c1, const char c2) noexcept {
+              const char lowered = (c1 >= 'A' && c1 <= 'Z') ? static_cast<char>(c1 + ('a' - 'A')) : c1;
+              return lowered == c2;
+            }).empty();
   }
 
   static void ReserveLayerMesh(TileLayerMesh& mesh, const size_t additionalTileCount) {
@@ -118,9 +117,9 @@ class TilemapBuilder {
     cmd.srcRect = SDL_FRect{sliceX + quad.srcX + inset, sliceY + quad.srcY + inset, gridSize - 2.0f * inset,
                             gridSize - 2.0f * inset};
 
-    int flipVal = SDL_FLIP_NONE;
-    if (quad.flipX) flipVal |= SDL_FLIP_HORIZONTAL;
-    if (quad.flipY) flipVal |= SDL_FLIP_VERTICAL;
+    auto flipVal = static_cast<unsigned int>(SDL_FLIP_NONE);
+    if (quad.flipX) flipVal |= static_cast<unsigned int>(SDL_FLIP_HORIZONTAL);
+    if (quad.flipY) flipVal |= static_cast<unsigned int>(SDL_FLIP_VERTICAL);
     cmd.flip = static_cast<SDL_FlipMode>(flipVal);
 
     outTiles.push_back(std::move(cmd));
@@ -153,7 +152,7 @@ class TilemapBuilder {
     for (size_t i = 0; i < tiles.size(); ++i) {
       order[i] = i;
     }
-    std::sort(order.begin(), order.end(), [&](const size_t a, const size_t b) {
+    std::ranges::sort(order, [&](const size_t a, const size_t b) {
       const float ay = std::isfinite(tiles[a].localY) ? tiles[a].localY : -std::numeric_limits<float>::infinity();
       const float by = std::isfinite(tiles[b].localY) ? tiles[b].localY : -std::numeric_limits<float>::infinity();
       if (ay != by) {
@@ -250,9 +249,9 @@ class TilemapBuilder {
     }
     const int32_t baseTileSize = std::max(1, data.tileSize);
     const double scaledD = std::round(static_cast<double>(baseTileSize) * static_cast<double>(scale));
-    const int32_t scaledTileSize =
+    const auto scaledTileSize =
         static_cast<int32_t>(std::clamp(scaledD, 1.0, static_cast<double>(std::numeric_limits<int32_t>::max())));
-    const float exactFactor =
+    const auto exactFactor =
         static_cast<float>(static_cast<double>(scaledTileSize) / static_cast<double>(baseTileSize));
     data.tileSize = scaledTileSize;
 

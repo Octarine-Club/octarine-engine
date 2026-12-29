@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Reproduce CI's blocking clang-tidy gate locally.
+# Reproduce CI's blocking changed-lines clang-tidy gate locally.
 #
-# CI ("clang-tidy (changed lines, blocking)" in .github/workflows/build.yml) promotes every
-# clang-tidy diagnostic on the lines your branch *changed* to an error, while ignoring pre-existing
-# debt on untouched lines. .clang-tidy itself keeps WarningsAsErrors empty so editor integration and
-# whole-tree `-DOCTARINE_ENABLE_LINTING=ON` builds stay advisory — so the only place that strict,
-# changed-lines verdict exists is CI. This script runs that exact verdict on your machine so you can
-# confirm the lint gate passes before pushing.
+# .clang-tidy enforces the 4-wave WarningsAsErrors ratchet whole-tree across src/ and tests/
+# (run locally with scripts/run-clang-tidy.sh, enforced in CI by the sharded `clang-tidy` job
+# in .github/workflows/build.yml). Remaining advisory checks outside
+# WarningsAsErrors (e.g. readability-function-cognitive-complexity, readability-function-size,
+# cert-*, clang-analyzer-*) stay non-fatal on untouched legacy lines, while CI ("clang-tidy
+# (changed lines, blocking)") blocks every diagnostic - including advisory checks - on lines
+# your branch changed. This script runs that exact changed-lines verdict locally so you can
+# confirm both clang-tidy gates pass before pushing.
 #
 # Usage:
 #   scripts/lint-diff.sh [BASE_REF] [BUILD_DIR]

@@ -70,7 +70,7 @@ std::string TrimWhitespace(std::string_view sv) {
 
 std::string NormalizeSlashPath(std::string_view raw) {
   std::string out(raw);
-  std::replace(out.begin(), out.end(), '\\', '/');
+  std::ranges::replace(out, '\\', '/');
   while (out.starts_with("./")) {
     out.erase(0, 2);
   }
@@ -638,7 +638,7 @@ bool Game::RunBakeValidation(const std::string& assetPath, const std::string& sc
     }
     std::filesystem::path particleIndexFile;
     if (!particlePresetRelPaths.empty()) {
-      std::sort(particlePresetRelPaths.begin(), particlePresetRelPaths.end());
+      std::ranges::sort(particlePresetRelPaths);
       particleIndexFile = projectRoot / "particle_presets.index";
       std::ofstream idxOut(particleIndexFile, std::ios::binary | std::ios::trunc);
       if (idxOut.is_open()) {

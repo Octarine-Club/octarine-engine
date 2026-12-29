@@ -2,13 +2,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <exception>
 #include <functional>  // Required for std::function
 #include <list>
 #include <map>
 #include <memory>  // Required for std::shared_ptr / std::weak_ptr / std::unique_ptr
 #include <typeindex>
 #include <utility>
-#include <vector>
 
 #include "Event.h"  // Assuming Event is a base class or relevant type
 #include "General/Logger.h"
@@ -30,10 +31,13 @@ class IEventCallback {
 
   void Execute(Event& e) { CallEvent(e); }
 
-  [[nodiscard]] std::uint64_t Id() const { return id_; }
+  [[nodiscard]] std::uint64_t Id() const noexcept { return id_; }
+  void MarkRemoved() noexcept { removed_ = true; }
+  [[nodiscard]] bool IsRemoved() const noexcept { return removed_; }
 
  private:
   std::uint64_t id_;
+  bool removed_ = false;
 };
 
 template <typename TOwner, typename TEvent>
@@ -68,36 +72,36 @@ class EventCallback final : public IEventCallback {
   }
 };
 
-typedef std::list<std::unique_ptr<IEventCallback>> HandlerList;
+using HandlerList = std::list<std::unique_ptr<IEventCallback>>;
 
 class EventBus {
   // Dispatch table shared with SubscriptionHandles to safely decouple lifetimes.
   struct Dispatcher {
     std::map<std::type_index, HandlerList> subscribers;
-    std::vector<std::unique_ptr<IEventCallback>> deferredDelete;
     std::size_t dispatchDepth = 0;
     bool needsCompact = false;
     bool destroyed = false;
 
-    void Remove(const std::type_index& eventTypeId, std::uint64_t id) {
+    void Remove(const std::type_index& eventTypeId, std::uint64_t id) noexcept {
       const auto it = subscribers.find(eventTypeId);
       if (it == subscribers.end()) return;
       if (dispatchDepth == 0) {
-        it->second.remove_if([id](const std::unique_ptr<IEventCallback>& cb) { return cb && cb->Id() == id; });
+        it->second.remove_if([id](const std::unique_ptr<IEventCallback>& cb) noexcept { return cb && cb->Id() == id; });
         return;
       }
       for (auto& cb : it->second) {
-        if (cb && cb->Id() == id) {
-          // Defer destruction until active EmitEvent frames unwind so neither the list node
-          // nor an in-flight callback's std::function is freed while on the call stack.
-          deferredDelete.push_back(std::move(cb));
+        if (cb && !cb->IsRemoved() && cb->Id() == id) {
+          // Mark removed in-place until active EmitEvent frames unwind so neither the list node
+          // nor an in-flight callback's std::function is freed while on the call stack, without
+          // allocating inside noexcept Reset() / ~SubscriptionHandle().
+          cb->MarkRemoved();
           needsCompact = true;
           break;
         }
       }
     }
 
-    void FinishDispatch() {
+    void FinishDispatch() noexcept {
       if (dispatchDepth > 0) {
         --dispatchDepth;
       }
@@ -107,11 +111,11 @@ class EventBus {
           needsCompact = false;
         } else if (needsCompact) {
           for (auto& [_, list] : subscribers) {
-            list.remove_if([](const std::unique_ptr<IEventCallback>& cb) { return cb == nullptr; });
+            list.remove_if(
+                [](const std::unique_ptr<IEventCallback>& cb) noexcept { return cb == nullptr || cb->IsRemoved(); });
           }
           needsCompact = false;
         }
-        deferredDelete.clear();
       }
     }
   };
@@ -122,6 +126,8 @@ class EventBus {
     ~DispatchGuard() { dispatcher->FinishDispatch(); }
     DispatchGuard(const DispatchGuard&) = delete;
     DispatchGuard& operator=(const DispatchGuard&) = delete;
+    DispatchGuard(DispatchGuard&&) = delete;
+    DispatchGuard& operator=(DispatchGuard&&) = delete;
   };
 
   std::shared_ptr<Dispatcher> dispatcher_ = std::make_shared<Dispatcher>();
@@ -157,7 +163,7 @@ class EventBus {
 
     ~SubscriptionHandle() { Reset(); }
 
-    void Reset() {
+    void Reset() noexcept {
       if (const auto dispatcher = dispatcher_.lock()) {
         dispatcher->Remove(event_type_id_, id_);
       }
@@ -188,10 +194,15 @@ class EventBus {
       dispatcher_->destroyed = true;
       if (dispatcher_->dispatchDepth == 0) {
         dispatcher_->subscribers.clear();
-        dispatcher_->deferredDelete.clear();
       }
     }
-    Logger::Info("Event bus destructed");
+    try {
+      Logger::Info("Event bus destructed");
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "EventBus::~EventBus: failed to log destruction: %s\n", e.what());
+    } catch (...) {
+      std::fputs("EventBus::~EventBus: failed to log destruction\n", stderr);
+    }
   }
 
   template <typename TOwner, typename TEvent>
@@ -234,7 +245,7 @@ class EventBus {
         if (dispatcher->destroyed) {
           break;
         }
-        if (IEventCallback* cb = nodeIt->get(); cb != nullptr) {
+        if (IEventCallback* cb = nodeIt->get(); cb != nullptr && !cb->IsRemoved()) {
           cb->Execute(event);
         }
       }

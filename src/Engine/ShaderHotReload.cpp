@@ -3,6 +3,7 @@
 #ifndef OCTARINE_SHIPPED
 
 #include <filesystem>
+#include <string_view>
 #include <utility>
 
 #include "AssetManager/AssetManager.h"
@@ -18,7 +19,7 @@ std::string CanonicalOrRaw(const std::filesystem::path& p) {
   return ec ? p.string() : canon.string();
 }
 
-std::string DetectActiveBackendTarget(const MaterialRegistry& materials) {
+std::string_view DetectActiveBackendTarget(const MaterialRegistry& materials) {
   SDL_GPUDevice* dev = materials.GpuDevice();
   if (dev == nullptr) {
 #if defined(__APPLE__)
@@ -100,11 +101,11 @@ void AppendIncludeDirIfExists(std::vector<std::string>& args, std::unordered_set
 std::vector<std::string> BuildCompileArgs(const std::string& exe, const std::string& stemName,
                                           const std::string& outDirHint, const std::string& sourcePath,
                                           const MaterialRegistry& materials, const AssetManager* assets) {
-  const std::string backend = DetectActiveBackendTarget(materials);
+  const std::string_view backend = DetectActiveBackendTarget(materials);
   const std::string outDir =
       !outDirHint.empty() ? outDirHint : std::filesystem::path(sourcePath).parent_path().string();
-  std::vector<std::string> args = {exe,    "--name",    stemName, "--out-dir",
-                                   outDir, "--targets", backend,  "--merge-backends"};
+  std::vector<std::string> args = {
+      exe, "--name", stemName, "--out-dir", outDir, "--targets", std::string(backend), "--merge-backends"};
   std::unordered_set<std::string> addedIncDirs;
   if (assets != nullptr && !assets->GetBasePath().empty()) {
     args.emplace_back("--source-root");
@@ -250,7 +251,7 @@ void ShaderHotReload::LaunchCompile(const WatchedTarget& target, const MaterialR
   cArgs.push_back(nullptr);
 
   const SDL_PropertiesID props = SDL_CreateProperties();
-  SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, const_cast<char**>(cArgs.data()));
+  SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, reinterpret_cast<void*>(cArgs.data()));
   SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
   SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
   SDL_Process* proc = SDL_CreateProcessWithProperties(props);

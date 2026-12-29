@@ -22,8 +22,7 @@ void AddIfString(const sol::table& table, const char* key, const std::string& co
 }
 
 std::string ToLowerAscii(std::string s) {
-  std::transform(s.begin(), s.end(), s.begin(),
-                 [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  std::ranges::transform(s, s.begin(), [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return s;
 }
 

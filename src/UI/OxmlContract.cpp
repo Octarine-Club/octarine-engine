@@ -73,7 +73,7 @@ bool IsColorAttrName(std::string_view attr) {
   return kColorAttrs.contains(attr);
 }
 
-std::string DetectUnsupportedEventAttr(std::string_view attr) {
+std::string_view DetectUnsupportedEventAttr(std::string_view attr) {
   if (attr == "on-click" || attr == "on-change" || attr == "on-focus" || attr == "on-submit") {
     return "";
   }
@@ -387,9 +387,10 @@ bool IsBoolAdjacentTok(const ExprTok* prev, const ExprTok* next) {
   return prevBool || nextBool;
 }
 
-std::pair<ContractFieldType, std::string> InferTokenTypeAndHint(const std::vector<ExprTok>& toks, const std::size_t idx,
-                                                                const ContractFieldType defaultType,
-                                                                const std::string& defaultHint) {
+std::pair<ContractFieldType, std::string_view> InferTokenTypeAndHint(const std::vector<ExprTok>& toks,
+                                                                     const std::size_t idx,
+                                                                     const ContractFieldType defaultType,
+                                                                     const std::string_view defaultHint) {
   const ExprTok* prev = idx > 0 ? &toks[idx - 1] : nullptr;
   const ExprTok* next = idx + 1 < toks.size() ? &toks[idx + 1] : nullptr;
 
@@ -408,7 +409,7 @@ std::pair<ContractFieldType, std::string> InferTokenTypeAndHint(const std::vecto
 }
 
 void RecordExpressionBindings(ContractBuilder& builder, std::string_view expr, const InspectScope& scope,
-                              const ContractFieldType defaultType, const std::string& defaultHint,
+                              const ContractFieldType defaultType, const std::string_view defaultHint,
                               const bool conditionalOnly, const int line, const bool allowRootParam = false) {
   const std::vector<ExprTok> toks = TokenizeExpr(expr);
   for (std::size_t i = 0; i < toks.size(); ++i) {
@@ -422,7 +423,7 @@ void RecordExpressionBindings(ContractBuilder& builder, std::string_view expr, c
     const auto [inferred, hint] = InferTokenTypeAndHint(toks, i, defaultType, defaultHint);
     ExprFieldMeta meta;
     meta.type = inferred;
-    meta.sampleHint = hint;
+    meta.sampleHint = std::string(hint);
     meta.conditionalOnly = conditionalOnly;
     meta.line = line;
     builder.AddField(*resolved, meta);
@@ -430,7 +431,7 @@ void RecordExpressionBindings(ContractBuilder& builder, std::string_view expr, c
 }
 
 void RecordInterpolatedBindings(ContractBuilder& builder, std::string_view rawVal, const InspectScope& scope,
-                                const ContractFieldType defaultType, const std::string& defaultHint,
+                                const ContractFieldType defaultType, const std::string_view defaultHint,
                                 const bool conditionalOnly, const int line) {
   std::size_t pos = 0;
   while (pos < rawVal.size()) {
@@ -456,7 +457,7 @@ void RecordInlineStyleBindings(ContractBuilder& builder, std::string_view rawSty
     const std::size_t semi = rawStyle.rfind(';', open);
     const std::size_t segStart = (semi == std::string_view::npos) ? 0 : semi + 1;
     const std::size_t colon = rawStyle.find(':', segStart);
-    std::string hint;
+    std::string_view hint;
     if (colon != std::string_view::npos && colon < open) {
       const std::string prop = TrimCopy(rawStyle.substr(segStart, colon - segStart));
       if (IsColorAttrName(prop)) hint = "color";
@@ -598,7 +599,7 @@ bool TryInspectCommonControlAttr(ContractBuilder& builder, const std::string& at
   if (attr == "visible" || attr == "disabled" || attr == "checked") {
     if (OxmlParser::ContainsBinding(val)) {
       const bool condOnly = (attr != "checked");
-      const std::string hint = (attr == "disabled") ? "disabled" : "";
+      const std::string_view hint = (attr == "disabled") ? "disabled" : "";
       RecordInterpolatedBindings(builder, val, scope, ContractFieldType::Boolean, hint, condOnly, line);
     }
     return true;
@@ -606,7 +607,7 @@ bool TryInspectCommonControlAttr(ContractBuilder& builder, const std::string& at
   return false;
 }
 
-std::string InferBuiltInAttrHint(const OxmlNode& node, const std::string& attr) {
+std::string_view InferBuiltInAttrHint(const OxmlNode& node, const std::string& attr) {
   if (attr == "sprite" || attr == "icon" || (node.tag == "Image" && attr == "src")) return "sprite";
   if (attr == "material-id" || attr == "material" || attr == "text-material-id") return "material";
   if (IsColorAttrName(attr)) return "color";
@@ -642,8 +643,8 @@ void InspectSingleBuiltInAttr(ContractBuilder& builder, const OxmlNode& node, co
                               const std::string& val, const InspectScope& scope) {
   if (attr == "each" || attr == "item-key" || attr == "id" || attr == "slot" || attr == "name") return;
   if (TryInspectCommonControlAttr(builder, attr, val, node.line, scope)) return;
-  if (const std::string sug = DetectUnsupportedEventAttr(attr); !sug.empty()) {
-    builder.out.unsupportedAttrs.push_back(UnsupportedAttrRef{node.tag, attr, sug, node.line});
+  if (const std::string_view sug = DetectUnsupportedEventAttr(attr); !sug.empty()) {
+    builder.out.unsupportedAttrs.push_back(UnsupportedAttrRef{node.tag, attr, std::string(sug), node.line});
     return;
   }
   if (attr == "on-click" || attr == "on-change" || attr == "on-focus" || attr == "on-submit") {

@@ -152,6 +152,61 @@ void TestEventBusReentrantUnsubscribeAndDestroy() {
     Check(bus == nullptr, "EventBus was destroyed inside callback");
     Check(!h1.Active() && !h2.Active(), "EventBus handles report inactive after in-callback bus destruction");
   }
+
+  // Case 4: noexcept SubscriptionHandle::Reset and nested re-entrant emit + move-assign unsubscribe.
+  {
+    EventBus bus;
+    struct NestedMutator {
+      EventBus* busPtr = nullptr;
+      EventBus::SubscriptionHandle* selfHandle = nullptr;
+      EventBus::SubscriptionHandle* victimHandle = nullptr;
+      EventBus::SubscriptionHandle* replacementHandle = nullptr;
+      int calls = 0;
+      void OnPing(ReentrantPingEvent& e) {
+        ++calls;
+        if (e.value == 1) {
+          if (selfHandle != nullptr) selfHandle->Reset();
+          if (victimHandle != nullptr && replacementHandle != nullptr) {
+            *victimHandle = std::move(*replacementHandle);
+          }
+          if (busPtr != nullptr) {
+            busPtr->EmitEvent<ReentrantPingEvent>(2);
+          }
+        }
+      }
+    };
+    struct Counter {
+      int calls = 0;
+      void OnPing(ReentrantPingEvent&) { ++calls; }
+    };
+
+    NestedMutator mutator{&bus};
+    Counter victim;
+    Counter replacement;
+
+    auto hMut = bus.SubscribeEvent<NestedMutator, ReentrantPingEvent>(&mutator, &NestedMutator::OnPing);
+    auto hVictim = bus.SubscribeEvent<Counter, ReentrantPingEvent>(&victim, &Counter::OnPing);
+    auto hReplacement = bus.SubscribeEvent<Counter, ReentrantPingEvent>(&replacement, &Counter::OnPing);
+
+    Check(noexcept(hMut.Reset()), "EventBus::SubscriptionHandle::Reset is noexcept");
+    Check(noexcept(hVictim = std::move(hReplacement)), "EventBus::SubscriptionHandle move-assignment is noexcept");
+
+    mutator.selfHandle = &hMut;
+    mutator.victimHandle = &hVictim;
+    mutator.replacementHandle = &hReplacement;
+
+    bus.EmitEvent<ReentrantPingEvent>(1);
+    CheckEq(mutator.calls, 1, "EventBus self-unsubscribed handler not re-entered during nested emit");
+    CheckEq(victim.calls, 0, "EventBus move-overwritten peer skipped in nested and outer emit");
+    CheckEq(replacement.calls, 2, "EventBus surviving moved handler fires in both nested and outer emit");
+    Check(!hMut.Active() && hVictim.Active() && !hReplacement.Active(),
+          "EventBus handle active states reflect reset and move-assignment");
+
+    bus.EmitEvent<ReentrantPingEvent>(3);
+    CheckEq(mutator.calls, 1, "EventBus compacted self-unsubscribed handler stays removed");
+    CheckEq(victim.calls, 0, "EventBus compacted overwritten peer stays removed");
+    CheckEq(replacement.calls, 3, "EventBus moved replacement handler remains subscribed after compaction");
+  }
 }
 
 #ifndef OCTARINE_SHIPPED
@@ -233,7 +288,7 @@ void TestInputRecorderOutOfRangeEnumValidation() {
     std::vector<std::uint8_t> out = {'O', 'C', 'R', 'P'};
     auto pushU16 = [&](std::uint16_t v) {
       out.push_back(static_cast<std::uint8_t>(v & 0xFFU));
-      out.push_back(static_cast<std::uint8_t>((v >> 8U) & 0xFFU));
+      out.push_back(static_cast<std::uint8_t>((static_cast<unsigned int>(v) >> 8U) & 0xFFU));
     };
     auto pushU32 = [&](std::uint32_t v) {
       for (unsigned i = 0; i < 4; ++i) out.push_back(static_cast<std::uint8_t>((v >> (i * 8U)) & 0xFFU));

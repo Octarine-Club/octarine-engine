@@ -62,10 +62,10 @@ void VerifyPosixSubprocessCrashDump(const fs::path& childSaveDir) {
   }
 
   int status = 0;
-  pid_t waited = -1;
-  do {
+  pid_t waited = ::waitpid(pid, &status, 0);
+  while (waited < 0 && errno == EINTR) {
     waited = ::waitpid(pid, &status, 0);
-  } while (waited < 0 && errno == EINTR);
+  }
 
   Check(waited == pid, "waitpid() reaps crash-handler child");
   Check(WIFSIGNALED(status), "child process terminated by signal (SIG_DFL re-raise worked)");

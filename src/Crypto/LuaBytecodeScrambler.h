@@ -110,17 +110,18 @@ class BytecodeCursor {
 
   uint64_t ReadVarint() noexcept {
     uint64_t x = 0;
-    uint8_t b = 0;
     constexpr uint64_t kLimit = std::numeric_limits<uint64_t>::max() >> 7U;
-    do {
-      b = ReadByte();
+    for (;;) {
+      const uint8_t b = ReadByte();
       if (!ok_ || x > kLimit) {
         ok_ = false;
         return 0;
       }
       x = (x << 7U) | static_cast<uint64_t>(b & 0x7FU);
-    } while ((b & 0x80U) != 0U);
-    return x;
+      if ((b & 0x80U) == 0U) {
+        return x;
+      }
+    }
   }
 
   void SkipHeader(const uint8_t* expectedPrefix) noexcept {

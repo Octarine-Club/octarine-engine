@@ -119,20 +119,20 @@ bool InstanceLock::TryAcquire(const std::string& saveDataPath) {
   lock_path_ = lockFileUtf8;
   return true;
 #else
-  int openFlags = O_CREAT | O_RDWR;
+  unsigned int openFlags = static_cast<unsigned int>(O_CREAT) | static_cast<unsigned int>(O_RDWR);
 #ifdef O_CLOEXEC
-  openFlags |= O_CLOEXEC;
+  openFlags |= static_cast<unsigned int>(O_CLOEXEC);
 #endif
-  const int fd = ::open(lockFile.c_str(), openFlags, 0600);
+  const int fd = ::open(lockFile.c_str(), static_cast<int>(openFlags), 0600);
   if (fd < 0) {
     Logger::Warn("InstanceLock: open failed for '" + lockFileUtf8 + "': " + std::strerror(errno));
     return false;
   }
 
-  int rc = 0;
-  do {
+  int rc = ::flock(fd, LOCK_EX | LOCK_NB);
+  while (rc < 0 && errno == EINTR) {
     rc = ::flock(fd, LOCK_EX | LOCK_NB);
-  } while (rc < 0 && errno == EINTR);
+  }
 
   if (rc < 0) {
     const int err = errno;

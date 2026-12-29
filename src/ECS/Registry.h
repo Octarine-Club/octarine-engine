@@ -121,7 +121,7 @@ class Registry {
 
   // Creates an entity populated with components in a single archetype transition.
   template <typename... TComponents>
-  Entity CreateEntityWithBundle(TComponents... components) {
+  Entity CreateEntityWithBundle(TComponents&&... components) {
     static_assert(sizeof...(TComponents) > 0, "CreateEntityWithBundle requires at least one component");
     std::array<Entity, sizeof...(TComponents)> componentEntities{Component<std::decay_t<TComponents>>()...};
     std::array<ComponentID, sizeof...(TComponents)> ids{};
@@ -144,8 +144,8 @@ class Registry {
     ++user_entity_count_;
     ++structural_epoch_;
 
-    PlaceBundle(archetype, location, componentEntities, std::forward_as_tuple(std::move(components)...),
-                std::index_sequence_for<TComponents...>{});
+    PlaceBundle(archetype, location, componentEntities, std::index_sequence_for<TComponents...>{},
+                std::forward<TComponents>(components)...);
     PromoteToActive(location);
     return entity;
   }
@@ -270,7 +270,7 @@ class Registry {
 
   // Non-throwing equivalent of Component<T>() const. Returns nullopt when the type was never registered.
   template <typename T>
-  [[nodiscard]] std::optional<Entity> TryComponent() const {
+  [[nodiscard]] std::optional<Entity> TryComponent() const noexcept {
     const uint32_t family = GetComponentFamily<T>();
     if (family < family_to_entity_.size() && family_to_entity_[family].GetId() != static_cast<std::uint32_t>(-1) &&
         entity_manager_->IsValid(family_to_entity_[family])) {
@@ -309,7 +309,7 @@ class Registry {
   }
 
   template <typename T>
-  T& GetComponent(const Entity entity) const {
+  [[nodiscard]] T& GetComponent(const Entity entity) const {
     const std::uint32_t id = entity.GetId();
     if (id >= entity_locations_.size() || !entity_manager_->IsValid(entity) || !entity_locations_[id].archetype) {
       throw std::runtime_error("Failed to get required component " + std::string(typeid(T).name()) + " for entity " +
@@ -388,9 +388,9 @@ class Registry {
 
     RegisteredSystem sys;
     sys.name = PrettifyTypeName(typeid(StoredFunc).name());
-    sys.update = [state](const Registry& registry) {
+    sys.update = [state](Registry& registry) {
       state->query->Update();
-      auto* regPtr = const_cast<Registry*>(&registry);
+      Registry* regPtr = &registry;
       if constexpr (requires {
                       { state->func.Prepare(regPtr) } -> std::same_as<bool>;
                     }) {
@@ -437,10 +437,10 @@ class Registry {
 
     RegisteredSystem sys;
     sys.name = PrettifyTypeName(typeid(StoredFunc).name());
-    sys.update = [state](const Registry& registry) {
+    sys.update = [state](Registry& registry) {
       state->query->Update();
       const float dt = registry.DeltaTime();
-      auto* regPtr = const_cast<Registry*>(&registry);
+      Registry* regPtr = &registry;
 
       if constexpr (requires {
                       { state->func.Prepare(regPtr) } -> std::same_as<bool>;
@@ -490,9 +490,9 @@ class Registry {
 
     RegisteredSystem sys;
     sys.name = PrettifyTypeName(typeid(StoredFunc).name());
-    sys.update = [state](const Registry& registry) {
+    sys.update = [state](Registry& registry) {
       state->query->Update();
-      auto* registryPtr = const_cast<Registry*>(&registry);
+      Registry* registryPtr = &registry;
       const float dt = registry.DeltaTime();
       ContextFacade ctx(registryPtr, dt, nullptr, &Internal::BulkGetComponent);
       state->func(ctx);
@@ -567,7 +567,7 @@ class Registry {
   }
 
   template <typename T>
-  const T& Get() const {
+  [[nodiscard]] const T& Get() const {
     const uint32_t family = GetComponentFamily<T>();
     if (family >= singleton_components_.size()) {
       throw std::runtime_error("Attempted to Get a singleton component that has not been Set.");
@@ -591,7 +591,7 @@ class Registry {
 
   // Returns nullptr if T has never been Set.
   template <typename T>
-  [[nodiscard]] T* TryGet() {
+  [[nodiscard]] T* TryGet() noexcept {
     const uint32_t family = GetComponentFamily<T>();
     if (family >= singleton_components_.size()) return nullptr;
     const auto& anyVal = singleton_components_[family];
@@ -601,7 +601,7 @@ class Registry {
   }
 
   template <typename T>
-  [[nodiscard]] const T* TryGet() const {
+  [[nodiscard]] const T* TryGet() const noexcept {
     const uint32_t family = GetComponentFamily<T>();
     if (family >= singleton_components_.size()) return nullptr;
     const auto& anyVal = singleton_components_[family];
@@ -708,25 +708,27 @@ class Registry {
 
   [[nodiscard]] std::vector<Entity> GetChildren(Entity parent) const;
 
-  // Allocation-free traversal of a parent's children — the per-frame alternative to
+  // Allocation-free traversal of a parent's children - the per-frame alternative to
   // GetChildren's vector-by-value. func receives each child as Entity.
   template <typename F>
   void ForEachChild(const Entity parent, F&& func) const {
+    auto&& callback = std::forward<F>(func);
     const auto it = parent_to_children_.find(parent.id);
     if (it == parent_to_children_.end()) return;
     for (const EntityID id : it->second) {
-      func(Entity{id});
+      callback(Entity{id});
     }
   }
 
   // Visit every hierarchy root: an entity that has children but no parent of its own.
-  // O(number of parents), independent of total entity count — lets TransformSystem seed its
+  // O(number of parents), independent of total entity count - lets TransformSystem seed its
   // descent without scanning the whole world for parentless entities.
   template <typename F>
   void ForEachHierarchyRoot(F&& func) const {
+    auto&& callback = std::forward<F>(func);
     for (const auto& parentId : parent_to_children_ | std::views::keys) {
       if (!child_to_parent_.contains(parentId)) {
-        func(Entity{parentId});
+        callback(Entity{parentId});
       }
     }
   }
@@ -787,10 +789,11 @@ class Registry {
   void FlushPendingDestruction();
   void FlushDespawns(const std::vector<Entity>& despawns);
 
-  template <typename Tuple, size_t N, size_t... Is>
-  void PlaceBundle(Archetype* archetype, const EntityLocation& location, const std::array<Entity, N>& componentEntities,
-                   Tuple&& comps, std::index_sequence<Is...>) {
-    (archetype->AddComponent(location, componentEntities[Is], std::move(std::get<Is>(comps))), ...);
+  template <size_t N, size_t... Is, typename... TComponents>
+  static void PlaceBundle(Archetype* archetype, const EntityLocation& location,
+                          const std::array<Entity, N>& componentEntities, std::index_sequence<Is...>,
+                          TComponents&&... comps) {
+    (archetype->AddComponent(location, componentEntities[Is], std::forward<TComponents>(comps)), ...);
   }
 
   std::unique_ptr<EntityManager> entity_manager_;

@@ -39,7 +39,7 @@ namespace {
 
 constexpr float kFloatEps = 1e-6F;
 constexpr std::string_view kParticlesLuaSuffix = ".particles.lua";
-constexpr std::size_t kSandboxMaxMemoryBytes = 8U * 1024U * 1024U;
+constexpr std::size_t kSandboxMaxMemoryBytes = std::size_t{8} * std::size_t{1024} * std::size_t{1024};
 constexpr int kSandboxMaxInstructions = 200000;
 
 struct SandboxMemoryBudget {
@@ -54,21 +54,21 @@ void* SandboxBoundedAlloc(void* ud, void* ptr, const std::size_t osize, const st
     if (budget != nullptr) {
       budget->usedBytes = (budget->usedBytes >= oldBytes) ? (budget->usedBytes - oldBytes) : 0U;
     }
+    // NOLINTNEXTLINE(cppcoreguidelines-no-malloc) -- Lua lua_Alloc C callback requires raw free
     std::free(ptr);
     return nullptr;
   }
-  if (budget != nullptr) {
-    const std::size_t nextBytes = (budget->usedBytes >= oldBytes) ? ((budget->usedBytes - oldBytes) + nsize) : nsize;
-    if (nextBytes > budget->maxBytes) {
-      return nullptr;
-    }
-    void* result = std::realloc(ptr, nsize);
-    if (result != nullptr) {
-      budget->usedBytes = nextBytes;
-    }
-    return result;
+  const std::size_t nextBytes =
+      (budget != nullptr && budget->usedBytes >= oldBytes) ? ((budget->usedBytes - oldBytes) + nsize) : nsize;
+  if (budget != nullptr && nextBytes > budget->maxBytes) {
+    return nullptr;
   }
-  return std::realloc(ptr, nsize);
+  // NOLINTNEXTLINE(cppcoreguidelines-no-malloc) -- Lua lua_Alloc C callback requires raw realloc
+  void* result = std::realloc(ptr, nsize);
+  if (budget != nullptr && result != nullptr) {
+    budget->usedBytes = nextBytes;
+  }
+  return result;
 }
 
 void SandboxInstructionHook(lua_State* L, lua_Debug* /*ar*/) {
@@ -218,7 +218,7 @@ using FieldList = std::vector<std::pair<std::string, std::string>>;
 
 [[nodiscard]] std::string NormalizePakRelativePath(const std::string_view rawPath) {
   std::string s(rawPath);
-  std::replace(s.begin(), s.end(), '\\', '/');
+  std::ranges::replace(s, '\\', '/');
   while (s.starts_with("./")) {
     s.erase(0U, 2U);
   }
@@ -1476,7 +1476,7 @@ enum class RootKeyMatch : std::uint8_t { None, TableField, DefinitiveSingle };
     }
     namedEntries.emplace_back(name, v.as<sol::table>());
   }
-  std::sort(namedEntries.begin(), namedEntries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::ranges::sort(namedEntries, [](const auto& a, const auto& b) { return a.first < b.first; });
 
   outEffects.reserve(namedEntries.size());
   for (const auto& [name, defTbl] : namedEntries) {
@@ -1559,7 +1559,7 @@ enum class RootKeyMatch : std::uint8_t { None, TableField, DefinitiveSingle };
   if (fields.empty()) {
     return "{}";
   }
-  std::sort(fields.begin(), fields.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::ranges::sort(fields, [](const auto& a, const auto& b) { return a.first < b.first; });
   const std::string innerPad(indentSpaces + 2U, ' ');
   const std::string closePad(indentSpaces, ' ');
   std::ostringstream out;
@@ -1877,7 +1877,7 @@ namespace {
       outFiles.push_back(norm);
     }
   }
-  std::sort(outFiles.begin(), outFiles.end());
+  std::ranges::sort(outFiles);
   return true;
 }
 
@@ -1942,7 +1942,7 @@ LoadPresetsResult LoadPresetsFromDir(ParticleWorld& world, const AssetManager* a
       files.push_back(octarine::PathToUtf8(it->path()));
     }
   }
-  std::sort(files.begin(), files.end());
+  std::ranges::sort(files);
   return LoadPresetFileList(world, assets, files, sceneScoped);
 }
 
@@ -1985,7 +1985,7 @@ std::string SerializeEffectsToLua(const ParticleEffectRegistry& registry, const 
   if (ordered.empty()) {
     return "return {}\n";
   }
-  std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::ranges::sort(ordered, [](const auto& a, const auto& b) { return a.first < b.first; });
 
   std::ostringstream out;
   out << "return {\n";

@@ -17,7 +17,7 @@ using octarine::test::Check;
 
 namespace {
 bool ChildrenContain(const std::vector<Entity>& children, const Entity needle) {
-  return std::any_of(children.begin(), children.end(), [&](const Entity c) { return c.GetId() == needle.GetId(); });
+  return std::ranges::any_of(children, [&](const Entity c) { return c.GetId() == needle.GetId(); });
 }
 
 // Composition through a rotation is exact only up to float trig error, so positions that fall out
@@ -57,7 +57,8 @@ OCTARINE_TEST_SUITE(EcsHierarchyTest) {
     registry.SetParent(child, a);
     Check(registry.HasPair(child, registry.ChildOfEntity(), a), "ChildOf pair exists for initial parent");
     registry.SetParent(child, b);  // reparent
-    Check(registry.GetParent(child)->GetId() == b.GetId(), "reparent updates GetParent");
+    const auto reparented = registry.GetParent(child);
+    Check(reparented.has_value() && reparented->GetId() == b.GetId(), "reparent updates GetParent");
     Check(!ChildrenContain(registry.GetChildren(a), child), "old parent no longer lists the child");
     Check(ChildrenContain(registry.GetChildren(b), child), "new parent lists the child");
     Check(!registry.HasPair(child, registry.ChildOfEntity(), a), "reparent removes stale ChildOf pair for old parent");

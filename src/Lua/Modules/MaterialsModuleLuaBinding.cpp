@@ -80,9 +80,9 @@ void ApplyShaderOptionTable(const sol::table& t, ShaderLoadOptions& opts) {
     opts.numSamplers = std::max(1u, *ns);
   }
   if (const auto u = ReadOptIntegral<std::uint32_t>(t, "uniform_buffers"); u.has_value()) {
-    opts.numUniformBuffers = *u;
+    opts.numUniformBuffers = u;
   } else if (const auto nu = ReadOptIntegral<std::uint32_t>(t, "num_uniform_buffers"); nu.has_value()) {
-    opts.numUniformBuffers = *nu;
+    opts.numUniformBuffers = nu;
   }
   if (const auto ep = t.get<sol::optional<std::string>>("entrypoint"); ep.has_value()) {
     opts.entrypoint = *ep;

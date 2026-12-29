@@ -1,5 +1,7 @@
 #include "Lua/Modules/RegisterAllModules.h"
 
+#include <array>
+
 #include "Lua/Bindings/ParticleEmitterLuaBinding.h"
 #include "Lua/Modules/AssetsModuleLuaBinding.h"
 #include "Lua/Modules/AudioModuleLuaBinding.h"
@@ -16,7 +18,8 @@
 #include "Lua/Modules/TilemapModuleLuaBinding.h"
 #include "Lua/Modules/UIModuleLuaBinding.h"
 
-const std::vector<LuaModuleDescriptor> kLuaModules = {
+namespace {
+constexpr std::array<LuaModuleDescriptor, 14> kLuaModuleStorage = {{
     {"Log", &LuaModuleBinding<LogModule>::install},
     {"Io", &LuaModuleBinding<IoModule>::install},
     {"Assets", &LuaModuleBinding<AssetsModule>::install},
@@ -31,7 +34,10 @@ const std::vector<LuaModuleDescriptor> kLuaModules = {
     {"Particles", &LuaModuleBinding<ParticlesModule>::install},
     {"CameraAndReplay", &LuaModuleBinding<CameraAndReplayModule>::install},
     {"Dev", &LuaModuleBinding<DevModule>::install},
-};
+}};
+}  // namespace
+
+constinit const std::span<const LuaModuleDescriptor> kLuaModules{kLuaModuleStorage};
 
 void RegisterAllLuaModules(sol::state& lua, LuaBindingContext& ctx) {
   for (const auto& m : kLuaModules) m.install(lua, ctx);

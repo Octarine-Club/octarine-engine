@@ -5,6 +5,7 @@
 // so the process exit code is 0 on success, 1 on any failed check.
 #pragma once
 
+#include <algorithm>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -21,13 +22,29 @@ struct SuiteEntry {
   SuiteFn fn;
 };
 
-inline std::vector<SuiteEntry>& GetSuites() {
-  static std::vector<SuiteEntry> suites;
+struct SuiteNode {
+  const char* name;
+  SuiteFn fn;
+  const SuiteNode* next;
+};
+
+inline const SuiteNode*& SuiteListHead() noexcept {
+  static const SuiteNode* head = nullptr;
+  return head;
+}
+
+inline std::vector<SuiteEntry> GetSuites() {
+  std::vector<SuiteEntry> suites;
+  for (const SuiteNode* node = SuiteListHead(); node != nullptr; node = node->next) {
+    suites.push_back({node->name, node->fn});
+  }
+  std::reverse(suites.begin(), suites.end());
   return suites;
 }
 
 struct SuiteRegistrar {
-  SuiteRegistrar(const char* name, SuiteFn fn) { GetSuites().push_back({name, fn}); }
+  SuiteNode node;
+  SuiteRegistrar(const char* name, SuiteFn fn) noexcept : node{name, fn, SuiteListHead()} { SuiteListHead() = &node; }
 };
 
 inline void ResetFailures() { g_failures = 0; }
@@ -69,7 +86,11 @@ inline int ReportSummary(const std::string& suiteName) {
 
 }  // namespace octarine::test
 
-#define OCTARINE_TEST_SUITE(SuiteName)                                                                             \
-  static int RunTestSuite_##SuiteName();                                                                           \
-  static const ::octarine::test::SuiteRegistrar kRegisterSuite_##SuiteName(#SuiteName, &RunTestSuite_##SuiteName); \
-  static int RunTestSuite_##SuiteName()
+#define OCTARINE_TEST_SUITE(SuiteName)                                                                            \
+  namespace {                                                                                                     \
+  struct OctarineSuite_##SuiteName {                                                                              \
+    static int Run();                                                                                             \
+  };                                                                                                              \
+  const ::octarine::test::SuiteRegistrar kRegisterSuite_##SuiteName(#SuiteName, &OctarineSuite_##SuiteName::Run); \
+  }                                                                                                               \
+  int OctarineSuite_##SuiteName::Run()

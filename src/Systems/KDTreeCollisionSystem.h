@@ -46,7 +46,7 @@ enum class ColliderShape : uint8_t {
 
 inline bool IsFiniteFloat(float f) noexcept {
   volatile float vf = f;
-  uint32_t b;
+  uint32_t b = 0;
   float v = vf;
   std::memcpy(&b, &v, sizeof(b));
   return (b & 0x7F800000U) < 0x7F800000U;
@@ -239,8 +239,8 @@ struct Box {
   }
 
   [[nodiscard]] bool intersectsInDimension(const Box& other, const int dim) const {
-    if (dim == 0) return !(maxX < other.minX || minX > other.maxX);
-    if (dim == 1) return !(maxY < other.minY || minY > other.maxY);
+    if (dim == 0) return maxX >= other.minX && minX <= other.maxX;
+    if (dim == 1) return maxY >= other.minY && minY <= other.maxY;
     return false;
   }
 
@@ -725,7 +725,7 @@ class KDTreeCollisionSystem {
     AppendBoxesSync(*lineQuery_, filterEntity, filterCollision, boxes, entityUnion, collisionUnion);
     PruneInactiveMaskBoxes(boxes, entityUnion, collisionUnion);
     lastSubmittedBoxCount_ = boxes.size();
-    std::sort(boxes.begin(), boxes.end(), [](const Box& a, const Box& b) {
+    std::ranges::sort(boxes, [](const Box& a, const Box& b) {
       return a.entity.id != b.entity.id ? (a.entity.id < b.entity.id) : (a.shape < b.shape);
     });
 
@@ -740,38 +740,39 @@ class KDTreeCollisionSystem {
   }
 
   struct SubmitRollbackGuard {
+    ThreadPool& pool;
     AsyncState* state{nullptr};
     bool committed{false};
-    explicit SubmitRollbackGuard(AsyncState* s) noexcept : state(s) {}
+    SubmitRollbackGuard(ThreadPool& p, AsyncState* s) noexcept : pool(p), state(s) {}
     SubmitRollbackGuard(const SubmitRollbackGuard&) = delete;
     SubmitRollbackGuard& operator=(const SubmitRollbackGuard&) = delete;
     SubmitRollbackGuard(SubmitRollbackGuard&&) = delete;
     SubmitRollbackGuard& operator=(SubmitRollbackGuard&&) = delete;
     ~SubmitRollbackGuard() {
       if (!committed) {
-        ThreadPool::Instance().NoteAsyncWorkerReleased();
+        pool.NoteAsyncWorkerReleased();
         state->in_flight.store(false, std::memory_order_release);
       }
     }
   };
 
   struct WorkerCompletionGuard {
+    ThreadPool& pool;
     AsyncState* s{nullptr};
     bool released{false};
-    explicit WorkerCompletionGuard(AsyncState* statePtr) noexcept : s(statePtr) {}
+    WorkerCompletionGuard(ThreadPool& p, AsyncState* statePtr) noexcept : pool(p), s(statePtr) {}
     WorkerCompletionGuard(const WorkerCompletionGuard&) = delete;
     WorkerCompletionGuard& operator=(const WorkerCompletionGuard&) = delete;
     WorkerCompletionGuard(WorkerCompletionGuard&&) = delete;
     WorkerCompletionGuard& operator=(WorkerCompletionGuard&&) = delete;
     void ReleaseWorker() noexcept {
-      if (!released) {
-        released = true;
-        ThreadPool::Instance().NoteAsyncWorkerReleased();
-      }
+      if (released) return;
+      released = true;
+      pool.NoteAsyncWorkerReleased();
     }
     ~WorkerCompletionGuard() {
       ReleaseWorker();
-      std::lock_guard<std::mutex> lk(s->mutex);
+      const std::scoped_lock lk(s->mutex);
       s->ready.store(true, std::memory_order_release);
       s->cv.notify_one();
     }
@@ -782,10 +783,11 @@ class KDTreeCollisionSystem {
     asyncState_->ready.store(false, std::memory_order_release);
     asyncState_->in_flight.store(true, std::memory_order_release);
 
-    ThreadPool::Instance().NoteAsyncWorkerOccupied();
-    SubmitRollbackGuard submitGuard{asyncState_.get()};
-    ThreadPool::Instance().Submit([state = asyncState_.get()] {
-      WorkerCompletionGuard completionGuard{state};
+    ThreadPool& pool = ThreadPool::Instance();
+    pool.NoteAsyncWorkerOccupied();
+    SubmitRollbackGuard submitGuard{pool, asyncState_.get()};
+    pool.Submit([&pool, state = asyncState_.get()] {
+      WorkerCompletionGuard completionGuard{pool, state};
       state->pairs.clear();
       ComputeAsyncCollisions(state->boxes, state->pairs);
       CanonicalizeAndDeduplicatePairs(state->pairs);
@@ -795,10 +797,8 @@ class KDTreeCollisionSystem {
   }
 
   void ResetAsyncFlags() {
-    if (!asyncState_) {
-      return;
-    }
-    std::lock_guard<std::mutex> lk(asyncState_->mutex);
+    if (!asyncState_) return;
+    const std::scoped_lock lk(asyncState_->mutex);
     asyncState_->in_flight.store(false, std::memory_order_relaxed);
     asyncState_->ready.store(false, std::memory_order_relaxed);
   }
@@ -863,7 +863,7 @@ class KDTreeCollisionSystem {
       }
       return;
     }
-    std::sort(cachedBoxes_.begin(), cachedBoxes_.end(), [](const Box& a, const Box& b) {
+    std::ranges::sort(cachedBoxes_, [](const Box& a, const Box& b) {
       return a.entity.id != b.entity.id ? (a.entity.id < b.entity.id) : (a.shape < b.shape);
     });
     SubmitAsyncCollisionJob();
@@ -875,7 +875,7 @@ class KDTreeCollisionSystem {
   // on the very first frame, stable thereafter). Safe to call from on_update or on_collision.
   [[nodiscard]] bool IsOverlapping(const Entity a, const Entity b) const {
     const auto key = a.id < b.id ? std::make_pair(a, b) : std::make_pair(b, a);
-    return std::binary_search(prevPairs_.begin(), prevPairs_.end(), key, PairLess{});
+    return std::ranges::binary_search(prevPairs_, key, PairLess{});
   }
 
   /// Box count remaining after active-mask pruning on the most recent gather pass.
@@ -893,8 +893,9 @@ class KDTreeCollisionSystem {
     for (auto& [a, b] : pairs) {
       if (b.id < a.id) std::swap(a, b);
     }
-    std::sort(pairs.begin(), pairs.end(), PairLess{});
-    pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
+    std::ranges::sort(pairs, PairLess{});
+    const auto [first, last] = std::ranges::unique(pairs);
+    pairs.erase(first, last);
   }
 
   // Diff this frame's overlaps against the previous frame and emit the enter/exit batches.

@@ -2,19 +2,19 @@
 #include <cstdint>
 #include <vector>
 
-typedef std::uint64_t EcsId;
+using EcsId = std::uint64_t;
 
-typedef EcsId EntityID;
+using EntityID = EcsId;
 
-typedef EcsId ComponentID;
+using ComponentID = EcsId;
 
-typedef EcsId ArchetypeID;
+using ArchetypeID = EcsId;
 
-typedef EcsId RelationshipID;
+using RelationshipID = EcsId;
 
 constexpr unsigned int kPairRelationshipOffset = 32;
 
-typedef std::vector<ComponentID> ArchetypeType;
+using ArchetypeType = std::vector<ComponentID>;
 
 struct Pair {
   EcsId id;

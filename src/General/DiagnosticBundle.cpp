@@ -92,7 +92,7 @@ void ReplaceEnvHome(std::string& text, const char* envName, const bool caseInsen
   text = ReplaceAll(text, trimmed, kHomePlaceholder, caseInsensitive);
 
   std::string forwardSlash = trimmed;
-  std::replace(forwardSlash.begin(), forwardSlash.end(), '\\', '/');
+  std::ranges::replace(forwardSlash, '\\', '/');
   if (forwardSlash != trimmed) {
     text = ReplaceAll(text, forwardSlash, kHomePlaceholder, caseInsensitive);
   }
@@ -112,10 +112,14 @@ void ReplaceEnvHome(std::string& text, const char* envName, const bool caseInsen
 }
 
 std::size_t MatchUserHomePrefix(std::string_view text, std::size_t pos) noexcept {
-  if (text.substr(pos).starts_with("/Users/")) {
+  if (pos >= text.size()) {
+    return 0U;
+  }
+  const std::string_view tail(text.data() + pos, text.size() - pos);
+  if (tail.starts_with("/Users/")) {
     return 7U;
   }
-  if (text.substr(pos).starts_with("/home/")) {
+  if (tail.starts_with("/home/")) {
     return 6U;
   }
   if (pos + 9U <= text.size() && std::isalpha(static_cast<unsigned char>(text[pos])) != 0 && text[pos + 1] == ':') {
@@ -152,8 +156,7 @@ std::string ScrubPathPatterns(std::string_view text) {
 
 std::string ToLowerAscii(std::string_view sv) {
   std::string out(sv);
-  std::transform(out.begin(), out.end(), out.begin(),
-                 [](const unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+  std::ranges::transform(out, out.begin(), [](const unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
   return out;
 }
 
@@ -229,7 +232,7 @@ std::vector<std::filesystem::path> CollectNewestFiles(const std::filesystem::pat
     const auto mtime = std::filesystem::last_write_time(entry.path(), itemEc);
     items.emplace_back(itemEc ? std::filesystem::file_time_type::min() : mtime, entry.path());
   }
-  std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) {
+  std::ranges::sort(items, [](const auto& a, const auto& b) {
     if (a.first != b.first) return a.first > b.first;
     return PathToUtf8(a.second.filename()) < PathToUtf8(b.second.filename());
   });

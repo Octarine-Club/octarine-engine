@@ -391,11 +391,13 @@ OCTARINE_TEST_SUITE(EcsRegistryTest) {
 
     // Fill chunk 0 and spill 5 entities into chunk 1.
     std::vector<Entity> chunk0Entities;
+    chunk0Entities.reserve(capacity);
     chunk0Entities.push_back(sample);
     for (size_t i = 1; i < capacity; ++i) {
       chunk0Entities.push_back(registry.CreateEntityWithBundle(Position{static_cast<float>(i), 0.0f}, Velocity{}));
     }
     std::vector<Entity> chunk1Entities;
+    chunk1Entities.reserve(5);
     for (size_t i = 0; i < 5; ++i) {
       chunk1Entities.push_back(
           registry.CreateEntityWithBundle(Position{100.0f + static_cast<float>(i), 0.0f}, Velocity{}));
@@ -601,6 +603,178 @@ OCTARINE_TEST_SUITE(EcsRegistryTest) {
     Check(!registry.IsAlive(e1), "e1 was blammed during Update");
     Check(!registry.IsAlive(e2), "e2 was despawned during Update");
     Check(registry.IsAlive(e3), "e3 remains alive");
+  }
+
+  // Non-throwing component family IDs and TryGet / TryGetComponentPtr lookups.
+  {
+    struct NeverRegistered {
+      int value = 0;
+    };
+    struct SingletonTag {
+      int value = 0;
+    };
+
+    Registry registry;
+    const Registry& constReg = registry;
+    const Entity e = registry.CreateEntity();
+
+    Check(noexcept(GetComponentFamily<Position>()), "GetComponentFamily<T> is noexcept");
+    Check(noexcept(registry.TryComponent<Position>()), "Registry::TryComponent<T> is noexcept");
+    Check(noexcept(registry.TryGet<SingletonTag>()), "Registry::TryGet<T> is noexcept");
+    Check(noexcept(constReg.TryGet<SingletonTag>()), "const Registry::TryGet<T> is noexcept");
+    Check(noexcept(registry.TryGetComponentPtr<Position>(e)), "Registry::TryGetComponentPtr<T> is noexcept");
+
+    Check(GetComponentFamily<Position>() == GetComponentFamily<const Position>(),
+          "GetComponentFamily strips top-level const");
+    Check(GetComponentFamily<Position>() == GetComponentFamily<Position&>(), "GetComponentFamily strips lvalue ref");
+    Check(GetComponentFamily<Position>() == GetComponentFamily<const Position&>(),
+          "GetComponentFamily strips const lvalue ref");
+    Check(GetComponentFamily<Position>() != GetComponentFamily<Velocity>(),
+          "distinct component types receive distinct family IDs");
+
+    Check(registry.TryGetComponentPtr<NeverRegistered>(e) == nullptr,
+          "TryGetComponentPtr returns null for never-registered component");
+    Check(registry.TryGetComponentPtr<Velocity>(e) == nullptr,
+          "TryGetComponentPtr returns null when entity lacks component");
+
+    registry.AddComponent(e, Position{4.0f, 5.0f});
+    auto* posPtr = registry.TryGetComponentPtr<Position>(e);
+    Check(posPtr != nullptr && posPtr->x == 4.0f && posPtr->y == 5.0f,
+          "TryGetComponentPtr returns pointer to live component");
+    if (posPtr != nullptr) {
+      posPtr->x = 12.0f;
+    }
+    Check(registry.GetComponent<Position>(e).x == 12.0f, "mutating via TryGetComponentPtr updates stored component");
+
+    registry.BlamEntity(e);
+    registry.ValidateInvariants();
+    Check(registry.TryGetComponentPtr<Position>(e) == nullptr,
+          "TryGetComponentPtr returns null for destroyed stale entity");
+
+    Check(constReg.TryGet<SingletonTag>() == nullptr, "TryGet returns null before Set");
+    registry.Set<SingletonTag>(SingletonTag{77});
+    const auto* tagPtr = constReg.TryGet<SingletonTag>();
+    Check(tagPtr != nullptr && tagPtr->value == 77, "TryGet returns pointer to Set singleton");
+    registry.ValidateInvariants();
+  }
+
+  // CreateEntityWithBundle perfect-forwarding semantics: lvalues copy directly into chunk slots
+  // without mutating the source, and rvalues move directly without copies.
+  {
+    struct Counters {
+      int copies = 0;
+      int moves = 0;
+    };
+    struct ForwardingTracked {
+      Counters* counters;
+      std::string payload;
+
+      ForwardingTracked(Counters* c, std::string p) : counters(c), payload(std::move(p)) {}
+      ForwardingTracked(const ForwardingTracked& other) : counters(other.counters), payload(other.payload) {
+        ++counters->copies;
+      }
+      ForwardingTracked(ForwardingTracked&& other) noexcept
+          : counters(other.counters), payload(std::move(other.payload)) {
+        ++counters->moves;
+      }
+      ForwardingTracked& operator=(const ForwardingTracked& other) {
+        if (this != &other) {
+          counters = other.counters;
+          payload = other.payload;
+          ++counters->copies;
+        }
+        return *this;
+      }
+      ForwardingTracked& operator=(ForwardingTracked&& other) noexcept {
+        if (this != &other) {
+          counters = other.counters;
+          payload = std::move(other.payload);
+          ++counters->moves;
+        }
+        return *this;
+      }
+      ~ForwardingTracked() = default;
+    };
+
+    struct MoveOnlyBundleComp {
+      std::string payload;
+      explicit MoveOnlyBundleComp(std::string p) : payload(std::move(p)) {}
+      MoveOnlyBundleComp(const MoveOnlyBundleComp&) = delete;
+      MoveOnlyBundleComp& operator=(const MoveOnlyBundleComp&) = delete;
+      MoveOnlyBundleComp(MoveOnlyBundleComp&&) noexcept = default;
+      MoveOnlyBundleComp& operator=(MoveOnlyBundleComp&&) noexcept = default;
+      ~MoveOnlyBundleComp() = default;
+    };
+
+    Registry registry;
+    Counters counters{};
+
+    ForwardingTracked lval(&counters, "keep-lval");
+    const Entity eLval = registry.CreateEntityWithBundle(lval);
+    Check(lval.payload == "keep-lval", "CreateEntityWithBundle preserves non-const lvalue source");
+    Check(registry.GetComponent<ForwardingTracked>(eLval).payload == "keep-lval",
+          "CreateEntityWithBundle copies non-const lvalue payload");
+    Check(counters.copies == 1 && counters.moves == 0,
+          "CreateEntityWithBundle copies lvalue directly into chunk with zero moves");
+
+    counters = {};
+    const ForwardingTracked constLval(&counters, "keep-const");
+    const Entity eConst = registry.CreateEntityWithBundle(constLval);
+    Check(registry.GetComponent<ForwardingTracked>(eConst).payload == "keep-const",
+          "CreateEntityWithBundle copies const lvalue payload");
+    Check(counters.copies == 1 && counters.moves == 0,
+          "CreateEntityWithBundle copies const lvalue directly into chunk with zero moves");
+
+    counters = {};
+    const Entity eRval =
+        registry.CreateEntityWithBundle(ForwardingTracked(&counters, "move-rval"), MoveOnlyBundleComp("move-only"));
+    Check(registry.GetComponent<ForwardingTracked>(eRval).payload == "move-rval",
+          "CreateEntityWithBundle moves rvalue payload");
+    Check(registry.GetComponent<MoveOnlyBundleComp>(eRval).payload == "move-only",
+          "CreateEntityWithBundle moves move-only component");
+    Check(counters.copies == 0 && counters.moves == 1,
+          "CreateEntityWithBundle moves rvalue directly into chunk with zero copies and one move");
+    registry.ValidateInvariants();
+  }
+
+  // Serial query and hierarchy callbacks accept inline mutable lambdas (prvalue non-const functors).
+  {
+    Registry registry;
+    const Entity parent = registry.CreateEntityWithBundle(Position{1.0f, 2.0f});
+    const Entity childA = registry.CreateEntityWithBundle(Position{3.0f, 4.0f});
+    const Entity childB = registry.CreateEntityWithBundle(Position{5.0f, 6.0f});
+    registry.SetParent(childA, parent);
+    registry.SetParent(childB, parent);
+
+    int forEachHits = 0;
+    auto q = registry.CreateQuery<Position>();
+    q->ForEach([&forEachHits, calls = 0](Entity, Position&) mutable {
+      ++calls;
+      forEachHits = calls;
+    });
+    Check(forEachHits == 3, "ComponentQuery::ForEach accepts inline mutable lambda");
+
+    int chunkHits = 0;
+    q->ForEachChunk([&chunkHits, total = 0](const size_t count, Position*) mutable {
+      total += static_cast<int>(count);
+      chunkHits = total;
+    });
+    Check(chunkHits == 3, "ComponentQuery::ForEachChunk accepts inline mutable lambda");
+
+    int childHits = 0;
+    registry.ForEachChild(parent, [&childHits, seen = 0](Entity) mutable {
+      ++seen;
+      childHits = seen;
+    });
+    Check(childHits == 2, "Registry::ForEachChild accepts inline mutable lambda");
+
+    int rootHits = 0;
+    registry.ForEachHierarchyRoot([&rootHits, seen = 0](Entity) mutable {
+      ++seen;
+      rootHits = seen;
+    });
+    Check(rootHits == 1, "Registry::ForEachHierarchyRoot accepts inline mutable lambda");
+    registry.ValidateInvariants();
   }
 
   return octarine::test::Result();

@@ -64,10 +64,10 @@ class ChaCha20 {
     for (size_t i = 0; i < 16; ++i) {
       const uint32_t word = workingState[i] + state[i];
       // Serialized little-endian
-      out[i * 4 + 0] = static_cast<uint8_t>(word & 0xFF);
-      out[i * 4 + 1] = static_cast<uint8_t>((word >> 8) & 0xFF);
-      out[i * 4 + 2] = static_cast<uint8_t>((word >> 16) & 0xFF);
-      out[i * 4 + 3] = static_cast<uint8_t>((word >> 24) & 0xFF);
+      out[i * 4 + 0] = static_cast<uint8_t>(word & 0xFFU);
+      out[i * 4 + 1] = static_cast<uint8_t>((word >> 8U) & 0xFFU);
+      out[i * 4 + 2] = static_cast<uint8_t>((word >> 16U) & 0xFFU);
+      out[i * 4 + 3] = static_cast<uint8_t>((word >> 24U) & 0xFFU);
     }
   }
 
@@ -82,16 +82,16 @@ class ChaCha20 {
 
   void SetKey(std::span<const uint8_t, kKeySize> key) noexcept {
     for (size_t i = 0; i < 8; ++i) {
-      key_[i] = static_cast<uint32_t>(key[i * 4 + 0]) | (static_cast<uint32_t>(key[i * 4 + 1]) << 8) |
-                (static_cast<uint32_t>(key[i * 4 + 2]) << 16) | (static_cast<uint32_t>(key[i * 4 + 3]) << 24);
+      key_[i] = static_cast<uint32_t>(key[i * 4 + 0]) | (static_cast<uint32_t>(key[i * 4 + 1]) << 8U) |
+                (static_cast<uint32_t>(key[i * 4 + 2]) << 16U) | (static_cast<uint32_t>(key[i * 4 + 3]) << 24U);
     }
   }
 
   void SetNonce(std::span<const uint8_t, kNonceSize> nonce, uint32_t initialCounter = 0) noexcept {
     initial_counter_ = initialCounter;
     for (size_t i = 0; i < 3; ++i) {
-      nonce_[i] = static_cast<uint32_t>(nonce[i * 4 + 0]) | (static_cast<uint32_t>(nonce[i * 4 + 1]) << 8) |
-                  (static_cast<uint32_t>(nonce[i * 4 + 2]) << 16) | (static_cast<uint32_t>(nonce[i * 4 + 3]) << 24);
+      nonce_[i] = static_cast<uint32_t>(nonce[i * 4 + 0]) | (static_cast<uint32_t>(nonce[i * 4 + 1]) << 8U) |
+                  (static_cast<uint32_t>(nonce[i * 4 + 2]) << 16U) | (static_cast<uint32_t>(nonce[i * 4 + 3]) << 24U);
     }
   }
 

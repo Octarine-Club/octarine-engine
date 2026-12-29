@@ -132,7 +132,8 @@ class RenderQueue {
                                octarine::BlendMode blendMode = octarine::BlendMode::Blend, std::uint8_t clipId = 0,
                                std::uint8_t materialId = 0) {
     auto& key = ClaimSlot();
-    InitKeyHeader(key, layer, depth, SPRITE, batchKey, static_cast<std::uint8_t>(blendMode), clipId, materialId);
+    InitKeyHeader(key, layer, depth, RenderableType::SPRITE, batchKey, static_cast<std::uint8_t>(blendMode), clipId,
+                  materialId);
     return key.payload.sprite;
   }
 
@@ -142,8 +143,8 @@ class RenderQueue {
                                        std::uint8_t clipId = 0, std::uint8_t materialId = 0) {
     const std::uint16_t gradId = RegisterGradient(gradient);
     auto& key = ClaimSlot();
-    InitKeyHeader(key, layer, depth, SPRITE, batchKey, static_cast<std::uint8_t>(blendMode), clipId, materialId,
-                  gradId);
+    InitKeyHeader(key, layer, depth, RenderableType::SPRITE, batchKey, static_cast<std::uint8_t>(blendMode), clipId,
+                  materialId, gradId);
     return key.payload.sprite;
   }
 
@@ -151,8 +152,8 @@ class RenderQueue {
                                octarine::BlendMode blendMode = octarine::BlendMode::Blend, std::uint8_t clipId = 0,
                                std::uint8_t materialId = 0) {
     auto& key = ClaimSlot();
-    InitKeyHeader(key, layer, depth, SQUARE_PRIMITIVE, batchKey, static_cast<std::uint8_t>(blendMode), clipId,
-                  materialId);
+    InitKeyHeader(key, layer, depth, RenderableType::SQUARE_PRIMITIVE, batchKey, static_cast<std::uint8_t>(blendMode),
+                  clipId, materialId);
     key.payload.square.hasCornerColors = false;
     return key.payload.square;
   }
@@ -160,8 +161,8 @@ class RenderQueue {
   TextCommand& EmplaceText(unsigned int layer, float depth, const void* batchKey = nullptr, std::uint8_t clipId = 0,
                            std::uint8_t materialId = 0) {
     auto& key = ClaimSlot();
-    InitKeyHeader(key, layer, depth, TEXT, batchKey, static_cast<std::uint8_t>(octarine::BlendMode::Blend), clipId,
-                  materialId);
+    InitKeyHeader(key, layer, depth, RenderableType::TEXT, batchKey,
+                  static_cast<std::uint8_t>(octarine::BlendMode::Blend), clipId, materialId);
     return key.payload.text;
   }
 
@@ -169,8 +170,8 @@ class RenderQueue {
                                octarine::BlendMode blendMode = octarine::BlendMode::Blend, std::uint8_t clipId = 0,
                                std::uint8_t materialId = 0) {
     auto& key = ClaimSlot();
-    InitKeyHeader(key, layer, depth, CIRCLE_PRIMITIVE, batchKey, static_cast<std::uint8_t>(blendMode), clipId,
-                  materialId);
+    InitKeyHeader(key, layer, depth, RenderableType::CIRCLE_PRIMITIVE, batchKey, static_cast<std::uint8_t>(blendMode),
+                  clipId, materialId);
     return key.payload.circle;
   }
 
@@ -178,8 +179,8 @@ class RenderQueue {
                            octarine::BlendMode blendMode = octarine::BlendMode::Blend, std::uint8_t clipId = 0,
                            std::uint8_t materialId = 0) {
     auto& key = ClaimSlot();
-    InitKeyHeader(key, layer, depth, LINE_PRIMITIVE, batchKey, static_cast<std::uint8_t>(blendMode), clipId,
-                  materialId);
+    InitKeyHeader(key, layer, depth, RenderableType::LINE_PRIMITIVE, batchKey, static_cast<std::uint8_t>(blendMode),
+                  clipId, materialId);
     return key.payload.line;
   }
 
@@ -187,8 +188,8 @@ class RenderQueue {
                                    octarine::BlendMode blendMode = octarine::BlendMode::Blend, std::uint8_t clipId = 0,
                                    std::uint8_t materialId = 0) {
     auto& key = ClaimSlot();
-    InitKeyHeader(key, layer, depth, TRIANGLE_PRIMITIVE, batchKey, static_cast<std::uint8_t>(blendMode), clipId,
-                  materialId);
+    InitKeyHeader(key, layer, depth, RenderableType::TRIANGLE_PRIMITIVE, batchKey, static_cast<std::uint8_t>(blendMode),
+                  clipId, materialId);
     return key.payload.triangle;
   }
 
@@ -196,8 +197,8 @@ class RenderQueue {
                                  octarine::BlendMode blendMode = octarine::BlendMode::Blend, std::uint8_t clipId = 0,
                                  std::uint8_t materialId = 0) {
     auto& key = ClaimSlot();
-    InitKeyHeader(key, layer, depth, CAPSULE_PRIMITIVE, batchKey, static_cast<std::uint8_t>(blendMode), clipId,
-                  materialId);
+    InitKeyHeader(key, layer, depth, RenderableType::CAPSULE_PRIMITIVE, batchKey, static_cast<std::uint8_t>(blendMode),
+                  clipId, materialId);
     return key.payload.capsule;
   }
 
@@ -205,7 +206,8 @@ class RenderQueue {
                                      octarine::BlendMode blendMode = octarine::BlendMode::Blend,
                                      std::uint8_t clipId = 0, std::uint8_t materialId = 0) {
     auto& key = ClaimSlot();
-    InitKeyHeader(key, layer, depth, TILE_CHUNK, batchKey, static_cast<std::uint8_t>(blendMode), clipId, materialId);
+    InitKeyHeader(key, layer, depth, RenderableType::TILE_CHUNK, batchKey, static_cast<std::uint8_t>(blendMode), clipId,
+                  materialId);
     key.payload.tileChunk.blendMode = octarine::ToSdlBlendMode(blendMode);
     return key.payload.tileChunk;
   }
@@ -214,15 +216,15 @@ class RenderQueue {
                                              octarine::BlendMode blendMode = octarine::BlendMode::Blend,
                                              std::uint8_t clipId = 0, std::uint8_t materialId = 0) {
     auto& key = ClaimSlot();
-    InitKeyHeader(key, layer, depth, PARTICLE_BATCH, batchKey, static_cast<std::uint8_t>(blendMode), clipId,
-                  materialId);
+    InitKeyHeader(key, layer, depth, RenderableType::PARTICLE_BATCH, batchKey, static_cast<std::uint8_t>(blendMode),
+                  clipId, materialId);
     key.payload.particleBatch = ParticleBatchCommand{};
     key.payload.particleBatch.blendMode = octarine::ToSdlBlendMode(blendMode);
     return key.payload.particleBatch;
   }
 
   std::uint8_t RegisterClipRect(const SDL_Rect& rect) {
-    std::lock_guard<std::mutex> lock(clip_mutex_);
+    const std::scoped_lock lock(clip_mutex_);
     const size_t currentCount = clip_count_.load(std::memory_order_relaxed);
     for (size_t i = 0; i < currentCount; ++i) {
       const auto& existing = clip_rects_[i];
@@ -246,7 +248,7 @@ class RenderQueue {
   }
 
   std::uint16_t RegisterGradient(const QuadGradient& gradient) {
-    std::lock_guard<std::mutex> lock(gradient_mutex_);
+    const std::scoped_lock lock(gradient_mutex_);
     if (gradients_.size() >= static_cast<size_t>(std::numeric_limits<std::uint16_t>::max())) {
       return 0;
     }
@@ -354,13 +356,13 @@ class RenderQueue {
     for (size_t i = 0; i < n; ++i) {
       const std::uint64_t k = sort_entries_[i].key;
       histograms[0][k & 0xFFu]++;
-      histograms[1][(k >> 8) & 0xFFu]++;
-      histograms[2][(k >> 16) & 0xFFu]++;
-      histograms[3][(k >> 24) & 0xFFu]++;
-      histograms[4][(k >> 32) & 0xFFu]++;
-      histograms[5][(k >> 40) & 0xFFu]++;
-      histograms[6][(k >> 48) & 0xFFu]++;
-      histograms[7][(k >> 56) & 0xFFu]++;
+      histograms[1][(k >> 8U) & 0xFFu]++;
+      histograms[2][(k >> 16U) & 0xFFu]++;
+      histograms[3][(k >> 24U) & 0xFFu]++;
+      histograms[4][(k >> 32U) & 0xFFu]++;
+      histograms[5][(k >> 40U) & 0xFFu]++;
+      histograms[6][(k >> 48U) & 0xFFu]++;
+      histograms[7][(k >> 56U) & 0xFFu]++;
     }
 
     std::array<bool, 8> skip{};

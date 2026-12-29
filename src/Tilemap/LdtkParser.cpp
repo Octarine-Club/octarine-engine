@@ -7,6 +7,7 @@
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <unordered_map>
+#include <utility>
 
 #include "AssetManager/AssetManager.h"
 #include "AssetManager/SdlFileReader.h"
@@ -136,7 +137,7 @@ std::string ResolveRelativePath(const std::string& baseDir, const std::string& r
     return {};
   }
   std::string normalizedRel = relPath;
-  std::replace(normalizedRel.begin(), normalizedRel.end(), '\\', '/');
+  std::ranges::replace(normalizedRel, '\\', '/');
   if (HasAbsoluteOrRootPath(normalizedRel)) {
     return {};
   }
@@ -236,7 +237,7 @@ void AppendTileQuad(TileLayerMesh& mesh, const Json& tile, const TilesetDef& ts,
   if (!TryReadIntPair(tile, "px", pxX, pxY) || !TryReadIntPair(tile, "src", srcX, srcY)) {
     return;
   }
-  const int32_t flipBits = SafeInt(tile, "f", 0);
+  const auto flipBits = static_cast<uint32_t>(SafeInt(tile, "f", 0));
   TileQuadDesc quad;
   quad.localX = static_cast<float>(pxX);
   quad.localY = static_cast<float>(pxY);
@@ -244,8 +245,8 @@ void AppendTileQuad(TileLayerMesh& mesh, const Json& tile, const TilesetDef& ts,
   quad.srcY = static_cast<float>(srcY);
   quad.size = gridSize;
   quad.alpha = SafeFloat(tile, "a", 1.0f) * layerOpacity;
-  quad.flipX = (flipBits & 1) != 0;
-  quad.flipY = (flipBits & 2) != 0;
+  quad.flipX = (flipBits & 1u) != 0u;
+  quad.flipY = (flipBits & 2u) != 0u;
   TilemapBuilder::AppendStaticTileQuad(mesh, ts.desc, quad);
 }
 
@@ -295,15 +296,15 @@ void AppendYSortTile(std::vector<YSortTileCmd>& outTiles, const Json& tile, cons
   if (!TryReadIntPair(tile, "px", pxX, pxY) || !TryReadIntPair(tile, "src", srcX, srcY)) {
     return;
   }
-  const int32_t flipBits = SafeInt(tile, "f", 0);
+  const auto flipBits = static_cast<uint32_t>(SafeInt(tile, "f", 0));
   TileQuadDesc quad;
   quad.localX = static_cast<float>(pxX);
   quad.localY = static_cast<float>(pxY);
   quad.srcX = static_cast<float>(srcX);
   quad.srcY = static_cast<float>(srcY);
   quad.size = gridSize;
-  quad.flipX = (flipBits & 1) != 0;
-  quad.flipY = (flipBits & 2) != 0;
+  quad.flipX = (flipBits & 1u) != 0u;
+  quad.flipY = (flipBits & 2u) != 0u;
   TilemapBuilder::AppendYSortTile(outTiles, ts.desc, quad);
 }
 
@@ -350,7 +351,7 @@ void ParseLegacyIntGrid(const Json& cells, const size_t maxCells, std::vector<ui
   for (const auto& cell : cells) {
     if (!cell.is_object()) continue;
     const int32_t coordId = SafeInt(cell, "coordId", -1);
-    if (coordId < 0 || static_cast<size_t>(coordId) >= maxCells) continue;
+    if (coordId < 0 || std::cmp_greater_equal(coordId, maxCells)) continue;
     const int32_t val = SafeInt(cell, "v", 0);
     if (val != 0) {
       outCollisions[static_cast<size_t>(coordId)] =
@@ -513,11 +514,9 @@ bool ContainsCaseInsensitive(const std::string& haystack, const std::string& nee
   if (haystack.size() < needle.size()) {
     return false;
   }
-  const auto it =
-      std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(), [](const char c1, const char c2) {
-        return std::tolower(static_cast<unsigned char>(c1)) == std::tolower(static_cast<unsigned char>(c2));
-      });
-  return it != haystack.end();
+  return !std::ranges::search(haystack, needle, [](const char c1, const char c2) {
+            return std::tolower(static_cast<unsigned char>(c1)) == std::tolower(static_cast<unsigned char>(c2));
+          }).empty();
 }
 
 bool MatchesAnySubstringCaseInsensitive(const std::string& haystack, const std::vector<std::string>& needles) noexcept {
@@ -856,7 +855,7 @@ ChunkTemplate BuildSubChunkTemplate(const ParsedLevelRaw& raw, const int32_t sx,
   return sub;
 }
 
-bool AppendParsedLevelOrSlices(ParsedLevelRaw&& raw, const int32_t baseGridW, const int32_t baseGridH,
+bool AppendParsedLevelOrSlices(ParsedLevelRaw& raw, const int32_t baseGridW, const int32_t baseGridH,
                                const TilemapParseOptions& options, std::vector<LevelRawCoord>& outCoords,
                                TilemapData& projectData) {
   const int32_t cols = options.sliceMultiChunkLevels ? std::max(1, raw.rawGridW / baseGridW) : 1;
@@ -984,7 +983,7 @@ std::string ResolveLdtkDirRelPath(const std::string& ldtkPath, const std::string
 
 std::string ResolveSafeExternalLevelPath(std::string extRel, const std::string& ldtkDirRelPath,
                                          const std::string& ldtkDiskParentDir, const AssetManager* assetManager) {
-  std::replace(extRel.begin(), extRel.end(), '\\', '/');
+  std::ranges::replace(extRel, '\\', '/');
   if (HasAbsoluteOrRootPath(extRel)) {
     Logger::Error("LdtkParser: rejected absolute externalRelPath '" + extRel + "'");
     return {};
@@ -1102,8 +1101,8 @@ bool ParseAllLevels(const Json& levelsArray, const std::unordered_map<int, Tiles
 
   std::vector<LevelRawCoord> rawCoords;
   for (auto& raw : playableLevels) {
-    if (!AppendParsedLevelOrSlices(std::move(raw), projectData.chunkGridWidth, projectData.chunkGridHeight, options,
-                                   rawCoords, projectData)) {
+    if (!AppendParsedLevelOrSlices(raw, projectData.chunkGridWidth, projectData.chunkGridHeight, options, rawCoords,
+                                   projectData)) {
       return false;
     }
   }

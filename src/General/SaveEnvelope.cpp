@@ -1,5 +1,6 @@
 #include "General/SaveEnvelope.h"
 
+#define ZLIB_CONST
 #include <zlib.h>
 
 #include <algorithm>
@@ -27,8 +28,9 @@ void SetError(std::string* outError, const std::string& msg) {
 }
 
 void AppendLe16(std::string& out, std::uint16_t v) {
-  out.push_back(static_cast<char>(v & 0xFFU));
-  out.push_back(static_cast<char>((v >> 8U) & 0xFFU));
+  const auto u = static_cast<unsigned int>(v);
+  out.push_back(static_cast<char>(u & 0xFFU));
+  out.push_back(static_cast<char>((u >> 8U) & 0xFFU));
 }
 
 void AppendLe32(std::string& out, std::uint32_t v) {
@@ -45,7 +47,7 @@ void AppendLe64(std::string& out, std::uint64_t v) {
 }
 
 std::uint16_t ReadLe16(const std::uint8_t* p) noexcept {
-  return static_cast<std::uint16_t>(static_cast<std::uint16_t>(p[0]) | (static_cast<std::uint16_t>(p[1]) << 8U));
+  return static_cast<std::uint16_t>(static_cast<unsigned int>(p[0]) | (static_cast<unsigned int>(p[1]) << 8U));
 }
 
 std::uint32_t ReadLe32(const std::uint8_t* p) noexcept {
@@ -145,7 +147,7 @@ bool DecompressZlib(const std::uint8_t* src, std::size_t srcSize, std::size_t ex
     strm.next_out = reinterpret_cast<Bytef*>(out.data());
     strm.avail_out = static_cast<uInt>(expectedSize);
   }
-  strm.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(src));
+  strm.next_in = reinterpret_cast<const Bytef*>(src);
   strm.avail_in = static_cast<uInt>(srcSize);
 
   const int rc = ::inflate(&strm, Z_FINISH);
@@ -188,7 +190,9 @@ SaveEnvelopeError ParseAndValidateHeaderPrefix(std::string_view bytes, SaveEnvel
     SetError(outError, "unsupported OCSV envelope version " + std::to_string(out.envelopeVersion));
     return SaveEnvelopeError::UnsupportedVersion;
   }
-  if ((out.flags & ~kSaveFlagKnownMask) != 0 || (out.flags & kSaveFlagEncrypted) != 0) {
+  const auto flags = static_cast<unsigned int>(out.flags);
+  if ((flags & ~static_cast<unsigned int>(kSaveFlagKnownMask)) != 0U ||
+      (flags & static_cast<unsigned int>(kSaveFlagEncrypted)) != 0U) {
     SetError(outError, "unsupported OCSV envelope flags");
     return SaveEnvelopeError::UnsupportedVersion;
   }

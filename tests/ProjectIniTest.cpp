@@ -10,21 +10,11 @@
 #include "TestHarness.h"
 
 using octarine::project::ProjectIni;
+using octarine::test::Check;
 
 namespace {
-int g_failures = 0;
-
-void Check(const bool cond, const std::string& what) {
-  if (cond) {
-    std::cout << "  ok   " << what << "\n";
-  } else {
-    std::cerr << "  FAIL " << what << "\n";
-    ++g_failures;
-  }
-}
-
 bool Contains(const std::vector<std::string>& v, const std::string& needle) {
-  return std::any_of(v.begin(), v.end(), [&](const std::string& s) { return s.find(needle) != std::string::npos; });
+  return std::ranges::any_of(v, [&](const std::string& s) { return s.find(needle) != std::string::npos; });
 }
 }  // namespace
 
@@ -114,5 +104,5 @@ OCTARINE_TEST_SUITE(ProjectIniTest) {
     Check(ini.ValidateForShipping().empty(), "valid reverse-DNS package_id accepted");
   }
 
-  return g_failures == 0 ? 0 : 1;
+  return octarine::test::Result();
 }

@@ -149,8 +149,10 @@ void UpdateUIElementCache(UIElementCache& cache, const Registry& registry, const
 }
 
 void RenderUIElementsTable(const UIElementCache& cache, const Registry& registry, DebugMenuRegistry& debugReg) {
-  if (!ImGui::BeginTable("##ui_elements_tbl", 4,
-                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY)) {
+  constexpr auto kElementsTableFlags = static_cast<ImGuiTableFlags>(static_cast<unsigned int>(ImGuiTableFlags_Borders) |
+                                                                    static_cast<unsigned int>(ImGuiTableFlags_RowBg) |
+                                                                    static_cast<unsigned int>(ImGuiTableFlags_ScrollY));
+  if (!ImGui::BeginTable("##ui_elements_tbl", 4, kElementsTableFlags)) {
     return;
   }
   ImGui::TableSetupColumn("Entity", ImGuiTableColumnFlags_WidthStretch);

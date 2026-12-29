@@ -56,6 +56,32 @@ class ArchetypeQuery {
   // Process matching entities serially via direct chunk-batched loops.
   template <typename Func>
   void ForEach(Func&& func) const {
+    auto&& f = std::forward<Func>(func);
+    ForEachImpl(f);
+  }
+
+  // Process matching chunks directly via contiguous typed component arrays.
+  // Supports void(size_t count, const Entity* entities, PtrT... ptrs) or void(size_t count, PtrT... ptrs).
+  template <typename Func>
+  void ForEachChunk(Func&& func) const {
+    auto&& f = std::forward<Func>(func);
+    ForEachChunkImpl(f);
+  }
+
+  static constexpr size_t kDefaultSerialBelowEntities = 8192;
+  static constexpr size_t kMaxParallelBatches = 64;
+
+  // Process matching entities in parallel across chunks.
+  // serialBelowEntities: threshold below which execution runs serially on the calling thread.
+  template <typename Func>
+  void ParallelForEach(Func&& func, const size_t serialBelowEntities = kDefaultSerialBelowEntities) const {
+    auto&& f = std::forward<Func>(func);
+    ParallelForEachImpl(f, serialBelowEntities);
+  }
+
+ private:
+  template <typename Func>
+  void ForEachImpl(Func& func) const {
     for (size_t a = 0; a < matching_archetypes_.size(); ++a) {
       auto* arch = matching_archetypes_[a];
       const auto& offsets = arch_component_offsets_[a];
@@ -67,10 +93,8 @@ class ArchetypeQuery {
     }
   }
 
-  // Process matching chunks directly via contiguous typed component arrays.
-  // Supports void(size_t count, const Entity* entities, PtrT... ptrs) or void(size_t count, PtrT... ptrs).
   template <typename Func>
-  void ForEachChunk(Func&& func) const {
+  void ForEachChunkImpl(Func& func) const {
     for (size_t a = 0; a < matching_archetypes_.size(); ++a) {
       auto* arch = matching_archetypes_[a];
       const auto& offsets = arch_component_offsets_[a];
@@ -78,7 +102,7 @@ class ArchetypeQuery {
         const size_t count = include_inactive_ ? arch->chunks_[c].GetEntityCount() : arch->chunks_[c].GetActiveCount();
         if (count == 0) continue;
         const auto arrays = ResolveChunkArrays(arch, offsets, c);
-        if constexpr (std::is_invocable_v<Func, size_t, const Entity*, Internal::resolve_pointer_t<TComponents>...>) {
+        if constexpr (std::is_invocable_v<Func&, size_t, const Entity*, Internal::resolve_pointer_t<TComponents>...>) {
           const Entity* entities = arch->chunks_[c].GetEntityArray();
           std::apply([&](auto*... ptrs) { func(count, entities, ptrs...); }, arrays);
         } else {
@@ -88,13 +112,8 @@ class ArchetypeQuery {
     }
   }
 
-  static constexpr size_t kDefaultSerialBelowEntities = 8192;
-  static constexpr size_t kMaxParallelBatches = 64;
-
-  // Process matching entities in parallel across chunks.
-  // serialBelowEntities: threshold below which execution runs serially on the calling thread.
   template <typename Func>
-  void ParallelForEach(Func&& func, const size_t serialBelowEntities = kDefaultSerialBelowEntities) const {
+  void ParallelForEachImpl(Func& func, const size_t serialBelowEntities) const {
     const size_t totalEntities = CollectChunkWork(chunk_work_scratch_);
     const auto& work = chunk_work_scratch_;
     if (work.empty()) return;
@@ -125,19 +144,19 @@ class ArchetypeQuery {
     BatchBarrier barrier(num_batches - 1);
     struct DispatchContext {
       const ArchetypeQuery* self;
-      const std::vector<ChunkWork>& work;
-      const std::array<BatchRange, kMaxParallelBatches>& batches;
-      BatchBarrier& barrier;
-      std::remove_reference_t<Func>& func;
-    } ctx{this, work, batches, barrier, func};
+      const std::vector<ChunkWork>* work;
+      const std::array<BatchRange, kMaxParallelBatches>* batches;
+      BatchBarrier* barrier;
+      Func* func;
+    } ctx{this, &work, &batches, &barrier, &func};
 
     ThreadPool::Instance().SubmitBatch(num_batches - 1, [&ctx](const size_t t) {
       return [&ctx, t] {
-        const auto [begin, end] = ctx.batches[t];
+        const auto [begin, end] = (*ctx.batches)[t];
         if (begin < end) {
-          ctx.self->ProcessChunks(ctx.work, begin, end, ctx.func);
+          ctx.self->ProcessChunks(*ctx.work, begin, end, *ctx.func);
         }
-        ctx.barrier.Signal();
+        ctx.barrier->Signal();
       };
     });
 
@@ -157,8 +176,6 @@ class ArchetypeQuery {
       std::rethrow_exception(inline_exception);
     }
   }
-
- private:
   struct ChunkWork {
     Archetype* archetype;
     const std::array<size_t, sizeof...(TComponents)>* offsets;
@@ -180,7 +197,7 @@ class ArchetypeQuery {
     explicit BatchBarrier(size_t count) : remaining(count) {}
 
     void Signal() {
-      std::lock_guard<std::mutex> lk(mutex);
+      const std::scoped_lock lk(mutex);
       if (--remaining == 0) {
         cv.notify_one();
       }

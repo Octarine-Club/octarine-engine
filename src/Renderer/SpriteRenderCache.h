@@ -84,8 +84,9 @@ class SpriteRenderCache {
 
   template <typename KeepPredicate>
   void SweepDead(KeepPredicate&& shouldKeep) {
+    auto&& pred = std::forward<KeepPredicate>(shouldKeep);
     for (Entry& e : entries_) {
-      if (e.entityId != kInvalidEntityID && !shouldKeep(Entity(e.entityId))) {
+      if (e.entityId != kInvalidEntityID && !pred(Entity(e.entityId))) {
         e = Entry{};
       }
     }

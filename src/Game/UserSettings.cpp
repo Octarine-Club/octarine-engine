@@ -48,7 +48,7 @@ void ApplyWindowModeAndDisplayKeys(UserSettings& s, const std::string& key, cons
   }
   if (key == "presentation_mode" || key == "presentationMode") {
     if (const auto parsed = ParsePresentationMode(val)) {
-      s.presentationMode = *parsed;
+      s.presentationMode = parsed;
     }
     return;
   }
@@ -126,7 +126,7 @@ void ApplyEngineKey(UserSettings& s, const std::string& key, const std::string& 
   }
   if (key == "presentation_mode" || key == "presentationMode") {
     if (const auto parsed = ParsePresentationMode(val)) {
-      s.presentationMode = *parsed;
+      s.presentationMode = parsed;
     }
     return;
   }
@@ -320,7 +320,7 @@ std::string GetSettingsFilePath(const std::string& saveDataPath) {
 }
 
 bool MatchesAnyKey(std::string_view key, std::initializer_list<std::string_view> candidates) {
-  return std::any_of(candidates.begin(), candidates.end(), [key](std::string_view c) { return key == c; });
+  return std::ranges::any_of(candidates, [key](std::string_view c) { return key == c; });
 }
 
 bool ResetBuiltInFullscreenAndPresentationKey(UserSettings& s, const std::string& key) {

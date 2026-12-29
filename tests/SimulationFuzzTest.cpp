@@ -121,8 +121,9 @@ void VerifySimRandomGoldenStream() {
       0x1.f80984p-1F, 0x1.5f46b8p-3F, 0x1.5ccp-10F,   0x1.5edc9ep-1F, 0x1.1176fap-1F,
   };
   constexpr std::array<float, 10> kExpectedSigned = {
-      0x1.4fd8p-2F,   0x1.0d018p+0F,   0x1.69d16p+0F,   0x1.21b7ccp+3F, -0x1.2dc6c8p+3F,
-      0x1.360be4p+3F, -0x1.a473ccp+2F, -0x1.3f2608p+3F, 0x1.da4f18p+1F, 0x1.5d4b8p-1F,
+      0x1.4fd8p-2F,   0x1.0d018p+0F,
+      0x1.69d16p+0F,  // NOLINT(modernize-use-std-numbers) -- golden mt19937 output literal happens to be near sqrt(2)
+      0x1.21b7ccp+3F, -0x1.2dc6c8p+3F, 0x1.360be4p+3F, -0x1.a473ccp+2F, -0x1.3f2608p+3F, 0x1.da4f18p+1F, 0x1.5d4b8p-1F,
   };
 
   sim_random::Seed(101);

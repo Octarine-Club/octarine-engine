@@ -8,6 +8,7 @@
 #include "Game/Game.h"
 #include "General/Logger.h"
 #include "Lua/Bindings/InputSystemLuaBinding.h"
+#include "Lua/Bindings/LuaBinding.h"
 #include "Lua/Bindings/RegisterAllBindings.h"
 #include "Lua/Modules/RegisterAllModules.h"
 #include "Systems/InputSystem.h"
@@ -183,6 +184,22 @@ void TestTilemapWorldCoordBoundsAndSafeOptionalInts(sol::state& lua) {
   Check(res.valid(), "tilemap queries and optional-integer Lua bindings handle NaN/Inf/huge floats without UB");
 }
 
+void TestSafeGetOptionalValueUsertype(sol::state& lua, Registry* registry) {
+  std::cout << "[Lua binding regression: SafeGetOptionalValue<Entity> with const T& default]\n";
+
+  const Entity fallback = registry->CreateEntity();
+  const Entity explicitTarget = registry->CreateEntity();
+
+  sol::table tbl = lua.create_table();
+  tbl["target"] = explicitTarget;
+
+  const auto gotPresent = LuaComponentHelpers::SafeGetOptionalValue<Entity>(tbl, "target", fallback);
+  const auto gotFallback = LuaComponentHelpers::SafeGetOptionalValue<Entity>(tbl, "missing", fallback);
+  Check(gotPresent == explicitTarget, "SafeGetOptionalValue<Entity> returns stored usertype value");
+  Check(gotFallback == fallback, "SafeGetOptionalValue<Entity> returns fallback default when key is absent");
+  registry->ValidateInvariants();
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(LuaBindingsFuzzRegressionTest) {
@@ -205,6 +222,7 @@ OCTARINE_TEST_SUITE(LuaBindingsFuzzRegressionTest) {
   TestTilemapFieldMapNonFiniteAndHugeNumbers(lua);
   TestLuaEntityLoaderCyclicAndMalformedTrees(lua, game.GetRegistry());
   TestTilemapWorldCoordBoundsAndSafeOptionalInts(lua);
+  TestSafeGetOptionalValueUsertype(lua, game.GetRegistry());
 
   return octarine::test::ReportSummary("LuaBindingsFuzzRegressionTest");
 }

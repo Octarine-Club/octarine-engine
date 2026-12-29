@@ -17,10 +17,10 @@ static constexpr size_t kSystemCommandBufferSize = 1024;
 static constexpr size_t kCollisionResponseParallelThreshold = 2048;
 
 // Per-system render command buffer capacity before falling back to mutexed overflow.
-static constexpr size_t kRenderCommandBufferSize = 256 * 1024;
+static constexpr size_t kRenderCommandBufferSize = size_t{256} * size_t{1024};
 
 // Pre-allocated RenderQueue slot capacity for lock-free atomic multi-producer writes.
-constexpr static size_t kInitialRenderQueueCapacity = 128 * 1024;
+constexpr static size_t kInitialRenderQueueCapacity = size_t{128} * size_t{1024};
 
 static constexpr int kDebugUIBaseLayer = 1000;
 

@@ -74,12 +74,12 @@ std::vector<unsigned char> MakeUnicodeRangeTestTtf(const std::uint16_t startCp, 
   constexpr std::size_t kStartCodeOffset = 0x124;
   constexpr std::size_t kIdDeltaOffset = 0x128;
   const auto idDelta = static_cast<std::uint16_t>(1u - startCp);
-  buf[kEndCodeOffset] = static_cast<unsigned char>((endCp >> 8u) & 0xFFu);
-  buf[kEndCodeOffset + 1] = static_cast<unsigned char>(endCp & 0xFFu);
-  buf[kStartCodeOffset] = static_cast<unsigned char>((startCp >> 8u) & 0xFFu);
-  buf[kStartCodeOffset + 1] = static_cast<unsigned char>(startCp & 0xFFu);
-  buf[kIdDeltaOffset] = static_cast<unsigned char>((idDelta >> 8u) & 0xFFu);
-  buf[kIdDeltaOffset + 1] = static_cast<unsigned char>(idDelta & 0xFFu);
+  buf[kEndCodeOffset] = static_cast<unsigned char>((static_cast<unsigned int>(endCp) >> 8U) & 0xFFU);
+  buf[kEndCodeOffset + 1] = static_cast<unsigned char>(endCp & 0xFFU);
+  buf[kStartCodeOffset] = static_cast<unsigned char>((static_cast<unsigned int>(startCp) >> 8U) & 0xFFU);
+  buf[kStartCodeOffset + 1] = static_cast<unsigned char>(startCp & 0xFFU);
+  buf[kIdDeltaOffset] = static_cast<unsigned char>((static_cast<unsigned int>(idDelta) >> 8U) & 0xFFU);
+  buf[kIdDeltaOffset + 1] = static_cast<unsigned char>(idDelta & 0xFFU);
   return buf;
 }
 
@@ -179,7 +179,7 @@ void TestGlyphAtlasUtf8AndScaledFallback(SDL_Renderer* sdlRenderer) {
     ttfOut.write(reinterpret_cast<const char*>(kMinimalTestTtf), sizeof(kMinimalTestTtf));
   }
   {
-    std::vector<unsigned char> pixels(8 * 8 * 4, 255);
+    std::vector<unsigned char> pixels(std::size_t{8} * 8U * 4U, 255);
     Check(stbi_write_png((tmpDir / "assets" / "atlases" / "base-16.atlas.png").string().c_str(), 8, 8, 4, pixels.data(),
                          32) != 0,
           "synthetic atlas PNG written");

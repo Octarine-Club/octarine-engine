@@ -156,23 +156,23 @@ CommandGeometry ClassifyParticleBatch(const ParticleBatchCommand& cmd) noexcept 
 CommandGeometry ClassifyCommand(const RenderKey& key, const float renderScale) noexcept {
   const bool hasCustomMaterial = (key.materialId != 0);
   switch (key.type) {
-    case SPRITE:
+    case RenderableType::SPRITE:
       return ClassifySprite(key.payload.sprite);
-    case SQUARE_PRIMITIVE:
+    case RenderableType::SQUARE_PRIMITIVE:
       return ClassifySquare(key.payload.square);
-    case TEXT:
+    case RenderableType::TEXT:
       return ClassifyText(key.payload.text);
-    case LINE_PRIMITIVE:
+    case RenderableType::LINE_PRIMITIVE:
       return ClassifyLine(key.payload.line, renderScale, hasCustomMaterial);
-    case CIRCLE_PRIMITIVE:
+    case RenderableType::CIRCLE_PRIMITIVE:
       return ClassifyCircle(key.payload.circle, renderScale, hasCustomMaterial);
-    case TRIANGLE_PRIMITIVE:
+    case RenderableType::TRIANGLE_PRIMITIVE:
       return ClassifyTriangle(key.payload.triangle, renderScale, hasCustomMaterial);
-    case CAPSULE_PRIMITIVE:
+    case RenderableType::CAPSULE_PRIMITIVE:
       return ClassifyCapsule(key.payload.capsule, renderScale, hasCustomMaterial);
-    case TILE_CHUNK:
+    case RenderableType::TILE_CHUNK:
       return ClassifyTileChunk(key.payload.tileChunk);
-    case PARTICLE_BATCH:
+    case RenderableType::PARTICLE_BATCH:
       return ClassifyParticleBatch(key.payload.particleBatch);
     default:
       return CommandGeometry{};

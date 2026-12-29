@@ -34,6 +34,21 @@ struct ProfilerSnapshot {
   std::vector<float> updateMsHistory{};
 };
 
+enum class ProfilerSortColumn : std::uint8_t {
+  Order = 0,
+  Name = 1,
+  LastUs = 2,
+  AvgUs = 3,
+  P95Us = 4,
+  PeakUs = 5,
+  ShareOfUpdate = 6,
+};
+
+// Sorts `indices` (each indexing into `systems`) deterministically by `column` and `ascending`,
+// breaking all ties by SystemTimingStats::orderIndex (then index) and handling NaN safely.
+void SortProfilerSystemIndices(const std::vector<SystemTimingStats>& systems, std::vector<std::size_t>& indices,
+                               ProfilerSortColumn column, bool ascending);
+
 class SystemProfilerTracker {
  public:
   static constexpr std::size_t kDefaultSampleWindow = 120;

@@ -11,6 +11,7 @@
 #include <fstream>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "AssetManager/AssetManager.h"
@@ -502,7 +503,7 @@ void TestMaterialPlanPropertyBatchAndErrorPaths() {
   MaterialUniformBuffer hugeBuf{};
   hugeBuf.size = 512U;
   MaterialPlanInput hugeUniformIn = baseIn;
-  hugeUniformIn.extraSamplers = extraSamplers;
+  hugeUniformIn.extraSamplers = std::move(extraSamplers);
   hugeUniformIn.uniforms = &hugeBuf;
   Check(BuildMaterialPlan(hugeUniformIn).status == MaterialPlanStatus::UniformBlockTooLarge,
         "BuildMaterialPlan rejects uniform buffer > 256 bytes");

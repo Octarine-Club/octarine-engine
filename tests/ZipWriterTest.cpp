@@ -1,3 +1,4 @@
+#define ZLIB_CONST
 #include <zlib.h>
 
 #include <cstdint>
@@ -30,7 +31,7 @@ struct ParsedZipEntry {
 };
 
 std::uint16_t ReadLe16(const std::uint8_t* p) noexcept {
-  return static_cast<std::uint16_t>(static_cast<std::uint16_t>(p[0]) | (static_cast<std::uint16_t>(p[1]) << 8U));
+  return static_cast<std::uint16_t>(static_cast<unsigned int>(p[0]) | (static_cast<unsigned int>(p[1]) << 8U));
 }
 
 std::uint32_t ReadLe32(const std::uint8_t* p) noexcept {
@@ -49,7 +50,7 @@ bool InflateRaw(const std::uint8_t* src, std::size_t srcSize, std::size_t expect
     return false;
   }
   out.resize(expectedSize);
-  strm.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(src));
+  strm.next_in = reinterpret_cast<const Bytef*>(src);
   strm.avail_in = static_cast<uInt>(srcSize);
   strm.next_out = reinterpret_cast<Bytef*>(out.data());
   strm.avail_out = static_cast<uInt>(expectedSize);

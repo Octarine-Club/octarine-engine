@@ -14,14 +14,14 @@ struct LuaBinding<AudioSourceComponent> {
     const auto t = data.as<sol::table>();
     using namespace LuaComponentHelpers;
     const std::string clipId = t["clip_id"].get<std::string>();
-    const float volume = SafeGetOptionalValue<float>(t, "volume", 1.0f);
-    const float pitch = SafeGetOptionalValue<float>(t, "pitch", 1.0f);
+    const auto volume = SafeGetOptionalValue<float>(t, "volume", 1.0f);
+    const auto pitch = SafeGetOptionalValue<float>(t, "pitch", 1.0f);
     const bool loop = SafeGetOptionalValue<bool>(t, "loop", false);
     const bool playOnSpawn = SafeGetOptionalValue<bool>(t, "play_on_spawn", true);
     const bool despawnOnFinish = SafeGetOptionalValue<bool>(t, "despawn_on_finish", false);
     const bool spatial = SafeGetOptionalValue<bool>(t, "spatial", false);
-    const float minDistance = SafeGetOptionalValue<float>(t, "min_distance", 50.0f);
-    const float maxDistance = SafeGetOptionalValue<float>(t, "max_distance", 1000.0f);
+    const auto minDistance = SafeGetOptionalValue<float>(t, "min_distance", 50.0f);
+    const auto maxDistance = SafeGetOptionalValue<float>(t, "max_distance", 1000.0f);
     const bool doppler = SafeGetOptionalValue<bool>(t, "doppler", false);
     const bool stopRequested = SafeGetOptionalValue<bool>(t, "stop_requested", false);
     return AudioSourceComponent(clipId, volume, pitch, loop, playOnSpawn, despawnOnFinish, spatial, minDistance,

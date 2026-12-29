@@ -54,10 +54,8 @@ using octarine::tilemap::TileLayerMesh;
 using octarine::tilemap::TilemapBuilder;
 using octarine::tilemap::TilemapData;
 using octarine::tilemap::TilemapLoadOptions;
-using octarine::tilemap::TilemapParseOptions;
 using octarine::tilemap::TileQuadDesc;
 using octarine::tilemap::TilesetDesc;
-using octarine::tilemap::YSortTileCmd;
 
 namespace {
 

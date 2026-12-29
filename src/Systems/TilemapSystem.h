@@ -137,7 +137,7 @@ class TilemapSystem {
   [[nodiscard]] const octarine::tilemap::ChunkTemplate* FindTemplateById(const std::string& templateId) const noexcept;
 
   // Consumed prop tracking per (chunkX, chunkY) coordinate.
-  void MarkPropConsumed(int32_t chunkX, int32_t chunkY, uint32_t propIndex) noexcept;
+  void MarkPropConsumed(int32_t chunkX, int32_t chunkY, uint32_t propIndex);
   [[nodiscard]] bool IsPropConsumed(int32_t chunkX, int32_t chunkY, uint32_t propIndex) const noexcept;
   void ClearConsumedProps() noexcept { consumed_props_.clear(); }
 

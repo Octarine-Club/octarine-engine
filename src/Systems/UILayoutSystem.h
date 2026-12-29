@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -274,114 +275,31 @@ class UILayoutSystem {
     return 0.0f;
   }
 
-  // Recursive measurement of fixed-column grid cross axis during intrinsic auto-sizing.
-  // NOLINTNEXTLINE(misc-no-recursion)
-  float MeasureGridColumnsCross(Registry* registry, const Entity entity, const UIFlexComponent& flex, const bool isRow,
-                                size_t& outVisCount) const {
-    const auto cols = static_cast<size_t>(std::max<std::uint16_t>(1, flex.columns));
-    float totalCross = 0.0f;
-    float lineMax = 0.0f;
+  enum class IntrinsicMeasureMode : std::uint8_t {
+    FlexLinear = 0,
+    FlexGridCross = 1,
+    FlexWrappedCross = 2,
+  };
+
+  struct IntrinsicMeasureFrame {
+    size_t childBegin = 0;
+    size_t childEnd = 0;
+    size_t childCursor = 0;
     size_t colIdx = 0;
     size_t lines = 0;
-    outVisCount = 0;
-    registry->ForEachChild(entity, [&](const Entity child) {
-      if (!IsEntityVisible(registry, child) || IsOverlayPortal(registry, child)) return;
-      ++outVisCount;
-      const float cCross = MeasureNodeNaturalAxis(registry, child, !isRow) + MarginCross(registry, child, isRow);
-      lineMax = std::max(lineMax, cCross);
-      ++colIdx;
-      if (colIdx == cols) {
-        totalCross += lineMax;
-        ++lines;
-        lineMax = 0.0f;
-        colIdx = 0;
-      }
-    });
-    if (colIdx > 0) {
-      totalCross += lineMax;
-      ++lines;
-    }
-    if (lines > 1) totalCross += flex.EffectiveCrossGap() * static_cast<float>(lines - 1);
-    return totalCross;
-  }
-
-  // Recursive traversal over shallow UI element trees during intrinsic auto-sizing.
-  // NOLINTNEXTLINE(misc-no-recursion)
-  float MeasureWrappedCrossIntrinsic(Registry* registry, const Entity entity, const UIFlexComponent& flex,
-                                     const bool isRow, size_t& outVisCount) const {
-    if (flex.columns > 0) {
-      return MeasureGridColumnsCross(registry, entity, flex, isRow, outVisCount);
-    }
-
-    const float crossGap = flex.EffectiveCrossGap();
-    const float availMain = ResolveWrapContainerMain(registry, entity, flex, isRow);
-    float totalCross = 0.0f;
-    float curMain = 0.0f;
-    float lineMaxCross = 0.0f;
-    size_t lines = 0;
-    outVisCount = 0;
-    registry->ForEachChild(entity, [&](const Entity child) {
-      if (!IsEntityVisible(registry, child) || IsOverlayPortal(registry, child)) return;
-      ++outVisCount;
-      const float cMain = MeasureNodeNaturalAxis(registry, child, isRow) + MarginMain(registry, child, isRow);
-      const float cCross = MeasureNodeNaturalAxis(registry, child, !isRow) + MarginCross(registry, child, isRow);
-      const float needed = (curMain > 0.0f) ? (curMain + flex.gap + cMain) : cMain;
-      if (availMain > 0.0f && curMain > 0.0f && needed > availMain) {
-        totalCross += lineMaxCross;
-        ++lines;
-        curMain = cMain;
-        lineMaxCross = cCross;
-      } else {
-        curMain = needed;
-        lineMaxCross = std::max(lineMaxCross, cCross);
-      }
-    });
-    if (outVisCount == 0) return 0.0f;
-    if (lineMaxCross > 0.0f || curMain > 0.0f) {
-      totalCross += lineMaxCross;
-      ++lines;
-    }
-    if (lines > 1) totalCross += crossGap * static_cast<float>(lines - 1);
-    return totalCross;
-  }
-
-  // Recursive measurement of flex container children along either the main or cross axis.
-  // NOLINTNEXTLINE(misc-no-recursion)
-  float MeasureFlexChildrenIntrinsic(Registry* registry, const Entity entity, const UIFlexComponent& flex,
-                                     const bool isHorizontal, size_t& outVisCount) const {
-    const bool isRow = (flex.direction == FlexDirection::Row);
-    const bool sameAxis = (isRow == isHorizontal);
-    if (!sameAxis && (flex.wrap || flex.columns > 0)) {
-      return MeasureWrappedCrossIntrinsic(registry, entity, flex, isRow, outVisCount);
-    }
-    outVisCount = 0;
-    float accum = 0.0f;
-    registry->ForEachChild(entity, [&](const Entity child) {
-      if (!IsEntityVisible(registry, child) || IsOverlayPortal(registry, child)) return;
-      ++outVisCount;
-      const float childSize =
-          MeasureNodeNaturalAxis(registry, child, isHorizontal) + MarginMain(registry, child, isHorizontal);
-      accum = sameAxis ? (accum + childSize) : std::max(accum, childSize);
-    });
-    if (sameAxis && outVisCount > 1) {
-      accum += flex.gap * static_cast<float>(outVisCount - 1);
-    }
-    return accum;
-  }
-
-  // Recursive intrinsic content measurement for auto-sized UI nodes.
-  // NOLINTNEXTLINE(misc-no-recursion)
-  float MeasureIntrinsicAxis(Registry* registry, const Entity entity, const bool isHorizontal) const {
+    UIFlexComponent flex{};
     float pad = 0.0f;
-    if (registry->HasComponent<UIFlexComponent>(entity)) {
-      const auto flex = ScaledFlex(registry->GetComponent<UIFlexComponent>(entity), ui_scale_);
-      pad = isHorizontal ? (flex.paddingLeft + flex.paddingRight) : (flex.paddingTop + flex.paddingBottom);
-      size_t visCount = 0;
-      const float childrenSize = MeasureFlexChildrenIntrinsic(registry, entity, flex, isHorizontal, visCount);
-      if (visCount > 0) return childrenSize + pad;
-    }
-    return MeasureLeafIntrinsicAxis(registry, entity, isHorizontal) + pad;
-  }
+    float accum = 0.0f;
+    float curMain = 0.0f;
+    float lineMax = 0.0f;
+    float pendingMain = 0.0f;
+    float availMain = 0.0f;
+    IntrinsicMeasureMode mode = IntrinsicMeasureMode::FlexLinear;
+    bool isHorizontal = false;
+    bool isRow = false;
+    bool sameAxis = false;
+    bool waitingSecondAxis = false;
+  };
 
   float LegacyFixedAxisSize(Registry* registry, const Entity entity, const bool isHorizontal) const {
     if (registry->HasComponent<UIAnchorComponent>(entity)) {
@@ -398,9 +316,8 @@ class UILayoutSystem {
     return 0.0f;
   }
 
-  // Recursive natural size resolution falling back to MeasureIntrinsicAxis when no explicit size is set.
-  // NOLINTNEXTLINE(misc-no-recursion)
-  float MeasureNodeNaturalAxis(Registry* registry, const Entity entity, const bool isHorizontal) const {
+  std::optional<float> TryMeasureExplicitNodeAxis(Registry* registry, const Entity entity,
+                                                  const bool isHorizontal) const {
     if (registry->HasComponent<UILayoutBoxComponent>(entity)) {
       const auto box = ScaledBox(registry->GetComponent<UILayoutBoxComponent>(entity), ui_scale_);
       const UIUnit unit = isHorizontal ? box.widthUnit : box.heightUnit;
@@ -409,6 +326,181 @@ class UILayoutSystem {
     }
     const float legacy = LegacyFixedAxisSize(registry, entity, isHorizontal);
     if (legacy > 0.0f) return legacy;
+    return std::nullopt;
+  }
+
+  static bool ResolveChildMeasureAxis(const IntrinsicMeasureFrame& frame) {
+    if (frame.mode == IntrinsicMeasureMode::FlexGridCross) {
+      return !frame.isRow;
+    }
+    if (frame.mode == IntrinsicMeasureMode::FlexWrappedCross) {
+      return frame.waitingSecondAxis ? !frame.isRow : frame.isRow;
+    }
+    return frame.isHorizontal;
+  }
+
+  bool PushIntrinsicFrameOrResolve(Registry* registry, const Entity entity, const bool isHorizontal,
+                                   float& outImmediate) const {
+    if (!registry->HasComponent<UIFlexComponent>(entity)) {
+      outImmediate = MeasureLeafIntrinsicAxis(registry, entity, isHorizontal);
+      return true;
+    }
+    const auto flex = ScaledFlex(registry->GetComponent<UIFlexComponent>(entity), ui_scale_);
+    const float pad = isHorizontal ? (flex.paddingLeft + flex.paddingRight) : (flex.paddingTop + flex.paddingBottom);
+    const size_t childBegin = measure_children_scratch_.size();
+    registry->ForEachChild(entity, [&](const Entity child) {
+      if (IsEntityVisible(registry, child) && !IsOverlayPortal(registry, child)) {
+        measure_children_scratch_.push_back(child);
+      }
+    });
+    const size_t childEnd = measure_children_scratch_.size();
+    if (childBegin == childEnd) {
+      outImmediate = MeasureLeafIntrinsicAxis(registry, entity, isHorizontal) + pad;
+      return true;
+    }
+
+    IntrinsicMeasureFrame frame{};
+    frame.childBegin = childBegin;
+    frame.childEnd = childEnd;
+    frame.childCursor = childBegin;
+    frame.flex = flex;
+    frame.pad = pad;
+    frame.isHorizontal = isHorizontal;
+    frame.isRow = (flex.direction == FlexDirection::Row);
+    frame.sameAxis = (frame.isRow == isHorizontal);
+    if (!frame.sameAxis && flex.columns > 0) {
+      frame.mode = IntrinsicMeasureMode::FlexGridCross;
+    } else if (!frame.sameAxis && flex.wrap) {
+      frame.mode = IntrinsicMeasureMode::FlexWrappedCross;
+      frame.availMain = ResolveWrapContainerMain(registry, entity, flex, frame.isRow);
+    } else {
+      frame.mode = IntrinsicMeasureMode::FlexLinear;
+    }
+    measure_stack_scratch_.push_back(frame);
+    return false;
+  }
+
+  void ConsumeGridChildMeasurement(Registry* registry, IntrinsicMeasureFrame& frame, const Entity child,
+                                   const float childNatural) const {
+    const auto cols = static_cast<size_t>(std::max<std::uint16_t>(1, frame.flex.columns));
+    const float cCross = childNatural + MarginCross(registry, child, frame.isRow);
+    frame.lineMax = std::max(frame.lineMax, cCross);
+    ++frame.colIdx;
+    if (frame.colIdx == cols) {
+      frame.accum += frame.lineMax;
+      ++frame.lines;
+      frame.lineMax = 0.0f;
+      frame.colIdx = 0;
+    }
+    ++frame.childCursor;
+  }
+
+  void ConsumeWrappedChildMeasurement(Registry* registry, IntrinsicMeasureFrame& frame, const Entity child,
+                                      const float childNatural) const {
+    if (!frame.waitingSecondAxis) {
+      frame.pendingMain = childNatural + MarginMain(registry, child, frame.isRow);
+      frame.waitingSecondAxis = true;
+      return;
+    }
+    const float cMain = frame.pendingMain;
+    const float cCross = childNatural + MarginCross(registry, child, frame.isRow);
+    const float needed = (frame.curMain > 0.0f) ? (frame.curMain + frame.flex.gap + cMain) : cMain;
+    if (frame.availMain > 0.0f && frame.curMain > 0.0f && needed > frame.availMain) {
+      frame.accum += frame.lineMax;
+      ++frame.lines;
+      frame.curMain = cMain;
+      frame.lineMax = cCross;
+    } else {
+      frame.curMain = needed;
+      frame.lineMax = std::max(frame.lineMax, cCross);
+    }
+    frame.waitingSecondAxis = false;
+    ++frame.childCursor;
+  }
+
+  void ConsumeChildMeasurement(Registry* registry, IntrinsicMeasureFrame& frame, const float childNatural) const {
+    const Entity child = measure_children_scratch_[frame.childCursor];
+    if (frame.mode == IntrinsicMeasureMode::FlexGridCross) {
+      ConsumeGridChildMeasurement(registry, frame, child, childNatural);
+      return;
+    }
+    if (frame.mode == IntrinsicMeasureMode::FlexWrappedCross) {
+      ConsumeWrappedChildMeasurement(registry, frame, child, childNatural);
+      return;
+    }
+    const float childSize = childNatural + MarginMain(registry, child, frame.isHorizontal);
+    frame.accum = frame.sameAxis ? (frame.accum + childSize) : std::max(frame.accum, childSize);
+    ++frame.childCursor;
+  }
+
+  static float FinalizeIntrinsicFrame(const IntrinsicMeasureFrame& frame) {
+    const size_t visCount = frame.childEnd - frame.childBegin;
+    if (frame.mode == IntrinsicMeasureMode::FlexLinear) {
+      float total = frame.accum;
+      if (frame.sameAxis && visCount > 1) {
+        total += frame.flex.gap * static_cast<float>(visCount - 1);
+      }
+      return total + frame.pad;
+    }
+    float totalCross = frame.accum;
+    size_t lines = frame.lines;
+    const bool hasOpenLine = (frame.mode == IntrinsicMeasureMode::FlexGridCross)
+                                 ? (frame.colIdx > 0)
+                                 : (frame.lineMax > 0.0f || frame.curMain > 0.0f);
+    if (hasOpenLine) {
+      totalCross += frame.lineMax;
+      ++lines;
+    }
+    if (lines > 1) {
+      totalCross += frame.flex.EffectiveCrossGap() * static_cast<float>(lines - 1);
+    }
+    return totalCross + frame.pad;
+  }
+
+  // Iterative post-order intrinsic content measurement for auto-sized UI subtrees.
+  float MeasureIntrinsicAxis(Registry* registry, const Entity entity, const bool isHorizontal) const {
+    measure_stack_scratch_.clear();
+    measure_children_scratch_.clear();
+
+    float rootResult = 0.0f;
+    if (PushIntrinsicFrameOrResolve(registry, entity, isHorizontal, rootResult)) {
+      return rootResult;
+    }
+
+    while (!measure_stack_scratch_.empty()) {
+      IntrinsicMeasureFrame& top = measure_stack_scratch_.back();
+      if (top.childCursor >= top.childEnd) {
+        const float finishedValue = FinalizeIntrinsicFrame(top);
+        measure_children_scratch_.resize(top.childBegin);
+        measure_stack_scratch_.pop_back();
+        if (measure_stack_scratch_.empty()) {
+          return finishedValue;
+        }
+        ConsumeChildMeasurement(registry, measure_stack_scratch_.back(), finishedValue);
+        continue;
+      }
+
+      const Entity child = measure_children_scratch_[top.childCursor];
+      const bool childAxis = ResolveChildMeasureAxis(top);
+      if (const auto explicitSize = TryMeasureExplicitNodeAxis(registry, child, childAxis); explicitSize.has_value()) {
+        ConsumeChildMeasurement(registry, top, *explicitSize);
+        continue;
+      }
+
+      float immediateVal = 0.0f;
+      if (PushIntrinsicFrameOrResolve(registry, child, childAxis, immediateVal)) {
+        ConsumeChildMeasurement(registry, measure_stack_scratch_.back(), immediateVal);
+      }
+    }
+    return 0.0f;
+  }
+
+  // Natural size resolution falling back to iterative MeasureIntrinsicAxis when no explicit size is set.
+  float MeasureNodeNaturalAxis(Registry* registry, const Entity entity, const bool isHorizontal) const {
+    if (const auto explicitSize = TryMeasureExplicitNodeAxis(registry, entity, isHorizontal);
+        explicitSize.has_value()) {
+      return *explicitSize;
+    }
     return MeasureIntrinsicAxis(registry, entity, isHorizontal);
   }
 
@@ -1028,6 +1120,8 @@ class UILayoutSystem {
   mutable std::vector<std::pair<Entity, UIOverlayPortalComponent>> portals_scratch_{};
   mutable std::vector<std::pair<Entity, UIRectComponent>> pending_scratch_{};
   mutable std::vector<Entity> hidden_stack_scratch_{};
+  mutable std::vector<IntrinsicMeasureFrame> measure_stack_scratch_{};
+  mutable std::vector<Entity> measure_children_scratch_{};
   mutable std::vector<Entity> flex_children_scratch_{};
   mutable std::vector<float> flex_sizes_scratch_{};
   mutable std::vector<float> flex_weights_scratch_{};

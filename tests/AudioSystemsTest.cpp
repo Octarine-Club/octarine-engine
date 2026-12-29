@@ -1,11 +1,13 @@
 #include <SDL3/SDL.h>
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <glm/glm.hpp>
 #include <limits>
+#include <numbers>
 #include <sol/sol.hpp>
 #include <string>
 #include <string_view>
@@ -40,6 +42,12 @@ using octarine::test::Check;
 using octarine::test::CheckEq;
 
 namespace {
+
+struct DummyTrackSlot {
+  std::max_align_t storage{};
+};
+
+MIX_Track* AsDummyTrack(DummyTrackSlot& slot) noexcept { return reinterpret_cast<MIX_Track*>(&slot); }
 
 void TestUpdateListenerTransformSystem() {
   Registry registry;
@@ -205,8 +213,10 @@ void TestAudioTrackCacheGenerationAndVoiceLimits() {
   AudioTrackCache trackCache;
 
   const Entity gen0 = registry.CreateEntity();
-  auto* trackA = reinterpret_cast<MIX_Track*>(static_cast<std::uintptr_t>(0xCAFE));
-  auto* trackB = reinterpret_cast<MIX_Track*>(static_cast<std::uintptr_t>(0xBEEF));
+  DummyTrackSlot dummyTrackA{};
+  DummyTrackSlot dummyTrackB{};
+  MIX_Track* trackA = AsDummyTrack(dummyTrackA);
+  MIX_Track* trackB = AsDummyTrack(dummyTrackB);
   trackCache.Store(gen0, trackA, 1U);
   Check(trackCache.Track(gen0) == trackA, "AudioTrackCache finds track stored for generation-0 entity");
 
@@ -263,9 +273,12 @@ void TestAudioPlayEventPitchAndTrackPruning() {
     stoppedGen = entry.generation;
   });
 
-  auto* trackA = reinterpret_cast<MIX_Track*>(static_cast<std::uintptr_t>(0x1111));
-  auto* trackB = reinterpret_cast<MIX_Track*>(static_cast<std::uintptr_t>(0x2222));
-  auto* trackC = reinterpret_cast<MIX_Track*>(static_cast<std::uintptr_t>(0x3333));
+  DummyTrackSlot dummyTrackA{};
+  DummyTrackSlot dummyTrackB{};
+  DummyTrackSlot dummyTrackC{};
+  MIX_Track* trackA = AsDummyTrack(dummyTrackA);
+  MIX_Track* trackB = AsDummyTrack(dummyTrackB);
+  MIX_Track* trackC = AsDummyTrack(dummyTrackC);
 
   const Entity aliveEmitter = registry.CreateEntity();
   registry.AddComponent(aliveEmitter, AudioSourceComponent("bgm_gameplay", 0.75F, 1.0F, true));
@@ -508,7 +521,7 @@ void WriteSyntheticSineWav(const std::filesystem::path& wavPath, const std::uint
   writeU32(dataBytes);
   for (std::uint32_t i = 0; i < numSamples; ++i) {
     const double t = static_cast<double>(i) / static_cast<double>(sampleRate);
-    const double v = amplitude * std::sin(2.0 * 3.14159265358979323846 * 1000.0 * t);
+    const double v = amplitude * std::sin(2.0 * std::numbers::pi * 1000.0 * t);
     const auto s = static_cast<std::int16_t>(std::lrint(std::clamp(v, -1.0, 1.0) * 32767.0));
     out.write(reinterpret_cast<const char*>(&s), 2);
   }
@@ -525,15 +538,15 @@ std::vector<std::uint8_t> DecodeBase64(const std::string_view input) {
   };
   std::vector<std::uint8_t> out;
   out.reserve((input.size() * 3U) / 4U);
-  int acc = 0;
+  std::uint32_t acc = 0U;
   int bits = -8;
   for (const char ch : input) {
     const int d = val(static_cast<unsigned char>(ch));
     if (d < 0) continue;
-    acc = (acc << 6) + d;
+    acc = (acc << 6U) | static_cast<std::uint32_t>(d);
     bits += 6;
     if (bits >= 0) {
-      out.push_back(static_cast<std::uint8_t>((acc >> bits) & 0xFF));
+      out.push_back(static_cast<std::uint8_t>((acc >> static_cast<unsigned int>(bits)) & 0xFFU));
       bits -= 8;
     }
   }
@@ -700,6 +713,16 @@ void TestMultiBusMixerAndSpatialPreservation() {
     Check(std::abs(audio.GetBusVolume(AudioBus::Music) - 0.6F) < 1e-4F, "FadeBus reaches midpoint at half duration");
     audio.UpdateMixer(0.6F);
     Check(std::abs(audio.GetBusVolume(AudioBus::Music) - 0.2F) < 1e-4F, "FadeBus clamps to target at completion");
+
+    // Bus name parsing (zero-alloc ASCII case-insensitive lookup).
+    Check(AudioSystem::ParseBusName("master") == AudioBus::Master, "ParseBusName parses lowercase master");
+    Check(AudioSystem::ParseBusName("MUSIC") == AudioBus::Music, "ParseBusName parses uppercase MUSIC");
+    Check(AudioSystem::ParseBusName("SfX") == AudioBus::Sfx, "ParseBusName parses mixed-case SfX");
+    Check(AudioSystem::ParseBusName("Ambience") == AudioBus::Ambience, "ParseBusName parses Ambience");
+    Check(AudioSystem::ParseBusName("uI") == AudioBus::Ui, "ParseBusName parses uI");
+    Check(!AudioSystem::ParseBusName("").has_value(), "ParseBusName rejects empty string");
+    Check(!AudioSystem::ParseBusName("unknown").has_value(), "ParseBusName rejects unknown bus");
+    Check(!AudioSystem::ParseBusName("music ").has_value(), "ParseBusName rejects trailing whitespace");
 
     audio.Shutdown();
   }

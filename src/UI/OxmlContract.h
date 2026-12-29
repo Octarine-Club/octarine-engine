@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -8,7 +9,7 @@
 
 #include "UI/OxmlParser.h"
 
-enum class ContractFieldType {
+enum class ContractFieldType : std::uint8_t {
   Unknown,
   String,
   Boolean,

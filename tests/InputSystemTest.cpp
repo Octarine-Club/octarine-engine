@@ -1,5 +1,6 @@
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -369,8 +370,7 @@ void TestExplicitDeviceBindingsAndQuery() {
   inputSystem.UnbindActionKeys("raise");
   Check(inputSystem.GetActionKeyBindings("raise").empty(), "UnbindActionKeys clears key bindings");
   const auto remaining = inputSystem.GetBoundActions();
-  Check(std::find(remaining.begin(), remaining.end(), "raise") == remaining.end(),
-        "Empty action 'raise' removed from GetBoundActions");
+  Check(std::ranges::find(remaining, "raise") == remaining.end(), "Empty action 'raise' removed from GetBoundActions");
 
   sol::state lua;
   lua.open_libraries(sol::lib::base);

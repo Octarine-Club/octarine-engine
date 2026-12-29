@@ -22,8 +22,7 @@ std::string_view Trim(std::string_view sv) {
 
 std::string ToLower(std::string_view sv) {
   std::string out(sv);
-  std::transform(out.begin(), out.end(), out.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  std::ranges::transform(out, out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return out;
 }
 
@@ -38,7 +37,7 @@ bool ParseHexByte(char hi, char lo, uint8_t& out) {
   const int h = HexDigit(hi);
   const int l = HexDigit(lo);
   if (h < 0 || l < 0) return false;
-  out = static_cast<uint8_t>((h << 4) | l);
+  out = static_cast<uint8_t>((static_cast<unsigned int>(h) << 4U) | static_cast<unsigned int>(l));
   return true;
 }
 
@@ -369,7 +368,7 @@ bool OssSelector::MatchesElement(std::string_view elemTag, const std::vector<std
   if (!className.empty()) {
     for (const std::string_view reqCls : SplitByChar(className, '.')) {
       if (reqCls.empty()) continue;
-      if (std::find(elemClasses.begin(), elemClasses.end(), reqCls) == elemClasses.end()) {
+      if (std::ranges::find(elemClasses, reqCls) == elemClasses.end()) {
         return false;
       }
     }
@@ -439,7 +438,7 @@ OssResolvedStyle OssStylesheet::Resolve(std::string_view tag, const std::vector<
     }
   }
 
-  std::sort(matched.begin(), matched.end(), [](const MatchedRule& a, const MatchedRule& b) {
+  std::ranges::sort(matched, [](const MatchedRule& a, const MatchedRule& b) {
     if (a.specificity != b.specificity) return a.specificity < b.specificity;
     return a.order < b.order;
   });
@@ -608,7 +607,7 @@ bool OssParser::ParseDimension(std::string_view str, float& outValue, UIUnit& ou
     outUnit = UIUnit::Auto;
     return true;
   }
-  if (lower.ends_with("%")) {
+  if (lower.ends_with('%')) {
     float v = 0.0f;
     if (!ParseFloat(std::string_view(lower).substr(0, lower.size() - 1), v)) return false;
     outValue = v;

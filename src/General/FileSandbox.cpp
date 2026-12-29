@@ -126,11 +126,11 @@ void FsyncParentDirectoryBestEffort(const std::filesystem::path& target, const c
   (void)opLabel;
 #else
   const std::filesystem::path parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
-  int flags = O_RDONLY;
+  auto flags = static_cast<unsigned int>(O_RDONLY);
 #ifdef O_DIRECTORY
-  flags |= O_DIRECTORY;
+  flags |= static_cast<unsigned int>(O_DIRECTORY);
 #endif
-  const int dirFd = ::open(parent.c_str(), flags);
+  const int dirFd = ::open(parent.c_str(), static_cast<int>(flags));
   if (dirFd < 0) {
     if (errno != EACCES && errno != EINVAL && errno != ENOTSUP && errno != EPERM) {
       Logger::Warn(std::string(opLabel) + ": failed to open parent dir for fsync (" + octarine::PathToUtf8(parent) +
@@ -242,7 +242,7 @@ void PruneNumberedBackupsAbove(const std::filesystem::path& target, int keepCoun
   for (const auto& entry : std::filesystem::directory_iterator(parent, ec)) {
     if (entry.is_directory(ec)) continue;
     const std::string fname = octarine::PathToUtf8(entry.path().filename());
-    if (fname.size() <= prefix.size() || fname.compare(0, prefix.size(), prefix) != 0) {
+    if (fname.size() <= prefix.size() || !fname.starts_with(prefix)) {
       continue;
     }
     int idx = 0;
@@ -458,7 +458,7 @@ std::vector<std::string> GetBackupPaths(const std::string& fullPath) {
   for (const auto& entry : std::filesystem::directory_iterator(parent, ec)) {
     if (entry.is_directory(ec)) continue;
     const std::string fname = octarine::PathToUtf8(entry.path().filename());
-    if (fname.size() <= prefix.size() || fname.compare(0, prefix.size(), prefix) != 0) {
+    if (fname.size() <= prefix.size() || !fname.starts_with(prefix)) {
       continue;
     }
     int idx = 0;
@@ -466,7 +466,7 @@ std::vector<std::string> GetBackupPaths(const std::string& fullPath) {
       numbered.emplace_back(idx, octarine::PathToUtf8(entry.path()));
     }
   }
-  std::sort(numbered.begin(), numbered.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::ranges::sort(numbered, [](const auto& a, const auto& b) { return a.first < b.first; });
   for (auto& item : numbered) {
     result.push_back(std::move(item.second));
   }

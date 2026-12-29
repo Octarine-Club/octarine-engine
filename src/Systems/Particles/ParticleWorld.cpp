@@ -326,28 +326,23 @@ void ParticleWorld::AllocateArenas(const std::uint32_t maxBlocks, const std::uin
   headers_.assign(maxBlockCount_, BlockHeader{});
   blockRemovedCounts_.assign(maxBlockCount_, 0U);
 
-  freeBlocks_.clear();
-  freeBlocks_.reserve(maxBlockCount_);
+  freeBlocks_.ResetCapacity(maxBlockCount_);
   for (std::uint32_t i = maxBlockCount_; i > 0U; --i) {
     freeBlocks_.push_back(static_cast<std::uint16_t>(i - 1U));
   }
 
-  freeHeightBlocks_.clear();
-  freeHeightBlocks_.reserve(maxHeightBlockCount_);
+  freeHeightBlocks_.ResetCapacity(maxHeightBlockCount_);
   for (std::uint32_t i = maxHeightBlockCount_; i > 0U; --i) {
     freeHeightBlocks_.push_back(static_cast<std::uint16_t>(i - 1U));
   }
 
-  activeBlocks_.clear();
-  activeBlocks_.reserve(maxBlockCount_);
+  activeBlocks_.ResetCapacity(maxBlockCount_);
   renderBlockRefs_.clear();
   renderBlockRefs_.reserve(static_cast<std::size_t>(maxBlockCount_) * 2U);
 
   emitters_.resize(kMaxEmitters);
-  freeEmitterSlots_.clear();
-  freeEmitterSlots_.reserve(kMaxEmitters);
-  activeEmitterSlots_.clear();
-  activeEmitterSlots_.reserve(kMaxEmitters);
+  freeEmitterSlots_.ResetCapacity(kMaxEmitters);
+  activeEmitterSlots_.ResetCapacity(kMaxEmitters);
   for (std::uint32_t i = kMaxEmitters; i > 0U; --i) {
     EmitterSlot& slot = emitters_[i - 1U];
     const std::uint32_t nextGen = (slot.generation + 1U == 0U) ? 1U : (slot.generation + 1U);
@@ -358,8 +353,7 @@ void ParticleWorld::AllocateArenas(const std::uint32_t maxBlocks, const std::uin
   }
 
   attractors_.resize(kMaxAttractors);
-  freeAttractorSlots_.clear();
-  freeAttractorSlots_.reserve(kMaxAttractors);
+  freeAttractorSlots_.ResetCapacity(kMaxAttractors);
   for (std::uint32_t i = kMaxAttractors; i > 0U; --i) {
     AttractorSlot& slot = attractors_[i - 1U];
     const std::uint32_t nextGen = (slot.generation + 1U == 0U) ? 1U : (slot.generation + 1U);
@@ -1265,8 +1259,9 @@ void ParticleWorld::Kill(const ParticleHandle handle) noexcept {
 }
 
 void ParticleWorld::UnlinkBlockFromEmitter(const std::uint16_t blockIdx) noexcept {
+  static_assert(kInvalidEmitter >= kMaxEmitters);
   const BlockHeader& hdr = headers_[blockIdx];
-  if (hdr.emitterSlot == kInvalidEmitter || hdr.emitterSlot >= kMaxEmitters) {
+  if (hdr.emitterSlot >= kMaxEmitters) {
     return;
   }
   EmitterSlot& em = emitters_[hdr.emitterSlot];
@@ -1309,7 +1304,8 @@ void ParticleWorld::ApplyBlockRemovedCount(const std::uint16_t blockIdx, const s
   }
   activeParticleCount_ = (activeParticleCount_ >= removed) ? (activeParticleCount_ - removed) : 0U;
   const BlockHeader& hdr = headers_[blockIdx];
-  if (hdr.emitterSlot != kInvalidEmitter && hdr.emitterSlot < kMaxEmitters) {
+  static_assert(kInvalidEmitter >= kMaxEmitters);
+  if (hdr.emitterSlot < kMaxEmitters) {
     EmitterSlot& em = emitters_[hdr.emitterSlot];
     em.activeParticles = (em.activeParticles >= removed) ? (em.activeParticles - removed) : 0U;
     std::uint32_t& layerCnt = em.layerActiveCounts[hdr.layerIdx];

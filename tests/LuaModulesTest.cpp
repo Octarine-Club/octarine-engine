@@ -1,5 +1,6 @@
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <sol/sol.hpp>
@@ -442,7 +443,9 @@ void TestCppLuaSaveInteropAndDefaults(sol::state& lua, Game& game, const std::fi
   const auto cppRead = store.ReadSaveWithCodec<sol::table, sol::table>("interop/slot.sav", luaCodec, luaCodec);
   Check(cppRead.ok && cppRead.meta.has_value(), "C++ ReadSaveWithCodec reads Lua-written save and meta");
   CheckEq(cppRead.payload["hp"].get<int>(), 30, "C++ decoded Lua payload hp == 30");
-  CheckEq((*cppRead.meta)["tag"].get<std::string>(), std::string("g3"), "C++ decoded Lua meta tag == g3");
+  if (cppRead.meta.has_value()) {
+    CheckEq((*cppRead.meta)["tag"].get<std::string>(), std::string("g3"), "C++ decoded Lua meta tag == g3");
+  }
 
   sol::table cppTbl = lua.create_table();
   cppTbl["hp"] = 999;
@@ -621,7 +624,8 @@ void TestEntityAndUiHelpers(sol::state& lua, Game& game) {
   label.fontId = "font_default";
   reg->AddComponent(parent, label);
   reg->AddComponent(parent, SpriteComponent("tex_old", 32.0F, 32.0F, 0, true, 1.0F, 2.0F));
-  auto* fakeTex = reinterpret_cast<SDL_Texture*>(static_cast<std::uintptr_t>(0x1234));
+  alignas(std::max_align_t) unsigned char dummyTexStorage = 0;
+  auto* fakeTex = reinterpret_cast<SDL_Texture*>(&dummyTexStorage);
   spriteCache.Store(parent, fakeTex, SDL_FRect{0.0F, 0.0F, 32.0F, 32.0F}, 1);
 
   lua["e_parent"] = parent;

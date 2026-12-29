@@ -52,7 +52,7 @@ constexpr const char* kParticlesCtxRegistryKey = "__octarine_particles_binding_c
   return ctx;
 }
 
-[[nodiscard]] ParticleWorld* TryGetWorld(LuaBindingContext& ctx) noexcept {
+[[nodiscard]] ParticleWorld* TryGetWorld(LuaBindingContext& ctx) {
   Registry* reg = ctx.GetRegistry();
   return (reg != nullptr) ? reg->TryGet<ParticleWorld>() : nullptr;
 }
@@ -62,12 +62,12 @@ constexpr const char* kParticlesCtxRegistryKey = "__octarine_particles_binding_c
   return (reg != nullptr) ? &ParticleWorld::Ensure(*reg) : nullptr;
 }
 
-[[nodiscard]] ParticleWorld* TryGetWorldFromState(const sol::this_state s) noexcept {
+[[nodiscard]] ParticleWorld* TryGetWorldFromState(const sol::this_state s) {
   LuaBindingContext* ctx = TryGetParticlesCtx(s.lua_state());
   return (ctx != nullptr) ? TryGetWorld(*ctx) : nullptr;
 }
 
-[[nodiscard]] AssetManager* TryGetAssets(LuaBindingContext& ctx) noexcept {
+[[nodiscard]] AssetManager* TryGetAssets(LuaBindingContext& ctx) {
   Registry* reg = ctx.GetRegistry();
   if (reg == nullptr) {
     return nullptr;
@@ -81,7 +81,7 @@ constexpr const char* kParticlesCtxRegistryKey = "__octarine_particles_binding_c
   return nullptr;
 }
 
-[[nodiscard]] MaterialRegistry* TryGetMaterials(LuaBindingContext& ctx) noexcept {
+[[nodiscard]] MaterialRegistry* TryGetMaterials(LuaBindingContext& ctx) {
   Registry* reg = ctx.GetRegistry();
   if (reg == nullptr) {
     return nullptr;
@@ -166,7 +166,7 @@ void SyncWorldCaches(LuaBindingContext& ctx, ParticleWorld& world) {
   return out;
 }
 
-[[nodiscard]] AttractorHandle ResolveAttractorHandleArg(const sol::object& obj) noexcept {
+[[nodiscard]] AttractorHandle ResolveAttractorHandleArg(const sol::object& obj) {
   if (obj.is<AttractorHandle>()) {
     return obj.as<AttractorHandle>();
   }
@@ -176,7 +176,7 @@ void SyncWorldCaches(LuaBindingContext& ctx, ParticleWorld& world) {
   return AttractorHandle{};
 }
 
-[[nodiscard]] std::uint64_t ResolveEntityIdArg(const sol::object& obj) noexcept {
+[[nodiscard]] std::uint64_t ResolveEntityIdArg(const sol::object& obj) {
   if (obj.is<Entity>()) {
     return obj.as<Entity>().id;
   }
@@ -203,7 +203,7 @@ void SyncWorldCaches(LuaBindingContext& ctx, ParticleWorld& world) {
 }
 
 [[nodiscard]] SDL_FColor ParseTintObject(const sol::object& obj,
-                                         const SDL_FColor fallback = SDL_FColor{1.0F, 1.0F, 1.0F, 1.0F}) noexcept {
+                                         const SDL_FColor fallback = SDL_FColor{1.0F, 1.0F, 1.0F, 1.0F}) {
   if (obj.is<octarine::Color>()) {
     const auto c = obj.as<octarine::Color>();
     constexpr float kInv255 = 1.0F / 255.0F;
@@ -363,19 +363,19 @@ void WatchLoadedPresetPaths(LuaBindingContext& ctx, const ParticleWorld& world, 
 
 // --- ParticleHandle method dispatch helpers ---
 
-bool HandleIsAlive(const sol::this_state s, const ParticleHandle h) noexcept {
+bool HandleIsAlive(const sol::this_state s, const ParticleHandle h) {
   const auto* w = TryGetWorldFromState(s);
   return w != nullptr && w->IsAlive(h);
 }
 
-void HandleSetPos(const sol::this_state s, const ParticleHandle h, const float x, const float y) noexcept {
+void HandleSetPos(const sol::this_state s, const ParticleHandle h, const float x, const float y) {
   if (!std::isfinite(x) || !std::isfinite(y)) {
     return;
   }
   if (auto* w = TryGetWorldFromState(s)) w->SetPos(h, x, y);
 }
 
-void HandleSetOffset(const sol::this_state s, const ParticleHandle h, const float ox, const float oy) noexcept {
+void HandleSetOffset(const sol::this_state s, const ParticleHandle h, const float ox, const float oy) {
   if (!std::isfinite(ox) || !std::isfinite(oy)) {
     return;
   }
@@ -395,50 +395,49 @@ void HandleSetTint(const sol::this_state s, const ParticleHandle h, const sol::o
   w->SetTint(h, ParseTintObject(rOrTbl));
 }
 
-void HandleSetIntensity(const sol::this_state s, const ParticleHandle h, const float intensity) noexcept {
+void HandleSetIntensity(const sol::this_state s, const ParticleHandle h, const float intensity) {
   if (auto* w = TryGetWorldFromState(s)) w->SetIntensity(h, intensity);
 }
 
-void HandleSetScale(const sol::this_state s, const ParticleHandle h, const float scale) noexcept {
+void HandleSetScale(const sol::this_state s, const ParticleHandle h, const float scale) {
   if (auto* w = TryGetWorldFromState(s)) w->SetScale(h, scale);
 }
 
-void HandleSetRateScale(const sol::this_state s, const ParticleHandle h, const float rateScale) noexcept {
+void HandleSetRateScale(const sol::this_state s, const ParticleHandle h, const float rateScale) {
   if (auto* w = TryGetWorldFromState(s)) w->SetRateScale(h, rateScale);
 }
 
-void HandleSetRotation(const sol::this_state s, const ParticleHandle h, const float rad) noexcept {
+void HandleSetRotation(const sol::this_state s, const ParticleHandle h, const float rad) {
   if (auto* w = TryGetWorldFromState(s)) w->SetRotation(h, rad);
 }
 
-void HandleSetAttractor(const sol::this_state s, const ParticleHandle h, const sol::object& attrObj) noexcept {
+void HandleSetAttractor(const sol::this_state s, const ParticleHandle h, const sol::object& attrObj) {
   if (auto* w = TryGetWorldFromState(s)) w->SetAttractor(h, ResolveAttractorHandleArg(attrObj));
 }
 
-void HandleSetAttractorEntity(const sol::this_state s, const ParticleHandle h, const sol::object& entObj) noexcept {
+void HandleSetAttractorEntity(const sol::this_state s, const ParticleHandle h, const sol::object& entObj) {
   if (auto* w = TryGetWorldFromState(s)) w->SetAttractorEntity(h, ResolveEntityIdArg(entObj));
 }
 
-std::uint32_t HandleBurst(const sol::this_state s, const ParticleHandle h,
-                          const sol::optional<float> countScale) noexcept {
+std::uint32_t HandleBurst(const sol::this_state s, const ParticleHandle h, const sol::optional<float> countScale) {
   auto* w = TryGetWorldFromState(s);
   const float cs = SanitizeFinite(countScale.value_or(1.0F), 0.0F);
   return (w != nullptr && cs > 0.0F) ? w->BurstFromHandle(h, cs) : 0U;
 }
 
-void HandlePause(const sol::this_state s, const ParticleHandle h) noexcept {
+void HandlePause(const sol::this_state s, const ParticleHandle h) {
   if (auto* w = TryGetWorldFromState(s)) w->Pause(h);
 }
 
-void HandleResume(const sol::this_state s, const ParticleHandle h) noexcept {
+void HandleResume(const sol::this_state s, const ParticleHandle h) {
   if (auto* w = TryGetWorldFromState(s)) w->Resume(h);
 }
 
-void HandleStop(const sol::this_state s, const ParticleHandle h) noexcept {
+void HandleStop(const sol::this_state s, const ParticleHandle h) {
   if (auto* w = TryGetWorldFromState(s)) w->Stop(h);
 }
 
-void HandleKill(const sol::this_state s, const ParticleHandle h) noexcept {
+void HandleKill(const sol::this_state s, const ParticleHandle h) {
   if (auto* w = TryGetWorldFromState(s)) w->Kill(h);
 }
 
@@ -558,7 +557,7 @@ std::uint32_t LuaDefineEffect(LuaBindingContext& ctx, const std::string& name, c
   return id.value;
 }
 
-std::uint32_t LuaLookupEffectId(LuaBindingContext& ctx, const std::string_view name) noexcept {
+std::uint32_t LuaLookupEffectId(LuaBindingContext& ctx, const std::string_view name) {
   const ParticleWorld* world = TryGetWorld(ctx);
   return (world != nullptr) ? world->Effects().FindEffect(name).value : 0U;
 }
@@ -685,7 +684,7 @@ bool LuaUpdateAttractor(LuaBindingContext& ctx, const sol::object& handleObj, co
          world->UpdateAttractor(ResolveAttractorHandleArg(handleObj), ParseAttractorOpts(x, y, optsOpt));
 }
 
-bool LuaRemoveAttractor(LuaBindingContext& ctx, const sol::object& handleObj) noexcept {
+bool LuaRemoveAttractor(LuaBindingContext& ctx, const sol::object& handleObj) {
   ParticleWorld* world = TryGetWorld(ctx);
   return (world != nullptr) && world->RemoveAttractor(ResolveAttractorHandleArg(handleObj));
 }
@@ -710,22 +709,22 @@ void LuaSetMaxActive(LuaBindingContext& ctx, const int maxParticles) {
   }
 }
 
-std::uint32_t LuaActiveCount(LuaBindingContext& ctx) noexcept {
+std::uint32_t LuaActiveCount(LuaBindingContext& ctx) {
   const ParticleWorld* world = TryGetWorld(ctx);
   return (world != nullptr) ? world->ActiveParticleCount() : 0U;
 }
 
-std::uint32_t LuaEmitterCount(LuaBindingContext& ctx) noexcept {
+std::uint32_t LuaEmitterCount(LuaBindingContext& ctx) {
   const ParticleWorld* world = TryGetWorld(ctx);
   return (world != nullptr) ? world->ActiveEmitterCount() : 0U;
 }
 
-std::uint32_t LuaCapacity(LuaBindingContext& ctx) noexcept {
+std::uint32_t LuaCapacity(LuaBindingContext& ctx) {
   const ParticleWorld* world = TryGetWorld(ctx);
   return (world != nullptr) ? world->Capacity() : 0U;
 }
 
-void LuaClearActive(LuaBindingContext& ctx) noexcept {
+void LuaClearActive(LuaBindingContext& ctx) {
   if (ParticleWorld* world = TryGetWorld(ctx)) world->ClearActive();
 }
 

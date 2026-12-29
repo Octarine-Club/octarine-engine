@@ -1,3 +1,5 @@
+#include <cstdio>
+#include <exception>
 #include <iostream>
 #include <string_view>
 
@@ -35,9 +37,7 @@ void ConfigureHeadlessErrorReporting() {
 #endif
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
+int RunTestRunner(int argc, char** argv) {
   ConfigureHeadlessErrorReporting();
   const auto& suites = octarine::test::GetSuites();
 
@@ -70,4 +70,18 @@ int main(int argc, char** argv) {
     }
   }
   return failedSuites == 0 ? 0 : 1;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  try {
+    return RunTestRunner(argc, argv);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "[TEST RUNNER EXCEPTION] %s\n", e.what());
+    return 1;
+  } catch (...) {
+    std::fprintf(stderr, "[TEST RUNNER EXCEPTION] unknown exception\n");
+    return 1;
+  }
 }

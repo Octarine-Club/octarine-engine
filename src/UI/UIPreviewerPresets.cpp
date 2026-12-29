@@ -96,6 +96,7 @@ bool CanPreserveControllerFromSource(UIRuntime* uiRuntime, const std::string& so
   return ExtractMockControllerSnippets(srcText, snippets) && snippets.HasAnyController();
 }
 
+namespace {
 bool TryPreserveControllerOnSave(UIRuntime& uiRuntime, const std::string& serializedBody, const std::string& sourcePath,
                                  const std::string& requestedPreset, std::string& outScriptText) {
   if (sourcePath.empty() || uiRuntime.GetLua() == nullptr) return false;
@@ -120,6 +121,7 @@ bool TryPreserveControllerOnSave(UIRuntime& uiRuntime, const std::string& serial
   outScriptText = candidate;
   return true;
 }
+}  // namespace
 
 bool BuildSafeMockScriptForSave(UIRuntime& uiRuntime, const std::string& serializedBody, const bool hasPresets,
                                 const OxmlContract& contract, const std::string& sourcePath,
@@ -518,8 +520,6 @@ std::string FormatMatrixReportHtml(const UIPreviewer& previewer, const PreviewMa
   return ss.str();
 }
 
-}  // namespace
-
 std::string NormalizeViewportPresetKey(const std::string_view raw) {
   std::string out;
   out.reserve(raw.size());
@@ -533,6 +533,8 @@ std::string NormalizeViewportPresetKey(const std::string_view raw) {
   }
   return out;
 }
+
+}  // namespace
 
 const std::vector<UIViewportPreset>& UIPreviewer::BuiltInViewportPresets() {
   static const std::vector<UIViewportPreset> kPresets = {

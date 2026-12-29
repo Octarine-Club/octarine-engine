@@ -21,11 +21,11 @@ constexpr uint32_t kNoiseSeedRot = 0x9C0D1E2Fu;
 
 [[nodiscard]] float HashLattice1D(const int32_t cell, const uint32_t seed) noexcept {
   uint32_t h = static_cast<uint32_t>(cell) * 0x27D4EB2Du ^ seed;
-  h ^= h >> 15;
+  h ^= h >> 15u;
   h *= 0x85EBCA6Bu;
-  h ^= h >> 13;
+  h ^= h >> 13u;
   h *= 0xC2B2AE35u;
-  h ^= h >> 16;
+  h ^= h >> 16u;
   constexpr float kInvHalfMax = 1.0f / 2147483648.0f;
   return (static_cast<float>(h) * kInvHalfMax) - 1.0f;
 }

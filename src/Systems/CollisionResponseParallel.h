@@ -28,8 +28,9 @@
 // dedups; each bounce occurrence is replayed exactly once. Below the threshold it is a plain serial
 // loop (avoids ThreadPool dispatch overhead at realistic density).
 template <typename HitT, typename ClassifyFn, typename ApplyFn>
-void RunCollisionResponse(const std::vector<std::pair<Entity, Entity>>& pairs, size_t threshold, ClassifyFn&& classify,
-                          ApplyFn&& apply) {
+void RunCollisionResponse(const std::vector<std::pair<Entity, Entity>>& pairs, size_t threshold,
+                          const ClassifyFn& classify, ApplyFn&& apply) {
+  auto&& applyFn = std::forward<ApplyFn>(apply);
   const size_t count = pairs.size();
   if (count == 0) return;
 
@@ -40,7 +41,7 @@ void RunCollisionResponse(const std::vector<std::pair<Entity, Entity>>& pairs, s
       classify(a, b, hits);
     }
     for (const HitT& hit : hits) {
-      apply(hit);
+      applyFn(hit);
     }
     hits.clear();
     return;
@@ -69,7 +70,7 @@ void RunCollisionResponse(const std::vector<std::pair<Entity, Entity>>& pairs, s
   for (size_t b = 0; b < poolSize; ++b) {
     std::vector<HitT>& batch = perBatch[b];
     for (const HitT& hit : batch) {
-      apply(hit);
+      applyFn(hit);
     }
     batch.clear();
   }

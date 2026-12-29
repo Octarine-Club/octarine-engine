@@ -9,8 +9,8 @@ constexpr unsigned int kStartingEntityPoolSize = 1000;
 constexpr unsigned int kEntityGenerationOffset = 32;
 constexpr EntityID kInvalidEntityID = ~static_cast<EntityID>(0);
 
-typedef std::bitset<kMaxEntityMasks> EntityMask;
-typedef std::uint32_t EntityGeneration;
+using EntityMask = std::bitset<kMaxEntityMasks>;
+using EntityGeneration = std::uint32_t;
 
 struct Entity {
   EntityID id;
@@ -19,8 +19,8 @@ struct Entity {
 
   explicit Entity(const EcsId t_id) : id(t_id) {}
 
-  [[nodiscard]] std::uint32_t GetId() const { return static_cast<std::uint32_t>(id); }
-  [[nodiscard]] EntityGeneration GetGeneration() const {
+  [[nodiscard]] std::uint32_t GetId() const noexcept { return static_cast<std::uint32_t>(id); }
+  [[nodiscard]] EntityGeneration GetGeneration() const noexcept {
     return static_cast<EntityGeneration>(id >> kEntityGenerationOffset);
   }
 
@@ -51,7 +51,7 @@ class EntityManager {
   }
 
   Entity CreateEntity() {
-    std::uint32_t baseId;
+    std::uint32_t baseId = 0;
     if (!available_entities_.empty()) {
       baseId = available_entities_.back();
       available_entities_.pop_back();
@@ -73,7 +73,7 @@ class EntityManager {
     available_entities_.push_back(baseId);
   }
 
-  [[nodiscard]] bool IsValid(const Entity entity) const {
+  [[nodiscard]] bool IsValid(const Entity entity) const noexcept {
     const std::uint32_t baseId = entity.GetId();
     return baseId < generations_.size() && generations_[baseId] == entity.GetGeneration();
   }

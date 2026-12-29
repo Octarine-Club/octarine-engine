@@ -1,6 +1,8 @@
 #include <SDL3/SDL_main.h>
 
+#include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -47,7 +49,7 @@ bool TryParseRendererCliFlag(const std::string& currentArg, const int argc, char
     backendVal = currentArg.substr(std::string("--renderer=").size());
   }
   if (const auto parsed = ParseRendererBackend(backendVal)) {
-    outOverride = *parsed;
+    outOverride = parsed;
     Logger::Info("Renderer backend override set to: " + std::string(RendererBackendToString(*parsed)));
   } else {
     Logger::Error("Error: unknown --renderer backend '" + backendVal + "' (expected gpu|standard|software).");
@@ -187,7 +189,7 @@ bool ParseSingleCliArg(const int argc, char* argv[], int& idx, StartupCliArgs& o
     return !parseErr;
   }
   if (TryConsumeBoolFlag(currentArg, out)) return true;
-  if (currentArg.starts_with("-")) {
+  if (currentArg.starts_with('-')) {
     Logger::Warn("Unknown command-line argument: " + currentArg);
   } else {
     out.gamePath = currentArg;
@@ -282,13 +284,8 @@ int FinalizeMainExit(const StartupCliArgs& cli, const bool alreadyRunning, const
   Logger::Shutdown();
   return runOk ? 0 : 1;
 }
-}  // namespace
 
-// <SDL3/SDL_main.h> renames this main to SDL_main and supplies the real platform entry point. On
-// desktop that wrapper is a thin shim; on Android it is what SDLActivity calls into via JNI (the
-// activity dlopens libmain.so and invokes "SDL_main"), so the include is required for the mobile build
-// and harmless on desktop.
-int main(const int argc, char* argv[]) {
+int RunMain(const int argc, char* argv[]) {
   Logger::Init();
 
   StartupCliArgs cli{};
@@ -347,4 +344,33 @@ int main(const int argc, char* argv[]) {
   game.Destroy();
 
   return FinalizeMainExit(cli, alreadyRunning, runOk, fatalTitle, fatalDetail, logPath);
+}
+
+void TryLogFatalAndShutdown(const char* detail) noexcept {
+  try {
+    Logger::Error(detail != nullptr ? std::string(detail) : std::string("Fatal unhandled exception."));
+    Logger::Flush();
+    Logger::Shutdown();
+  } catch (...) {
+    std::fputs("Warning: failed to flush logger after fatal exception.\n", stderr);
+  }
+}
+}  // namespace
+
+// <SDL3/SDL_main.h> renames this main to SDL_main and supplies the real platform entry point. On
+// desktop that wrapper is a thin shim; on Android it is what SDLActivity calls into via JNI (the
+// activity dlopens libmain.so and invokes "SDL_main"), so the include is required for the mobile build
+// and harmless on desktop.
+int main(const int argc, char* argv[]) {
+  try {
+    return RunMain(argc, argv);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "Fatal unhandled exception: %s\n", e.what());
+    TryLogFatalAndShutdown(e.what());
+    return 1;
+  } catch (...) {
+    std::fprintf(stderr, "Fatal unhandled non-standard exception.\n");
+    TryLogFatalAndShutdown("Fatal unhandled non-standard exception.");
+    return 1;
+  }
 }

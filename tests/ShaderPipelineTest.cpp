@@ -37,6 +37,7 @@
 #include "General/Logger.h"
 #include "Lua/Bindings/RegisterAllBindings.h"
 #include "Lua/Modules/RegisterAllModules.h"
+#include "Renderer/MaterialPlan.h"
 #include "Renderer/MaterialRegistry.h"
 #include "Systems/ScriptSystem.h"
 #include "TestHarness.h"
@@ -693,6 +694,57 @@ void TestBakeShaderTargetFilter() {
   fs::remove_all(dir, ec);
 }
 
+void TestMaterialWriteReflectedDetailReporting() {
+  std::cout << "[WriteReflected] noexcept detail reporting for reflection errors\n";
+  MaterialUniformBuffer buf{};
+  const float fVal = 1.5F;
+  const float vec2Val[2] = {1.0F, 2.0F};
+  std::string detail = "stale";
+
+  Check(buf.WriteReflected(nullptr, "u_time", ShaderUniformType::Float, &fVal, sizeof(fVal), &detail) ==
+            MaterialPlanStatus::MissingReflection,
+        "WriteReflected returns MissingReflection on null reflection");
+  Check(detail.find("reflection") != std::string::npos, "WriteReflected overwrites stale detail on MissingReflection");
+
+  ShaderReflection refl{};
+  refl.uniformBlockSize = 32U;
+  refl.fields.push_back(
+      ShaderUniformField{.name = "u_time", .offset = 0U, .size = 4U, .type = ShaderUniformType::Float});
+  refl.fields.push_back(
+      ShaderUniformField{.name = "u_bad_align", .offset = 4U, .size = 8U, .type = ShaderUniformType::Vec2});
+  refl.fields.push_back(
+      ShaderUniformField{.name = "u_oob", .offset = 256U, .size = 4U, .type = ShaderUniformType::Float});
+
+  Check(buf.WriteReflected(&refl, "u_missing", ShaderUniformType::Float, &fVal, sizeof(fVal), &detail) ==
+            MaterialPlanStatus::UnknownUniformField,
+        "WriteReflected returns UnknownUniformField");
+  Check(detail == "unknown uniform parameter.", "WriteReflected reports unknown uniform detail");
+
+  Check(buf.WriteReflected(&refl, "u_time", ShaderUniformType::Vec2, vec2Val, sizeof(vec2Val), &detail) ==
+            MaterialPlanStatus::UniformTypeMismatch,
+        "WriteReflected returns UniformTypeMismatch");
+  Check(detail == "type mismatch: shader declares 'float', caller passed 'vec2'.",
+        "WriteReflected formats exact type mismatch detail inside noexcept boundary");
+
+  Check(buf.WriteReflected(&refl, "u_bad_align", ShaderUniformType::Vec2, vec2Val, sizeof(vec2Val), &detail) ==
+            MaterialPlanStatus::MisalignedUniformField,
+        "WriteReflected returns MisalignedUniformField");
+  Check(detail.find("std140") != std::string::npos, "WriteReflected reports std140 misalignment detail");
+
+  Check(buf.WriteReflected(&refl, "u_oob", ShaderUniformType::Float, &fVal, sizeof(fVal), &detail) ==
+            MaterialPlanStatus::UniformFieldOutOfBounds,
+        "WriteReflected returns UniformFieldOutOfBounds");
+  Check(detail.find("256-byte") != std::string::npos, "WriteReflected reports 256-byte overflow detail");
+
+  // Null outDetail must succeed/fail cleanly without allocating.
+  Check(buf.WriteReflected(&refl, "u_time", ShaderUniformType::Vec2, vec2Val, sizeof(vec2Val), nullptr) ==
+            MaterialPlanStatus::UniformTypeMismatch,
+        "WriteReflected handles null outDetail on type mismatch");
+  Check(buf.WriteReflected(&refl, "u_time", ShaderUniformType::Float, &fVal, sizeof(fVal), &detail) ==
+            MaterialPlanStatus::Ok,
+        "WriteReflected writes valid reflected float field");
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(ShaderPipelineTest) {
@@ -706,5 +758,6 @@ OCTARINE_TEST_SUITE(ShaderPipelineTest) {
 #endif
   TestEnvVarAndHomeCacheFallback();
   TestBakeShaderTargetFilter();
+  TestMaterialWriteReflectedDetailReporting();
   return octarine::test::ReportSummary("OctarineShaderPipelineTest");
 }

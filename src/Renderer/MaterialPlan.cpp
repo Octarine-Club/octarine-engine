@@ -11,11 +11,27 @@ constexpr std::uint32_t kMaxUniformBytesU32 = static_cast<std::uint32_t>(kMateri
 constexpr std::uint32_t kMaxExtraSamplersU32 = static_cast<std::uint32_t>(kMaterialMaxExtraSamplers);
 constexpr std::uint32_t kMaxTotalSamplersU32 = static_cast<std::uint32_t>(kMaterialMaxTotalSamplers);
 
-void SetOptionalDetail(std::string* outDetail, std::string message) noexcept {
+void SetOptionalDetail(std::string* outDetail, const std::string_view message) noexcept {
   if (outDetail == nullptr) return;
   try {
-    *outDetail = std::move(message);
+    outDetail->assign(message);
   } catch (...) {
+    outDetail->clear();
+  }
+}
+
+void SetOptionalDetailTypeMismatch(std::string* outDetail, const ShaderUniformType declared,
+                                   const ShaderUniformType passed) noexcept {
+  if (outDetail == nullptr) return;
+  try {
+    outDetail->clear();
+    outDetail->append("type mismatch: shader declares '");
+    outDetail->append(ShaderUniformTypeName(declared));
+    outDetail->append("', caller passed '");
+    outDetail->append(ShaderUniformTypeName(passed));
+    outDetail->append("'.");
+  } catch (...) {
+    outDetail->clear();
   }
 }
 
@@ -402,8 +418,7 @@ MaterialPlanStatus MaterialUniformBuffer::WriteReflected(const ShaderReflection*
   }
   const std::uint32_t canonicalSize = UniformTypeByteSize(expectedType);
   if (field->type != expectedType || field->size != byteSize || canonicalSize == 0U || byteSize != canonicalSize) {
-    SetOptionalDetail(outDetail, std::string("type mismatch: shader declares '") + ShaderUniformTypeName(field->type) +
-                                     "', caller passed '" + ShaderUniformTypeName(expectedType) + "'.");
+    SetOptionalDetailTypeMismatch(outDetail, field->type, expectedType);
     return MaterialPlanStatus::UniformTypeMismatch;
   }
   const std::uint32_t align = UniformTypeStd140Alignment(expectedType);
