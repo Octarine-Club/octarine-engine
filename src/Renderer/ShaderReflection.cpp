@@ -11,8 +11,7 @@ namespace {
 // when a malformed JSON document supplies a float, negative, out-of-range, or non-numeric value.
 // Missing keys use `fallback`; present keys with invalid types/ranges return false so the caller
 // rejects the malformed reflection document cleanly.
-bool ReadUint32Field(const nlohmann::json& obj, const char* key, const std::uint32_t fallback,
-                     std::uint32_t& out) noexcept {
+bool ReadUint32Field(const nlohmann::json& obj, const char* key, const std::uint32_t fallback, std::uint32_t& out) {
   const auto it = obj.find(key);
   if (it == obj.end()) {
     out = fallback;

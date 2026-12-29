@@ -4,11 +4,13 @@
 
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "ECS/Entity.h"
@@ -318,6 +320,74 @@ class ParticleWorld {
   // Shared immutable 15,000-quad (90,000-int) relative index buffer reused across all batches.
   [[nodiscard]] static const std::array<int, kMaxBatchIndices>& SharedQuadIndices() noexcept;
 
+  // Pre-allocated, fixed-capacity uint16_t index list whose Push/Pop/Clear are genuinely noexcept
+  // and perform zero heap allocations on hot simulation paths.
+  struct FixedIndexList {
+    using value_type = std::uint16_t;
+    using size_type = std::size_t;
+    using iterator = std::uint16_t*;
+    using const_iterator = const std::uint16_t*;
+
+    std::vector<std::uint16_t> storage{};
+    std::size_t count{0U};
+
+    FixedIndexList() = default;
+    ~FixedIndexList() = default;
+    FixedIndexList(const FixedIndexList&) = default;
+    FixedIndexList& operator=(const FixedIndexList&) = default;
+    FixedIndexList(FixedIndexList&& other) noexcept
+        : storage(std::move(other.storage)), count(std::exchange(other.count, 0U)) {}
+    FixedIndexList& operator=(FixedIndexList&& other) noexcept {
+      if (this != &other) {
+        storage = std::move(other.storage);
+        count = std::exchange(other.count, 0U);
+      }
+      return *this;
+    }
+
+    void ResetCapacity(const std::size_t cap) {
+      storage.resize(cap);
+      count = 0U;
+    }
+    void clear() noexcept { count = 0U; }
+    [[nodiscard]] bool empty() const noexcept { return count == 0U; }
+    [[nodiscard]] std::size_t size() const noexcept { return count; }
+    [[nodiscard]] std::size_t capacity() const noexcept { return storage.size(); }
+    [[nodiscard]] std::uint16_t* data() noexcept { return storage.data(); }
+    [[nodiscard]] const std::uint16_t* data() const noexcept { return storage.data(); }
+    [[nodiscard]] std::uint16_t* begin() noexcept { return storage.data(); }
+    [[nodiscard]] const std::uint16_t* begin() const noexcept { return storage.data(); }
+    [[nodiscard]] std::uint16_t* end() noexcept { return storage.data() + count; }
+    [[nodiscard]] const std::uint16_t* end() const noexcept { return storage.data() + count; }
+    [[nodiscard]] std::uint16_t& back() noexcept {
+      assert(count > 0U);
+      return storage[count - 1U];
+    }
+    [[nodiscard]] std::uint16_t back() const noexcept {
+      assert(count > 0U);
+      return storage[count - 1U];
+    }
+    [[nodiscard]] std::uint16_t& operator[](const std::size_t idx) noexcept {
+      assert(idx < count);
+      return storage[idx];
+    }
+    [[nodiscard]] std::uint16_t operator[](const std::size_t idx) const noexcept {
+      assert(idx < count);
+      return storage[idx];
+    }
+    void push_back(const std::uint16_t value) noexcept {
+      assert(count < storage.size());
+      if (count < storage.size()) {
+        storage[count++] = value;
+      }
+    }
+    void pop_back() noexcept {
+      if (count > 0U) {
+        --count;
+      }
+    }
+  };
+
   // Internal simulation & render accessors used by ParticleWorldSim / ParticleWorldRender / tests.
   [[nodiscard]] std::vector<ParticleBlock2D>& Blocks2D() noexcept { return blocks2D_; }
   [[nodiscard]] const std::vector<ParticleBlock2D>& Blocks2D() const noexcept { return blocks2D_; }
@@ -325,13 +395,13 @@ class ParticleWorld {
   [[nodiscard]] const std::vector<ParticleBlockHeight>& BlocksHeight() const noexcept { return blocksHeight_; }
   [[nodiscard]] std::vector<BlockHeader>& Headers() noexcept { return headers_; }
   [[nodiscard]] const std::vector<BlockHeader>& Headers() const noexcept { return headers_; }
-  [[nodiscard]] std::vector<std::uint16_t>& ActiveBlocks() noexcept { return activeBlocks_; }
-  [[nodiscard]] const std::vector<std::uint16_t>& ActiveBlocks() const noexcept { return activeBlocks_; }
+  [[nodiscard]] FixedIndexList& ActiveBlocks() noexcept { return activeBlocks_; }
+  [[nodiscard]] const FixedIndexList& ActiveBlocks() const noexcept { return activeBlocks_; }
   [[nodiscard]] std::vector<std::uint16_t>& BlockRemovedCounts() noexcept { return blockRemovedCounts_; }
   [[nodiscard]] std::vector<EmitterSlot>& Emitters() noexcept { return emitters_; }
   [[nodiscard]] const std::vector<EmitterSlot>& Emitters() const noexcept { return emitters_; }
-  [[nodiscard]] std::vector<std::uint16_t>& ActiveEmitterSlots() noexcept { return activeEmitterSlots_; }
-  [[nodiscard]] const std::vector<std::uint16_t>& ActiveEmitterSlots() const noexcept { return activeEmitterSlots_; }
+  [[nodiscard]] FixedIndexList& ActiveEmitterSlots() noexcept { return activeEmitterSlots_; }
+  [[nodiscard]] const FixedIndexList& ActiveEmitterSlots() const noexcept { return activeEmitterSlots_; }
   [[nodiscard]] std::vector<AttractorSlot>& Attractors() noexcept { return attractors_; }
   [[nodiscard]] const std::vector<AttractorSlot>& Attractors() const noexcept { return attractors_; }
   [[nodiscard]] std::vector<SDL_Vertex>& VertexScratch() noexcept { return vertexScratch_; }
@@ -418,17 +488,17 @@ class ParticleWorld {
   std::vector<ParticleBlockHeight> blocksHeight_{};
   std::vector<BlockHeader> headers_{};
   std::vector<std::uint16_t> blockRemovedCounts_{};
-  std::vector<std::uint16_t> freeBlocks_{};
-  std::vector<std::uint16_t> freeHeightBlocks_{};
-  std::vector<std::uint16_t> activeBlocks_{};
+  FixedIndexList freeBlocks_{};
+  FixedIndexList freeHeightBlocks_{};
+  FixedIndexList activeBlocks_{};
   std::vector<RenderBlockRef> renderBlockRefs_{};
 
   std::vector<EmitterSlot> emitters_{};
-  std::vector<std::uint16_t> freeEmitterSlots_{};
-  std::vector<std::uint16_t> activeEmitterSlots_{};
+  FixedIndexList freeEmitterSlots_{};
+  FixedIndexList activeEmitterSlots_{};
 
   std::vector<AttractorSlot> attractors_{};
-  std::vector<std::uint16_t> freeAttractorSlots_{};
+  FixedIndexList freeAttractorSlots_{};
 
   std::vector<QueuedBurst> pendingBursts_{};
   std::vector<DelayedBurst> delayedBursts_{};

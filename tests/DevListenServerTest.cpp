@@ -83,13 +83,15 @@ bool ReadAll(socket_t s, void* out, std::size_t n) {
   return true;
 }
 
-// Sends `op` + body, reads back `op` + body. Returns the reply body (excluding the 4-byte op
-// header). Empty on failure (g_failures bumped via Check).
-std::string RoundTrip(std::uint16_t port, std::uint32_t op, const std::string& body) {
+// Sends `op` + body and reads back the raw reply op + body. Returns false on I/O failure.
+bool RoundTripRaw(std::uint16_t port, std::uint32_t op, const std::string& body, std::uint32_t& outReplyOp,
+                  std::string& outReplyBody) {
+  outReplyOp = 0;
+  outReplyBody.clear();
   socket_t s = ::socket(AF_INET, SOCK_STREAM, 0);
   if (s == kInvalidSocket) {
-    Check(false, "RoundTrip: socket()");
-    return {};
+    Check(false, "RoundTripRaw: socket()");
+    return false;
   }
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
@@ -97,44 +99,53 @@ std::string RoundTrip(std::uint16_t port, std::uint32_t op, const std::string& b
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
   if (::connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-    Check(false, "RoundTrip: connect()");
+    Check(false, "RoundTripRaw: connect()");
     CloseSock(s);
-    return {};
+    return false;
   }
 
   const std::uint32_t length = 4 + static_cast<std::uint32_t>(body.size());
   if (!WriteAll(s, &length, sizeof(length)) || !WriteAll(s, &op, sizeof(op)) ||
       (body.size() > 0 && !WriteAll(s, body.data(), body.size()))) {
-    Check(false, "RoundTrip: WriteAll(request)");
+    Check(false, "RoundTripRaw: WriteAll(request)");
     CloseSock(s);
-    return {};
+    return false;
   }
 
   std::uint32_t reply_len = 0;
-  if (!ReadAll(s, &reply_len, sizeof(reply_len))) {
-    Check(false, "RoundTrip: ReadAll(reply_len)");
+  if (!ReadAll(s, &reply_len, sizeof(reply_len)) || reply_len < sizeof(std::uint32_t)) {
+    Check(false, "RoundTripRaw: ReadAll(reply_len)");
     CloseSock(s);
-    return {};
+    return false;
   }
-  std::uint32_t reply_op = 0;
-  if (!ReadAll(s, &reply_op, sizeof(reply_op))) {
-    Check(false, "RoundTrip: ReadAll(reply_op)");
+  if (!ReadAll(s, &outReplyOp, sizeof(outReplyOp))) {
+    Check(false, "RoundTripRaw: ReadAll(reply_op)");
     CloseSock(s);
+    return false;
+  }
+  const std::uint32_t reply_body_len = reply_len - static_cast<std::uint32_t>(sizeof(std::uint32_t));
+  outReplyBody.assign(reply_body_len, '\0');
+  if (reply_body_len > 0 && !ReadAll(s, outReplyBody.data(), reply_body_len)) {
+    Check(false, "RoundTripRaw: ReadAll(reply_body)");
+    CloseSock(s);
+    return false;
+  }
+  CloseSock(s);
+  return true;
+}
+
+// Sends `op` + body, reads back `op` + body. Returns the reply body (excluding the 4-byte op
+// header). Empty on failure (g_failures bumped via Check).
+std::string RoundTrip(std::uint16_t port, std::uint32_t op, const std::string& body) {
+  std::uint32_t reply_op = 0;
+  std::string out;
+  if (!RoundTripRaw(port, op, body, reply_op, out)) {
     return {};
   }
   if (reply_op != op) {
     Check(false, "RoundTrip: reply op echoes request");
-    CloseSock(s);
     return {};
   }
-  const std::uint32_t reply_body_len = reply_len - 4;
-  std::string out(reply_body_len, '\0');
-  if (reply_body_len > 0 && !ReadAll(s, out.data(), reply_body_len)) {
-    Check(false, "RoundTrip: ReadAll(reply_body)");
-    CloseSock(s);
-    return {};
-  }
-  CloseSock(s);
   return out;
 }
 }  // namespace
@@ -158,6 +169,23 @@ OCTARINE_TEST_SUITE(DevListenServerTest) {
   {
     const std::string banner = RoundTrip(port, static_cast<std::uint32_t>(OpCode::Hello), {});
     Check(banner == std::string(kHelloBanner), "Hello returns the engine banner");
+  }
+
+  {
+    // Default-initialized OpCode must be a valid named sentinel (Invalid == 0), and wire frames
+    // with Invalid (0) or unknown opcodes must be refused with kErrorReplyOp and empty body.
+    const OpCode defaultOp{};
+    Check(defaultOp == OpCode::Invalid, "default-initialized OpCode equals OpCode::Invalid");
+    Check(static_cast<std::uint32_t>(defaultOp) == 0U, "OpCode::Invalid has numeric value 0");
+
+    std::uint32_t replyOp = 0;
+    std::string replyBody;
+    Check(RoundTripRaw(port, static_cast<std::uint32_t>(defaultOp), {}, replyOp, replyBody),
+          "RoundTripRaw with OpCode::Invalid (0) completes");
+    Check(replyOp == kErrorReplyOp && replyBody.empty(), "OpCode::Invalid (0) returns kErrorReplyOp with empty body");
+
+    Check(RoundTripRaw(port, 999U, "ignored", replyOp, replyBody), "RoundTripRaw with unknown opcode 999 completes");
+    Check(replyOp == kErrorReplyOp && replyBody.empty(), "unknown opcode 999 returns kErrorReplyOp with empty body");
   }
 
   {

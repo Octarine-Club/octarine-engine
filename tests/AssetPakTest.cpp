@@ -74,7 +74,8 @@ void WriteBytes(const std::filesystem::path& path, const std::vector<std::uint8_
 std::vector<std::uint8_t> MakePatternBytes(const std::size_t len, const std::uint8_t seed) {
   std::vector<std::uint8_t> out(len);
   for (std::size_t i = 0; i < len; ++i) {
-    out[i] = static_cast<std::uint8_t>((i * 31U + seed * 17U + (i >> 6U)) & 0xFFU);
+    out[i] =
+        static_cast<std::uint8_t>((i * 31U + static_cast<std::size_t>(seed) * std::size_t{17} + (i >> 6U)) & 0xFFU);
   }
   return out;
 }
@@ -342,7 +343,7 @@ void TestCorruptTruncatedAndZeroByteRejection() {
       io.seekg(44);
       char b = 0;
       io.read(&b, 1);
-      b = static_cast<char>(b ^ 0x01);
+      b = static_cast<char>(static_cast<unsigned char>(b) ^ 0x01U);
       io.seekp(44);
       io.write(&b, 1);
     }

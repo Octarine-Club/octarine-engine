@@ -32,7 +32,7 @@ namespace {
 // Write a real, decodable PNG (solid color) so IMG_LoadTexture_IO succeeds.
 bool WritePng(const std::string& path, const unsigned char r, const unsigned char g, const unsigned char b) {
   std::vector<unsigned char> pixels;
-  pixels.reserve(8 * 8 * 4);
+  pixels.reserve(std::size_t{8} * 8 * 4);
   for (int i = 0; i < 8 * 8; ++i) {
     pixels.push_back(r);
     pixels.push_back(g);

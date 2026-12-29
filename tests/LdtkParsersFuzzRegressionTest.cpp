@@ -147,7 +147,7 @@ void TestOxmlDeepNestingRejectedCleanly() {
 
   // Unbounded recursion previously caused ASan stack-overflow on deeply nested opening tags.
   std::string deepOxml;
-  deepOxml.reserve(18000u * 3u);
+  deepOxml.reserve(std::size_t{18000} * 3);
   for (int i = 0; i < 18000; ++i) {
     deepOxml += "<a>";
   }

@@ -371,10 +371,12 @@ void RenderDebugGUISystem::ScriptErrorToastWindow() {
                                  viewport->WorkPos.y + viewport->WorkSize.y - kMargin),
                           ImGuiCond_Always, ImVec2(1.0f, 1.0f));
   ImGui::SetNextWindowBgAlpha(kToastBgAlpha);
-  constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
-                                      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs |
-                                      ImGuiWindowFlags_AlwaysAutoResize;
+  constexpr ImGuiWindowFlags kFlags = static_cast<ImGuiWindowFlags>(
+      static_cast<unsigned int>(ImGuiWindowFlags_NoDecoration) | static_cast<unsigned int>(ImGuiWindowFlags_NoMove) |
+      static_cast<unsigned int>(ImGuiWindowFlags_NoSavedSettings) |
+      static_cast<unsigned int>(ImGuiWindowFlags_NoFocusOnAppearing) |
+      static_cast<unsigned int>(ImGuiWindowFlags_NoNav) | static_cast<unsigned int>(ImGuiWindowFlags_NoInputs) |
+      static_cast<unsigned int>(ImGuiWindowFlags_AlwaysAutoResize));
   ImGui::Begin("##script-error-toast", nullptr, kFlags);
   ImGui::TextColored(kToastHeaderColor, "Script error%s (%d)", fresh.size() == 1 ? "" : "s",
                      static_cast<int>(fresh.size()));

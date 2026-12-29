@@ -240,7 +240,7 @@ void EmitStagedBatch(StagingWriteContext& out, const BatchGroupKey& key, const s
 }
 
 [[nodiscard]] bool SubmitSingleStagedBatch(const SDL_Vertex* vertices, const StagedParticleBatch& batch,
-                                           RenderQueue& renderQueue) noexcept {
+                                           RenderQueue& renderQueue) {
   constexpr auto kMaxInt = static_cast<std::size_t>(std::numeric_limits<int>::max());
   if (vertices == nullptr || batch.indices == nullptr || batch.vertexCount == 0U || (batch.vertexCount % 4U) != 0U ||
       batch.vertexCount > kMaxInt || batch.indexCount > kMaxInt || batch.indexCount != (batch.vertexCount / 4U) * 6U) {
@@ -731,7 +731,7 @@ struct RenderQueueSubmitContext {
   RenderQueue* renderQueue = nullptr;
 };
 
-void EmitBatchToRenderQueue(void* userData, const StagedParticleBatch& batch) noexcept {
+void EmitBatchToRenderQueue(void* userData, const StagedParticleBatch& batch) {
   auto* ctx = static_cast<RenderQueueSubmitContext*>(userData);
   static_cast<void>(SubmitSingleStagedBatch(ctx->vertices, batch, *ctx->renderQueue));
 }
@@ -799,7 +799,7 @@ void BuildParticleRenderStaging(const ParticleWorld& world, const ParticleRender
   staging.droppedQuads = stats.droppedQuads;
 }
 
-std::uint32_t SubmitStagedParticleBatches(const ParticleRenderStaging& staging, RenderQueue& renderQueue) noexcept {
+std::uint32_t SubmitStagedParticleBatches(const ParticleRenderStaging& staging, RenderQueue& renderQueue) {
   std::uint32_t submitted = 0U;
   const SDL_Vertex* vertices = staging.vertices.data();
   const std::size_t maxVerts = staging.vertices.size();

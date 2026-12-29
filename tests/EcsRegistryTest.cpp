@@ -603,5 +603,58 @@ OCTARINE_TEST_SUITE(EcsRegistryTest) {
     Check(registry.IsAlive(e3), "e3 remains alive");
   }
 
+  // Non-throwing component family IDs and TryGet / TryGetComponentPtr lookups.
+  {
+    struct NeverRegistered {
+      int value = 0;
+    };
+    struct SingletonTag {
+      int value = 0;
+    };
+
+    Registry registry;
+    const Registry& constReg = registry;
+    const Entity e = registry.CreateEntity();
+
+    Check(noexcept(GetComponentFamily<Position>()), "GetComponentFamily<T> is noexcept");
+    Check(noexcept(registry.TryComponent<Position>()), "Registry::TryComponent<T> is noexcept");
+    Check(noexcept(registry.TryGet<SingletonTag>()), "Registry::TryGet<T> is noexcept");
+    Check(noexcept(constReg.TryGet<SingletonTag>()), "const Registry::TryGet<T> is noexcept");
+    Check(noexcept(registry.TryGetComponentPtr<Position>(e)), "Registry::TryGetComponentPtr<T> is noexcept");
+
+    Check(GetComponentFamily<Position>() == GetComponentFamily<const Position>(),
+          "GetComponentFamily strips top-level const");
+    Check(GetComponentFamily<Position>() == GetComponentFamily<Position&>(), "GetComponentFamily strips lvalue ref");
+    Check(GetComponentFamily<Position>() == GetComponentFamily<const Position&>(),
+          "GetComponentFamily strips const lvalue ref");
+    Check(GetComponentFamily<Position>() != GetComponentFamily<Velocity>(),
+          "distinct component types receive distinct family IDs");
+
+    Check(registry.TryGetComponentPtr<NeverRegistered>(e) == nullptr,
+          "TryGetComponentPtr returns null for never-registered component");
+    Check(registry.TryGetComponentPtr<Velocity>(e) == nullptr,
+          "TryGetComponentPtr returns null when entity lacks component");
+
+    registry.AddComponent(e, Position{4.0f, 5.0f});
+    Position* posPtr = registry.TryGetComponentPtr<Position>(e);
+    Check(posPtr != nullptr && posPtr->x == 4.0f && posPtr->y == 5.0f,
+          "TryGetComponentPtr returns pointer to live component");
+    if (posPtr != nullptr) {
+      posPtr->x = 12.0f;
+    }
+    Check(registry.GetComponent<Position>(e).x == 12.0f, "mutating via TryGetComponentPtr updates stored component");
+
+    registry.BlamEntity(e);
+    registry.ValidateInvariants();
+    Check(registry.TryGetComponentPtr<Position>(e) == nullptr,
+          "TryGetComponentPtr returns null for destroyed stale entity");
+
+    Check(constReg.TryGet<SingletonTag>() == nullptr, "TryGet returns null before Set");
+    registry.Set<SingletonTag>(SingletonTag{77});
+    const SingletonTag* tagPtr = constReg.TryGet<SingletonTag>();
+    Check(tagPtr != nullptr && tagPtr->value == 77, "TryGet returns pointer to Set singleton");
+    registry.ValidateInvariants();
+  }
+
   return octarine::test::Result();
 }

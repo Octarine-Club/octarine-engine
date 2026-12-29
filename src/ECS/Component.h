@@ -2,43 +2,39 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstring>
 #include <new>
 #include <optional>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
 #include "Entity.h"
 
-constexpr size_t kChunkSize = 16 * 1024;  // 16KB
-
-#include <mutex>
-#include <string_view>
-#include <unordered_map>
+constexpr size_t kChunkSize = size_t{16} * size_t{1024};  // 16KB
 
 class Archetype;
 
 class ComponentTypeManager {
  public:
-  static uint32_t GetId(std::string_view name) {
-    static std::unordered_map<std::string_view, uint32_t> name_to_id;
-    static uint32_t next_id = 0;
-    static std::mutex mutex;
-    std::lock_guard<std::mutex> lock(mutex);
-    auto it = name_to_id.find(name);
-    if (it != name_to_id.end()) return it->second;
-    uint32_t id = next_id++;
-    name_to_id[name] = id;
-    return id;
+  static uint32_t NextId() noexcept {
+    static std::atomic<uint32_t> next_id{0};
+    return next_id.fetch_add(1, std::memory_order_relaxed);
   }
 };
 
 template <typename T>
-inline uint32_t GetComponentFamily() {
-  static uint32_t id = ComponentTypeManager::GetId(typeid(T).name());
-  return id;
+inline uint32_t GetComponentFamily() noexcept {
+  using CleanT = std::remove_cvref_t<T>;
+  if constexpr (!std::is_same_v<T, CleanT>) {
+    return GetComponentFamily<CleanT>();
+  } else {
+    static const uint32_t id = ComponentTypeManager::NextId();
+    return id;
+  }
 }
 
 struct ChunkHeader {
@@ -137,7 +133,7 @@ class Chunk {
   Chunk(const Chunk&) = delete;
   Chunk& operator=(const Chunk&) = delete;
 
-  [[nodiscard]] void* GetComponentArray(const size_t offset) const {
+  [[nodiscard]] void* GetComponentArray(const size_t offset) const noexcept {
     assert(offset < kUsableSpace);
     return buffer_ + offset;
   }
@@ -440,7 +436,7 @@ class Archetype {
 
   static constexpr size_t kInvalidComponentIndex = static_cast<size_t>(-1);
 
-  [[nodiscard]] size_t GetComponentIndex(const ComponentID id) const {
+  [[nodiscard]] size_t GetComponentIndex(const ComponentID id) const noexcept {
     for (size_t i = 0; i < archetype_type_.size(); ++i) {
       if (archetype_type_[i] == id) return i;
       if (archetype_type_[i] > id) break;
@@ -468,7 +464,7 @@ class Archetype {
   }
 
   template <typename T>
-  T* GetComponentArrayByIndex(const size_t chunkIndex, const size_t componentIndex) const {
+  T* GetComponentArrayByIndex(const size_t chunkIndex, const size_t componentIndex) const noexcept {
     assert(chunkIndex < chunks_.size());
     assert(componentIndex < component_offsets_.size());
     return static_cast<T*>(chunks_[chunkIndex].GetComponentArray(component_offsets_[componentIndex]));

@@ -2672,7 +2672,7 @@ void TestGlyphAtlasIntegerScaleAndRenderTextTwoLevelCache() {
       ttfOut.write(reinterpret_cast<const char*>(kMinimalTestTtf), sizeof(kMinimalTestTtf));
     }
     {
-      std::vector<unsigned char> pixels(8 * 8 * 4, 255);
+      std::vector<unsigned char> pixels(std::size_t{8} * std::size_t{8} * std::size_t{4}, 255);
       Check(stbi_write_png((tmpDir / "assets" / "atlases" / "atlas-16.atlas.png").string().c_str(), 8, 8, 4,
                            pixels.data(), 32) != 0,
             "synthetic 8x8 atlas PNG written");

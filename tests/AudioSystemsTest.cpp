@@ -525,15 +525,15 @@ std::vector<std::uint8_t> DecodeBase64(const std::string_view input) {
   };
   std::vector<std::uint8_t> out;
   out.reserve((input.size() * 3U) / 4U);
-  int acc = 0;
+  std::uint32_t acc = 0U;
   int bits = -8;
   for (const char ch : input) {
     const int d = val(static_cast<unsigned char>(ch));
     if (d < 0) continue;
-    acc = (acc << 6) + d;
+    acc = (acc << 6U) | static_cast<std::uint32_t>(d);
     bits += 6;
     if (bits >= 0) {
-      out.push_back(static_cast<std::uint8_t>((acc >> bits) & 0xFF));
+      out.push_back(static_cast<std::uint8_t>((acc >> static_cast<unsigned int>(bits)) & 0xFFU));
       bits -= 8;
     }
   }
@@ -700,6 +700,16 @@ void TestMultiBusMixerAndSpatialPreservation() {
     Check(std::abs(audio.GetBusVolume(AudioBus::Music) - 0.6F) < 1e-4F, "FadeBus reaches midpoint at half duration");
     audio.UpdateMixer(0.6F);
     Check(std::abs(audio.GetBusVolume(AudioBus::Music) - 0.2F) < 1e-4F, "FadeBus clamps to target at completion");
+
+    // Bus name parsing (zero-alloc ASCII case-insensitive lookup).
+    Check(AudioSystem::ParseBusName("master") == AudioBus::Master, "ParseBusName parses lowercase master");
+    Check(AudioSystem::ParseBusName("MUSIC") == AudioBus::Music, "ParseBusName parses uppercase MUSIC");
+    Check(AudioSystem::ParseBusName("SfX") == AudioBus::Sfx, "ParseBusName parses mixed-case SfX");
+    Check(AudioSystem::ParseBusName("Ambience") == AudioBus::Ambience, "ParseBusName parses Ambience");
+    Check(AudioSystem::ParseBusName("uI") == AudioBus::Ui, "ParseBusName parses uI");
+    Check(!AudioSystem::ParseBusName("").has_value(), "ParseBusName rejects empty string");
+    Check(!AudioSystem::ParseBusName("unknown").has_value(), "ParseBusName rejects unknown bus");
+    Check(!AudioSystem::ParseBusName("music ").has_value(), "ParseBusName rejects trailing whitespace");
 
     audio.Shutdown();
   }

@@ -749,7 +749,7 @@ bool SetPresentationModeState(LuaBindingContext& ctx, const std::string_view mod
     SyncLogicalDimensionsOnPresentationMode(ctx, *config, *parsed);
   }
   if (auto* settings = GetOrCreateUserSettings(ctx)) {
-    settings->presentationMode = *parsed;
+    settings->presentationMode = parsed;
   }
   return true;
 }
@@ -759,10 +759,11 @@ std::string GetTextureScaleModeState(LuaBindingContext& ctx) {
       settings && settings->textureScaleMode.has_value() && !settings->textureScaleMode->empty()) {
     return *settings->textureScaleMode;
   }
-  if (const auto* config = ctx.GetRegistry()->TryGet<GameConfig>();
-      config && config->HasLoadedConfig() && config->GetDefaultScaleMode().has_value()) {
-    if (const auto parsed = ParseScaleModeString(*config->GetDefaultScaleMode())) {
-      return toScaleModeString(*parsed);
+  if (const auto* config = ctx.GetRegistry()->TryGet<GameConfig>(); config && config->HasLoadedConfig()) {
+    if (const auto defaultMode = config->GetDefaultScaleMode(); defaultMode.has_value()) {
+      if (const auto parsed = ParseScaleModeString(*defaultMode)) {
+        return toScaleModeString(*parsed);
+      }
     }
   }
   if (const auto* settings = GetOrCreateUserSettings(ctx);
@@ -1745,7 +1746,7 @@ std::vector<DisplayModeRecord> QuerySdlDisplayModes(const int displayIndex) {
   for (int i = 0; i < modeCount; ++i) {
     AppendUniqueDisplayMode(records, modes[i]);
   }
-  SDL_free(modes);
+  SDL_free(static_cast<void*>(modes));
   SortDisplayModesDescending(records);
   return records;
 }
@@ -2447,7 +2448,8 @@ sol::table ExportDiagnosticBundleLua(sol::this_state ts, LuaBindingContext& ctx,
     auto syncRes = std::make_shared<std::optional<octarine::DiagnosticBundleResult>>();
     const bool queued = requester->request(
         saveDataPath, relShotPath,
-        [cb, saveDataPath, metadataJson, runtimeInfo, syncRes](const bool shotOk, const std::string& shotPath) {
+        [cb = cb, saveDataPath = saveDataPath, metadataJson = metadataJson, runtimeInfo = runtimeInfo,
+         syncRes = syncRes](const bool shotOk, const std::string& shotPath) {
           octarine::DiagnosticBundleOptions opts{};
           opts.saveDataPath = saveDataPath;
           opts.screenshotPath = shotOk ? shotPath : std::string{};

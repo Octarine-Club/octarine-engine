@@ -99,7 +99,7 @@ void BuildParticleRenderStaging(const ParticleWorld& world, const ParticleRender
                                 ParticleRenderStaging& staging);
 
 // Thin submission wrapper converting a pure-CPU ParticleRenderStaging into RenderQueue PARTICLE_BATCH commands.
-std::uint32_t SubmitStagedParticleBatches(const ParticleRenderStaging& staging, RenderQueue& renderQueue) noexcept;
+std::uint32_t SubmitStagedParticleBatches(const ParticleRenderStaging& staging, RenderQueue& renderQueue);
 
 // Expands visible ParticleWorld v2 blocks into the bounded SDL_Vertex scratch arena and submits
 // coalesced PARTICLE_BATCH commands to RenderQueue (zero-copy, multi-chunk safe, 3-tier fallback).

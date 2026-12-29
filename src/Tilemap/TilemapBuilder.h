@@ -3,11 +3,11 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -46,11 +46,13 @@ class TilemapBuilder {
     if (identifier == "Chunk_Palette" || identifier == "Palette" || identifier == "__Palette") {
       return true;
     }
-    const std::string needle = "palette";
-    const auto it = std::search(
-        identifier.begin(), identifier.end(), needle.begin(), needle.end(), [](const char c1, const char c2) {
-          return std::tolower(static_cast<unsigned char>(c1)) == std::tolower(static_cast<unsigned char>(c2));
-        });
+    constexpr std::string_view kNeedle = "palette";
+    const auto it = std::search(identifier.begin(), identifier.end(), kNeedle.begin(), kNeedle.end(),
+                                [](const char c1, const char c2) noexcept {
+                                  const char lowered =
+                                      (c1 >= 'A' && c1 <= 'Z') ? static_cast<char>(c1 + ('a' - 'A')) : c1;
+                                  return lowered == c2;
+                                });
     return it != identifier.end();
   }
 
@@ -118,9 +120,9 @@ class TilemapBuilder {
     cmd.srcRect = SDL_FRect{sliceX + quad.srcX + inset, sliceY + quad.srcY + inset, gridSize - 2.0f * inset,
                             gridSize - 2.0f * inset};
 
-    int flipVal = SDL_FLIP_NONE;
-    if (quad.flipX) flipVal |= SDL_FLIP_HORIZONTAL;
-    if (quad.flipY) flipVal |= SDL_FLIP_VERTICAL;
+    unsigned int flipVal = static_cast<unsigned int>(SDL_FLIP_NONE);
+    if (quad.flipX) flipVal |= static_cast<unsigned int>(SDL_FLIP_HORIZONTAL);
+    if (quad.flipY) flipVal |= static_cast<unsigned int>(SDL_FLIP_VERTICAL);
     cmd.flip = static_cast<SDL_FlipMode>(flipVal);
 
     outTiles.push_back(std::move(cmd));

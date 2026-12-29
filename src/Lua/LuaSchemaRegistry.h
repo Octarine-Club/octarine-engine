@@ -82,12 +82,10 @@ struct LuaTypeName {
                          std::is_same_v<U, sol::string_view> || std::is_same_v<U, const char*> ||
                          std::is_same_v<U, char*>) {
       return "string";
-    } else if constexpr (std::integral<U>) {
+    } else if constexpr (std::integral<U> || std::is_enum_v<U>) {
       return "integer";
     } else if constexpr (std::floating_point<U>) {
       return "number";
-    } else if constexpr (std::is_enum_v<U>) {
-      return "integer";
     } else if constexpr (std::is_same_v<U, Entity>) {
       return "entity";
     } else if constexpr (std::is_same_v<U, glm::vec2>) {
@@ -525,14 +523,14 @@ class LuaSchemaRegistry {
 
   template <typename T>
   static void QueueUsertypeIntrospection(std::string_view usertypeName) {
-    const std::string clsName(usertypeName);
+    std::string clsName(usertypeName);
     for (const auto& existing : probes()) {
       if (existing.className == clsName) return;
     }
     UsertypeProbeEntry entry;
     entry.className = clsName;
-    entry.registerMetatables = [clsName](sol::state& lua) { RegisterUsertypeMetatables<T>(lua, clsName); };
-    entry.introspectMembers = [clsName](sol::state& lua) {
+    entry.registerMetatables = [name = clsName](sol::state& lua) { RegisterUsertypeMetatables<T>(lua, name); };
+    entry.introspectMembers = [name = std::move(clsName)](sol::state& lua) {
       lua_State* L = lua.lua_state();
       auto maybeUts = sol::u_detail::maybe_get_usertype_storage<T>(L);
       if (!maybeUts) return;
@@ -540,7 +538,7 @@ class LuaSchemaRegistry {
       if constexpr (std::is_default_constructible_v<T>) {
         sampleObj = sol::make_object(lua, T{});
       }
-      IntrospectFromStorageBase(L, *maybeUts, clsName, sampleObj);
+      IntrospectFromStorageBase(L, *maybeUts, name, sampleObj);
     };
     probes().push_back(std::move(entry));
   }

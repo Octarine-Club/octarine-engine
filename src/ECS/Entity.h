@@ -19,8 +19,8 @@ struct Entity {
 
   explicit Entity(const EcsId t_id) : id(t_id) {}
 
-  [[nodiscard]] std::uint32_t GetId() const { return static_cast<std::uint32_t>(id); }
-  [[nodiscard]] EntityGeneration GetGeneration() const {
+  [[nodiscard]] std::uint32_t GetId() const noexcept { return static_cast<std::uint32_t>(id); }
+  [[nodiscard]] EntityGeneration GetGeneration() const noexcept {
     return static_cast<EntityGeneration>(id >> kEntityGenerationOffset);
   }
 
@@ -73,7 +73,7 @@ class EntityManager {
     available_entities_.push_back(baseId);
   }
 
-  [[nodiscard]] bool IsValid(const Entity entity) const {
+  [[nodiscard]] bool IsValid(const Entity entity) const noexcept {
     const std::uint32_t baseId = entity.GetId();
     return baseId < generations_.size() && generations_[baseId] == entity.GetGeneration();
   }

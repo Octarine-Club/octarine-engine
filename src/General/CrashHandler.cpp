@@ -290,7 +290,7 @@ std::size_t AppendUintHex(char* dst, std::size_t offset, std::size_t capacity, s
   std::size_t count = 0;
   do {
     digits[count++] = kHexDigits[value & 0xFU];
-    value >>= 4;
+    value >>= 4U;
   } while (value != 0 && count < sizeof(digits));
   while (count > 0 && offset + 1 < capacity) {
     dst[offset++] = digits[--count];
@@ -397,11 +397,12 @@ void RestoreDefaultAndReraise(const int sig) {
 }
 
 bool WriteCrashReportToPath(const char* pathBuf, const int sig, const siginfo_t* info) {
-  int openFlags = O_WRONLY | O_CREAT | O_TRUNC;
+  unsigned int openFlags =
+      static_cast<unsigned int>(O_WRONLY) | static_cast<unsigned int>(O_CREAT) | static_cast<unsigned int>(O_TRUNC);
 #ifdef O_CLOEXEC
-  openFlags |= O_CLOEXEC;
+  openFlags |= static_cast<unsigned int>(O_CLOEXEC);
 #endif
-  const int fd = ::open(pathBuf, openFlags, 0600);
+  const int fd = ::open(pathBuf, static_cast<int>(openFlags), 0600);
   if (fd < 0) {
     return false;
   }

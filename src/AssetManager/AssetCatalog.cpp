@@ -45,7 +45,7 @@ std::optional<AssetType> ClassifyByExtension(const fs::path& path) {
 }
 
 std::optional<ScaleMode> ParseScaleMode(const std::string& s) {
-  if (const auto parsed = ParseScaleModeString(s)) return *parsed;
+  if (const auto parsed = ParseScaleModeString(s)) return parsed;
   Logger::Warn("AssetCatalog: unknown scale_mode '" + s + "', ignoring");
   return std::nullopt;
 }

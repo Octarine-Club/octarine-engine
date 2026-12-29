@@ -98,7 +98,7 @@ void SanitizeLayerBounds(EmitterLayerDef& layer) noexcept {
   layer.featureMask = ParticleEffectRegistry::ComputeLayerFeatureMask(layer);
 }
 
-void BakeSingleLayer(EmitterLayerDef& layer, const LayerAuthoringData* la) noexcept {
+void BakeSingleLayer(EmitterLayerDef& layer, const LayerAuthoringData* la) {
   if (la != nullptr) {
     ParticleEffectRegistry::BakeFloatLut(la->sizeCurve, la->sizeInterp, layer.sizeLut, 1.0F);
     ParticleEffectRegistry::BakeFloatLut(la->speedCurve, la->speedInterp, layer.speedLut, 1.0F);
@@ -261,7 +261,7 @@ EffectAuthoringData* ParticleEffectRegistry::GetAuthoringMutable(const EffectId 
   return &authoringSlots_[id.value];
 }
 
-void ParticleEffectRegistry::BakeLuts(const EffectId id) noexcept {
+void ParticleEffectRegistry::BakeLuts(const EffectId id) {
   if (!id.IsValid() || id.value >= effects_.size()) {
     return;
   }
@@ -299,7 +299,7 @@ void ParticleEffectRegistry::ClearSceneScoped() noexcept {
 }
 
 void ParticleEffectRegistry::BakeFloatLut(const std::vector<FloatKeyframe>& keys, const CurveInterp interp,
-                                          BakedFloatLut& out, const float defaultValue) noexcept {
+                                          BakedFloatLut& out, const float defaultValue) {
   out.interp = interp;
   if (keys.empty()) {
     out.FillConstant(defaultValue);
@@ -339,7 +339,7 @@ void ParticleEffectRegistry::BakeFloatLut(const std::vector<FloatKeyframe>& keys
 }
 
 void ParticleEffectRegistry::BakeColorLut(const std::vector<ColorKeyframe>& keys, const CurveInterp interp,
-                                          BakedColorLut& out) noexcept {
+                                          BakedColorLut& out) {
   out.interp = interp;
   if (keys.empty()) {
     out.FillConstant(SDL_FColor{1.0F, 1.0F, 1.0F, 1.0F});

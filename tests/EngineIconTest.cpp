@@ -57,7 +57,7 @@ OCTARINE_TEST_SUITE(EngineIconTest) {
   Check(largeSurf != nullptr, "Created 512x512 test surface");
   if (largeSurf != nullptr) {
     SDL_ClearSurface(largeSurf, 0.25f, 0.5f, 0.75f, 1.0f);
-    std::vector<std::uint8_t> pngBuf(512u * 512u * 4u);
+    std::vector<std::uint8_t> pngBuf(std::size_t{512} * std::size_t{512} * std::size_t{4});
     SDL_IOStream* memIo = SDL_IOFromMem(pngBuf.data(), pngBuf.size());
     const bool saved = memIo != nullptr && IMG_SavePNG_IO(largeSurf, memIo, false);
     const Sint64 pngBytes = memIo != nullptr ? SDL_TellIO(memIo) : 0;

@@ -14,11 +14,11 @@ struct UIStylePatch {
   std::uint8_t borderWidth = 0;
   std::uint8_t reserved = 0;
 
-  static constexpr std::uint8_t kHasBg = 1u << 0;
-  static constexpr std::uint8_t kHasBorder = 1u << 1;
-  static constexpr std::uint8_t kHasText = 1u << 2;
-  static constexpr std::uint8_t kHasOpacity = 1u << 3;
-  static constexpr std::uint8_t kHasBorderWidth = 1u << 4;
+  static constexpr std::uint8_t kHasBg = 1u << 0u;
+  static constexpr std::uint8_t kHasBorder = 1u << 1u;
+  static constexpr std::uint8_t kHasText = 1u << 2u;
+  static constexpr std::uint8_t kHasOpacity = 1u << 3u;
+  static constexpr std::uint8_t kHasBorderWidth = 1u << 4u;
 
   [[nodiscard]] bool HasBg() const noexcept { return (flags & kHasBg) != 0; }
   [[nodiscard]] bool HasBorder() const noexcept { return (flags & kHasBorder) != 0; }

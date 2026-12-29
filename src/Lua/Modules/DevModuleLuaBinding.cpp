@@ -599,7 +599,7 @@ struct ParticlePreviewResult {
   bool ok = false;
 };
 
-[[nodiscard]] AssetManager* TryGetPreviewAssets(Registry& reg) noexcept {
+[[nodiscard]] AssetManager* TryGetPreviewAssets(Registry& reg) {
   if (auto* assets = reg.TryGet<AssetManager>()) {
     return assets;
   }
@@ -609,7 +609,7 @@ struct ParticlePreviewResult {
   return nullptr;
 }
 
-[[nodiscard]] MaterialRegistry* TryGetPreviewMaterials(Registry& reg) noexcept {
+[[nodiscard]] MaterialRegistry* TryGetPreviewMaterials(Registry& reg) {
   if (auto* materials = reg.TryGet<MaterialRegistry>()) {
     return materials;
   }
@@ -619,7 +619,7 @@ struct ParticlePreviewResult {
   return nullptr;
 }
 
-void ResolveDefaultPreviewCenter(const Registry& reg, float& outX, float& outY) noexcept {
+void ResolveDefaultPreviewCenter(const Registry& reg, float& outX, float& outY) {
   outX = kDefaultPreviewCenterX;
   outY = kDefaultPreviewCenterY;
   if (const auto* cam = reg.TryGet<CameraComponent>()) {
@@ -651,7 +651,7 @@ void ResolveDefaultPreviewCenter(const Registry& reg, float& outX, float& outY) 
   return octarine::particles::EffectId{};
 }
 
-[[nodiscard]] SDL_FColor ParsePreviewTint(const sol::object& obj, const SDL_FColor fallback) noexcept {
+[[nodiscard]] SDL_FColor ParsePreviewTint(const sol::object& obj, const SDL_FColor fallback) {
   if (obj.is<octarine::Color>()) {
     const auto c = obj.as<octarine::Color>();
     constexpr float kInv255 = 1.0F / 255.0F;
@@ -678,7 +678,7 @@ void ResolveDefaultPreviewCenter(const Registry& reg, float& outX, float& outY) 
                     std::clamp(a, 0.0F, 1.0F)};
 }
 
-[[nodiscard]] float ParsePreviewDir(const sol::object& obj, const float fallback) noexcept {
+[[nodiscard]] float ParsePreviewDir(const sol::object& obj, const float fallback) {
   if (obj.get_type() == sol::type::number) {
     const float v = obj.as<float>();
     return std::isfinite(v) ? v : fallback;
@@ -791,7 +791,7 @@ void ParsePreviewTimingAndPolicies(const sol::table& opts, ParticlePreviewOption
 void ApplyPreviewEffectOverrides(octarine::particles::ParticleEffectDef& def, const ParticlePreviewOptions& opts) {
   for (std::uint32_t i = 0U; i < def.layerCount; ++i) {
     auto& layer = def.layers[i];
-    if (opts.layerMask.has_value() && (((*opts.layerMask >> i) & 1U) == 0U)) {
+    if (opts.layerMask.has_value() && (((static_cast<unsigned int>(*opts.layerMask) >> i) & 1U) == 0U)) {
       layer.enabled = false;
     }
     if (opts.speedScale != 1.0F) {

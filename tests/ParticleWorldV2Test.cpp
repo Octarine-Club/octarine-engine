@@ -1079,9 +1079,9 @@ void TestHollowRingGeometryOnStandardRenderer() {
   bool colorsValid = true;
   bool allIntCoords = true;
   bool seamsWatertight = true;
-  for (int q = 0; q < 16; ++q) {
-    const SDL_Vertex* qv = cmd.vertices + (q * 4);
-    const SDL_Vertex* nextQv = cmd.vertices + (((q + 1) % 16) * 4);
+  for (std::size_t q = 0U; q < 16U; ++q) {
+    const SDL_Vertex* qv = cmd.vertices + (q * 4U);
+    const SDL_Vertex* nextQv = cmd.vertices + (((q + 1U) % 16U) * 4U);
     const float r0 = std::hypot(qv[0].position.x - 400.0F, qv[0].position.y - 301.0F);
     const float r1 = std::hypot(qv[1].position.x - 400.0F, qv[1].position.y - 301.0F);
     const float r2 = std::hypot(qv[2].position.x - 400.0F, qv[2].position.y - 301.0F);

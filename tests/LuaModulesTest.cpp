@@ -442,7 +442,9 @@ void TestCppLuaSaveInteropAndDefaults(sol::state& lua, Game& game, const std::fi
   const auto cppRead = store.ReadSaveWithCodec<sol::table, sol::table>("interop/slot.sav", luaCodec, luaCodec);
   Check(cppRead.ok && cppRead.meta.has_value(), "C++ ReadSaveWithCodec reads Lua-written save and meta");
   CheckEq(cppRead.payload["hp"].get<int>(), 30, "C++ decoded Lua payload hp == 30");
-  CheckEq((*cppRead.meta)["tag"].get<std::string>(), std::string("g3"), "C++ decoded Lua meta tag == g3");
+  if (cppRead.meta.has_value()) {
+    CheckEq((*cppRead.meta)["tag"].get<std::string>(), std::string("g3"), "C++ decoded Lua meta tag == g3");
+  }
 
   sol::table cppTbl = lua.create_table();
   cppTbl["hp"] = 999;

@@ -31,8 +31,9 @@ class BinaryWriter {
   void WriteU8(std::uint8_t v) { out_->push_back(static_cast<char>(v)); }
 
   void WriteU16(std::uint16_t v) {
-    out_->push_back(static_cast<char>(v & 0xFFU));
-    out_->push_back(static_cast<char>((v >> 8U) & 0xFFU));
+    const auto u = static_cast<unsigned int>(v);
+    out_->push_back(static_cast<char>(u & 0xFFU));
+    out_->push_back(static_cast<char>((u >> 8U) & 0xFFU));
   }
 
   void WriteU32(std::uint32_t v) {
@@ -149,8 +150,8 @@ class BinaryReader {
 
   [[nodiscard]] bool ReadU16(std::uint16_t& out) noexcept {
     if (Remaining() < 2) return false;
-    const auto b0 = static_cast<std::uint16_t>(static_cast<std::uint8_t>(data_[pos_]));
-    const auto b1 = static_cast<std::uint16_t>(static_cast<std::uint8_t>(data_[pos_ + 1]));
+    const auto b0 = static_cast<unsigned int>(static_cast<std::uint8_t>(data_[pos_]));
+    const auto b1 = static_cast<unsigned int>(static_cast<std::uint8_t>(data_[pos_ + 1]));
     pos_ += 2;
     out = static_cast<std::uint16_t>(b0 | (b1 << 8U));
     return true;

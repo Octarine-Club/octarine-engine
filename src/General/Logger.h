@@ -9,7 +9,7 @@
 
 class Logger {
  public:
-  static constexpr std::size_t kDefaultMaxFileSizeBytes = 5U * 1024U * 1024U;
+  static constexpr std::size_t kDefaultMaxFileSizeBytes = std::size_t{5} * std::size_t{1024} * std::size_t{1024};
   static constexpr std::size_t kDefaultMaxRotatedFiles = 3U;
 
   enum class LogLevel : std::uint8_t { Info, Warn, Error };

@@ -48,7 +48,7 @@ void ApplyWindowModeAndDisplayKeys(UserSettings& s, const std::string& key, cons
   }
   if (key == "presentation_mode" || key == "presentationMode") {
     if (const auto parsed = ParsePresentationMode(val)) {
-      s.presentationMode = *parsed;
+      s.presentationMode = parsed;
     }
     return;
   }
@@ -126,7 +126,7 @@ void ApplyEngineKey(UserSettings& s, const std::string& key, const std::string& 
   }
   if (key == "presentation_mode" || key == "presentationMode") {
     if (const auto parsed = ParsePresentationMode(val)) {
-      s.presentationMode = *parsed;
+      s.presentationMode = parsed;
     }
     return;
   }

@@ -189,22 +189,34 @@ void TestSchemaAndTypeValidation() {
   s.DefineSetting("difficulty", std::string("normal"));
 
   Check(s.HasSetting("screen_shake"), "defined setting exists");
-  Check(std::get<bool>(*s.GetSetting("screen_shake")), "defined default returned before set");
+  const auto initialShake = s.GetSetting("screen_shake");
+  Check(initialShake.has_value() && std::holds_alternative<bool>(*initialShake) && std::get<bool>(*initialShake),
+        "defined default returned before set");
 
   Check(s.SetSetting("screen_shake", false), "valid bool set succeeds");
-  Check(!std::get<bool>(*s.GetSetting("screen_shake")), "updated bool returned");
-  Check(std::get<bool>(*s.GetDefaultSetting("screen_shake")), "default remains true");
+  const auto updatedShake = s.GetSetting("screen_shake");
+  Check(updatedShake.has_value() && std::holds_alternative<bool>(*updatedShake) && !std::get<bool>(*updatedShake),
+        "updated bool returned");
+  const auto defaultShake = s.GetDefaultSetting("screen_shake");
+  Check(defaultShake.has_value() && std::holds_alternative<bool>(*defaultShake) && std::get<bool>(*defaultShake),
+        "default remains true");
 
   Check(!s.SetSetting("screen_shake", std::string("invalid")), "setting string into bool key rejected");
-  Check(!std::get<bool>(*s.GetSetting("screen_shake")), "rejected set leaves value intact");
+  const auto afterRejectShake = s.GetSetting("screen_shake");
+  Check(afterRejectShake.has_value() && std::holds_alternative<bool>(*afterRejectShake) &&
+            !std::get<bool>(*afterRejectShake),
+        "rejected set leaves value intact");
 
   Check(s.SetSetting("sfx_volume", int64_t{1}), "setting integer into double key coerces to double");
-  Check(std::holds_alternative<double>(*s.GetSetting("sfx_volume")) &&
-            std::abs(std::get<double>(*s.GetSetting("sfx_volume")) - 1.0) < 0.001,
+  const auto coercedVol = s.GetSetting("sfx_volume");
+  Check(coercedVol.has_value() && std::holds_alternative<double>(*coercedVol) &&
+            std::abs(std::get<double>(*coercedVol) - 1.0) < 0.001,
         "coerced value is double 1.0");
 
   Check(s.ResetSetting("screen_shake"), "ResetSetting succeeds");
-  Check(std::get<bool>(*s.GetSetting("screen_shake")), "ResetSetting restores default");
+  const auto resetShake = s.GetSetting("screen_shake");
+  Check(resetShake.has_value() && std::holds_alternative<bool>(*resetShake) && std::get<bool>(*resetShake),
+        "ResetSetting restores default");
 }
 
 void TestSerializationRoundTrip() {
@@ -252,16 +264,20 @@ void TestSerializationRoundTrip() {
   Check(std::abs(reloaded.fullscreenRefreshRate - 144.0F) < 0.01F, "roundtrip fullscreenRefreshRate");
   Check(reloaded.presentationMode == PresentationMode::IntegerScale, "roundtrip presentationMode");
   Check(reloaded.textureScaleMode == "pixelart", "roundtrip textureScaleMode");
-  Check(reloaded.vsync == original.vsync && *reloaded.vsync, "roundtrip vsync");
-  Check(reloaded.windowResizable == original.windowResizable && !*reloaded.windowResizable,
+  Check(reloaded.vsync.has_value() && reloaded.vsync == original.vsync && *reloaded.vsync, "roundtrip vsync");
+  Check(reloaded.windowResizable.has_value() && reloaded.windowResizable == original.windowResizable &&
+            !*reloaded.windowResizable,
         "roundtrip windowResizable");
   Check(reloaded.maximized == original.maximized, "roundtrip maximized");
   Check(std::abs(reloaded.masterVolume - original.masterVolume) < 0.001F, "roundtrip masterVolume");
   Check(reloaded.audioMuted == original.audioMuted, "roundtrip audioMuted");
   Check(reloaded.fpsTarget == original.fpsTarget, "roundtrip fpsTarget");
-  Check(!std::get<bool>(*reloaded.GetSetting("screen_shake")), "roundtrip bool setting");
-  Check(std::holds_alternative<double>(*reloaded.GetSetting("sfx_volume")) &&
-            std::abs(std::get<double>(*reloaded.GetSetting("sfx_volume")) - 1.0) < 0.001,
+  const auto reloadedShake = reloaded.GetSetting("screen_shake");
+  Check(reloadedShake.has_value() && std::holds_alternative<bool>(*reloadedShake) && !std::get<bool>(*reloadedShake),
+        "roundtrip bool setting");
+  const auto reloadedVol = reloaded.GetSetting("sfx_volume");
+  Check(reloadedVol.has_value() && std::holds_alternative<double>(*reloadedVol) &&
+            std::abs(std::get<double>(*reloadedVol) - 1.0) < 0.001,
         "roundtrip integral double 1.0 stays double");
   Check(reloaded.GetCustomSetting("gamepad_layout") == "southpaw", "roundtrip custom string 1");
   Check(reloaded.GetCustomSetting("special_chars") == "a = \"b\"\nc", "roundtrip escaped string");

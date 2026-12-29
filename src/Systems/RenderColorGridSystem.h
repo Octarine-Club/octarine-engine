@@ -180,7 +180,7 @@ class RenderColorGridSystem {
     const SDL_Color c2{grid.color2.r, grid.color2.g, grid.color2.b, grid.color2.a};
     for (int r = reg.rowMin; r <= reg.rowMax; ++r) {
       for (int c = reg.colMin; c <= reg.colMax; ++c) {
-        if (((c & 1) ^ (r & 1)) == 0) continue;
+        if (((static_cast<unsigned int>(c) & 1u) ^ (static_cast<unsigned int>(r) & 1u)) == 0u) continue;
 
         const float cellX = originX + static_cast<float>(c) * cellW;
         const float cellY = originY + static_cast<float>(r) * cellH;
@@ -210,7 +210,7 @@ class RenderColorGridSystem {
 
     for (int r = reg.rowMin; r <= reg.rowMax; ++r) {
       for (int c = reg.colMin; c <= reg.colMax; ++c) {
-        const bool isColor2 = (((c & 1) ^ (r & 1)) != 0);
+        const bool isColor2 = (((static_cast<unsigned int>(c) & 1u) ^ (static_cast<unsigned int>(r) & 1u)) != 0u);
         const void* batchKey = reinterpret_cast<const void*>(isColor2 ? kBatchKeyColor2 : kBatchKeyColor1);
         const SDL_Color& color = isColor2 ? c2 : c1;
 

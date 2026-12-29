@@ -414,7 +414,10 @@ void DrawAuditTab(const std::vector<UILayoutIssue>& issues, DebugMenuRegistry& d
     ImGui::TextColored(ImVec4(0.35f, 0.90f, 0.55f, 1.0f), "No layout geometry or focus issues detected.");
     return;
   }
-  if (!ImGui::BeginTable("##audit_tbl", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY)) {
+  constexpr auto kAuditTableFlags = static_cast<ImGuiTableFlags>(static_cast<unsigned int>(ImGuiTableFlags_Borders) |
+                                                                 static_cast<unsigned int>(ImGuiTableFlags_RowBg) |
+                                                                 static_cast<unsigned int>(ImGuiTableFlags_ScrollY));
+  if (!ImGui::BeginTable("##audit_tbl", 3, kAuditTableFlags)) {
     return;
   }
   ImGui::TableSetupColumn("Rule", ImGuiTableColumnFlags_WidthFixed, 145.0f);
@@ -470,7 +473,8 @@ bool TryParseHexByte(const char hi, const char lo, float& out) {
   const int a = HexCharToInt(hi);
   const int b = HexCharToInt(lo);
   if (a < 0 || b < 0) return false;
-  out = static_cast<float>((a << 4) | b) / 255.0f;
+  const unsigned int byteVal = (static_cast<unsigned int>(a) << 4U) | static_cast<unsigned int>(b);
+  out = static_cast<float>(byteVal) / 255.0f;
   return true;
 }
 
@@ -609,8 +613,10 @@ void DrawMockFieldsTable(UIPreviewer& previewer, const std::vector<MockFieldEntr
     ImGui::TextDisabled("No context variables bound in this view.");
     return;
   }
-  if (!ImGui::BeginTable("##mock_fields_tbl", 2,
-                         ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable)) {
+  constexpr auto kMockFieldsTableFlags = static_cast<ImGuiTableFlags>(
+      static_cast<unsigned int>(ImGuiTableFlags_BordersInnerV) | static_cast<unsigned int>(ImGuiTableFlags_RowBg) |
+      static_cast<unsigned int>(ImGuiTableFlags_Resizable));
+  if (!ImGui::BeginTable("##mock_fields_tbl", 2, kMockFieldsTableFlags)) {
     return;
   }
   ImGui::TableSetupColumn("Binding Path", ImGuiTableColumnFlags_WidthFixed, 170.0f);

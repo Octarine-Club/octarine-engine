@@ -270,7 +270,7 @@ class Registry {
 
   // Non-throwing equivalent of Component<T>() const. Returns nullopt when the type was never registered.
   template <typename T>
-  [[nodiscard]] std::optional<Entity> TryComponent() const {
+  [[nodiscard]] std::optional<Entity> TryComponent() const noexcept {
     const uint32_t family = GetComponentFamily<T>();
     if (family < family_to_entity_.size() && family_to_entity_[family].GetId() != static_cast<std::uint32_t>(-1) &&
         entity_manager_->IsValid(family_to_entity_[family])) {
@@ -591,7 +591,7 @@ class Registry {
 
   // Returns nullptr if T has never been Set.
   template <typename T>
-  [[nodiscard]] T* TryGet() {
+  [[nodiscard]] T* TryGet() noexcept {
     const uint32_t family = GetComponentFamily<T>();
     if (family >= singleton_components_.size()) return nullptr;
     const auto& anyVal = singleton_components_[family];
@@ -601,7 +601,7 @@ class Registry {
   }
 
   template <typename T>
-  [[nodiscard]] const T* TryGet() const {
+  [[nodiscard]] const T* TryGet() const noexcept {
     const uint32_t family = GetComponentFamily<T>();
     if (family >= singleton_components_.size()) return nullptr;
     const auto& anyVal = singleton_components_[family];

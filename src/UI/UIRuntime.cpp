@@ -1329,7 +1329,7 @@ sol::protected_function MakeControllerItemCallback(const std::shared_ptr<UIViewI
   std::weak_ptr<UIViewInstance> weakView = view;
   return lua
       .create_table_with("fn",
-                         [weakView, methodName, scope]() {
+                         [weakView, methodName = methodName, scope = scope]() {
                            if (auto v = weakView.lock()) {
                              sol::object itemArg = LookupKeyInTable(scope, "item");
                              if (itemArg == sol::lua_nil) {
@@ -1591,7 +1591,7 @@ void ConfigureToggleEntity(const std::shared_ptr<UIViewInstance>& view, Entity e
   ApplyButtonInputAttrs(node, btn);
   std::weak_ptr<UIViewInstance> weakView = view;
   btn.clickFunction = lua.create_table_with("fn",
-                                            [weakView, entity, bindPath, onChangeMethod]() {
+                                            [weakView, entity, bindPath = bindPath, onChangeMethod = onChangeMethod]() {
                                               if (auto v = weakView.lock()) {
                                                 HandleToggleClick(v, entity, bindPath, onChangeMethod);
                                               }
@@ -1607,7 +1607,7 @@ void ConfigureToggleEntity(const std::shared_ptr<UIViewInstance>& view, Entity e
     std::unordered_set<std::string> deps;
     ExtractExprIdentifiers(bindPath, deps);
     view->AddRefreshFn(
-        [weakView, entity, bindPath]() {
+        [weakView, entity, bindPath = bindPath]() {
           auto v = LockActiveView(weakView);
           if (!v || !v->context.valid()) return;
           SetEntityChecked(v->runtime->GetRegistry(), entity, ObjectToBool(GetPathValue(v->context, bindPath)));
@@ -1669,12 +1669,13 @@ void ConfigureRadioButtonEntity(const std::shared_ptr<UIViewInstance>& view, Ent
   ApplyButtonInputAttrs(node, btn);
   std::weak_ptr<UIViewInstance> weakView = view;
   btn.clickFunction =
-      lua.create_table_with("fn",
-                            [weakView, entity, optionValue, radioGroup, onClickMethod]() {
-                              if (auto v = weakView.lock()) {
-                                HandleRadioButtonClick(v, entity, optionValue, radioGroup, onClickMethod);
-                              }
-                            })
+      lua.create_table_with(
+             "fn",
+             [weakView, entity, optionValue = optionValue, radioGroup = radioGroup, onClickMethod = onClickMethod]() {
+               if (auto v = weakView.lock()) {
+                 HandleRadioButtonClick(v, entity, optionValue, radioGroup, onClickMethod);
+               }
+             })
           .get<sol::protected_function>("fn");
 
   ApplyButtonSounds(node, resolved, btn);
@@ -1935,7 +1936,7 @@ void AttachTooltipAttribute(const std::shared_ptr<UIViewInstance>& view, const E
     ExtractInterpolatedIdentifiers(rawTip, deps);
     std::weak_ptr<UIViewInstance> weakView = view;
     view->AddRefreshFn(
-        [weakView, targetEntity, labelEnt, rawTip, scope]() {
+        [weakView, targetEntity, labelEnt, rawTip = rawTip, scope = scope]() {
           auto v = LockActiveView(weakView);
           if (!v) return;
           Registry* r = v->runtime->GetRegistry();
@@ -2264,7 +2265,7 @@ void RegisterDropdownReactiveBindings(const std::shared_ptr<UIViewInstance>& vie
     std::unordered_set<std::string> deps;
     ExtractExprIdentifiers(bindPath, deps);
     view->AddRefreshFn(
-        [weakView, entity, bindPath]() {
+        [weakView, entity, bindPath = bindPath]() {
           auto v = LockActiveView(weakView);
           if (!v || !v->context.valid()) return;
           SyncDropdownValueFromString(v->runtime->GetRegistry(), entity,
@@ -2277,7 +2278,7 @@ void RegisterDropdownReactiveBindings(const std::shared_ptr<UIViewInstance>& vie
     std::unordered_set<std::string> optDeps;
     ExtractExprIdentifiers(optionsExpr, optDeps);
     view->AddRefreshFn(
-        [weakView, entity, optionsExpr, bindPath, scope]() {
+        [weakView, entity, optionsExpr = std::move(optionsExpr), bindPath = bindPath, scope = scope]() {
           if (auto v = LockActiveView(weakView)) {
             RefreshDropdownOptionsFromBinding(v, entity, optionsExpr, bindPath, scope);
           }
@@ -2318,19 +2319,19 @@ void ConfigureDropdownEntity(const std::shared_ptr<UIViewInstance>& view, const 
   dd.placeholder = EvalInterpolatedString(lua, node.GetAttr("placeholder", "Select..."), scope);
   std::weak_ptr<UIViewInstance> weakView = view;
   dd.onSelectCallback =
-      lua.create_table_with("fn",
-                            [weakView, entity, bindPath, onChangeMethod](int, const std::string& val) {
-                              auto v = weakView.lock();
-                              if (!v) return;
-                              sol::object valObj = sol::make_object(*v->runtime->GetLua(), val);
-                              if (!bindPath.empty() && v->context.valid()) {
-                                SetPathValue(v->context, bindPath, valObj);
-                                v->RefreshKey(LastDotPathSegment(bindPath));
-                              }
-                              v->InvokeController(onChangeMethod, valObj);
-                              DispatchEntityStringCallbacks(v, v->changeCallbacks, entity, val,
-                                                            "UI dropdown on-change");
-                            })
+      lua.create_table_with(
+             "fn",
+             [weakView, entity, bindPath = bindPath, onChangeMethod = onChangeMethod](int, const std::string& val) {
+               auto v = weakView.lock();
+               if (!v) return;
+               sol::object valObj = sol::make_object(*v->runtime->GetLua(), val);
+               if (!bindPath.empty() && v->context.valid()) {
+                 SetPathValue(v->context, bindPath, valObj);
+                 v->RefreshKey(LastDotPathSegment(bindPath));
+               }
+               v->InvokeController(onChangeMethod, valObj);
+               DispatchEntityStringCallbacks(v, v->changeCallbacks, entity, val, "UI dropdown on-change");
+             })
           .get<sol::protected_function>("fn");
   reg->AddComponent(entity, std::move(dd));
 
@@ -2370,8 +2371,8 @@ void AttachTextInputCallbacks(const std::shared_ptr<UIViewInstance>& view, const
                               const std::string& onSubmitMethod, UITextInputComponent& ti) {
   sol::state& lua = *view->runtime->GetLua();
   std::weak_ptr<UIViewInstance> weakView = view;
-  std::function<void(const std::string&)> onChangeFn = [weakView, entity, bindPath,
-                                                        onChangeMethod](const std::string& val) {
+  std::function<void(const std::string&)> onChangeFn = [weakView, entity, bindPath = bindPath,
+                                                        onChangeMethod = onChangeMethod](const std::string& val) {
     auto v = weakView.lock();
     if (!v) return;
     sol::object valObj = sol::make_object(*v->runtime->GetLua(), val);
@@ -2382,7 +2383,8 @@ void AttachTextInputCallbacks(const std::shared_ptr<UIViewInstance>& view, const
     v->InvokeController(onChangeMethod, valObj);
     DispatchEntityStringCallbacks(v, v->changeCallbacks, entity, val, "UI text input on-change");
   };
-  std::function<void(const std::string&)> onSubmitFn = [weakView, entity, onSubmitMethod](const std::string& val) {
+  std::function<void(const std::string&)> onSubmitFn = [weakView, entity,
+                                                        onSubmitMethod = onSubmitMethod](const std::string& val) {
     auto v = weakView.lock();
     if (!v) return;
     sol::object valObj = sol::make_object(*v->runtime->GetLua(), val);
@@ -2453,7 +2455,7 @@ void ConfigureTextInputEntity(const std::shared_ptr<UIViewInstance>& view, const
     std::unordered_set<std::string> deps;
     ExtractExprIdentifiers(bindPath, deps);
     view->AddRefreshFn(
-        [weakView, entity, bindPath]() {
+        [weakView, entity, bindPath = bindPath]() {
           auto v = LockActiveView(weakView);
           if (!v || !v->context.valid()) return;
           Registry* r = v->runtime->GetRegistry();
@@ -2480,34 +2482,34 @@ std::string UnwrapBindingOrRaw(std::string rawAttr) {
 
 void BindVisibilityAttribute(const std::shared_ptr<UIViewInstance>& view, Entity entity, const std::string& rawAttr,
                              const sol::table& scope) {
-  const std::string expr = UnwrapBindingOrRaw(rawAttr);
+  std::string expr = UnwrapBindingOrRaw(rawAttr);
   std::unordered_set<std::string> deps;
   ExtractExprIdentifiers(expr, deps);
   std::weak_ptr<UIViewInstance> weakView = view;
-  auto applyVis = [weakView, entity, expr, scope]() {
+  auto applyVis = [weakView, entity, expr = std::move(expr), scope = scope]() {
     auto v = LockActiveView(weakView);
     if (!v) return;
     const bool vis = ObjectToBool(EvalBindingExpr(*v->runtime->GetLua(), expr, scope));
     SetEntityVisibility(v->runtime->GetRegistry(), entity, vis);
   };
   applyVis();
-  view->AddRefreshFn(applyVis, std::move(deps));
+  view->AddRefreshFn(std::move(applyVis), std::move(deps));
 }
 
 void BindDisabledAttribute(const std::shared_ptr<UIViewInstance>& view, Entity entity, const std::string& rawAttr,
                            const sol::table& scope) {
-  const std::string expr = UnwrapBindingOrRaw(rawAttr);
+  std::string expr = UnwrapBindingOrRaw(rawAttr);
   std::unordered_set<std::string> deps;
   ExtractExprIdentifiers(expr, deps);
   std::weak_ptr<UIViewInstance> weakView = view;
-  auto applyDis = [weakView, entity, expr, scope]() {
+  auto applyDis = [weakView, entity, expr = std::move(expr), scope = scope]() {
     auto v = LockActiveView(weakView);
     if (!v) return;
     const bool dis = ObjectToBool(EvalBindingExpr(*v->runtime->GetLua(), expr, scope));
     SetEntityDisabled(v->runtime->GetRegistry(), entity, dis);
   };
   applyDis();
-  view->AddRefreshFn(applyDis, std::move(deps));
+  view->AddRefreshFn(std::move(applyDis), std::move(deps));
 }
 
 OxmlNode ShallowCopyNode(const OxmlNode& node) {
@@ -2525,7 +2527,7 @@ void BindSpriteAttribute(const std::shared_ptr<UIViewInstance>& view, Entity ent
   ExtractInterpolatedIdentifiers(rawSprite, deps);
   std::weak_ptr<UIViewInstance> weakView = view;
   OxmlNode shallowNode = ShallowCopyNode(node);
-  auto applySprite = [weakView, entity, shallowNode = std::move(shallowNode), rawSprite, scope]() {
+  auto applySprite = [weakView, entity, shallowNode = std::move(shallowNode), rawSprite = rawSprite, scope = scope]() {
     auto v = LockActiveView(weakView);
     if (!v) return;
     Registry* r = v->runtime->GetRegistry();
@@ -2549,7 +2551,7 @@ void BindSpriteAttribute(const std::shared_ptr<UIViewInstance>& view, Entity ent
     }
   };
   applySprite();
-  view->AddRefreshFn(applySprite, std::move(deps));
+  view->AddRefreshFn(std::move(applySprite), std::move(deps));
 }
 
 void ApplyResolvedBoxAndFlexUpdate(Registry* r, Entity entity, const OxmlNode& node, const OssResolvedStyle& resolved) {
@@ -2653,7 +2655,7 @@ void BindDynamicStyleAttributes(const std::shared_ptr<UIViewInstance>& view, Ent
   std::unordered_set<std::string> deps = CollectDynamicStyleDeps(node);
   std::weak_ptr<UIViewInstance> weakView = view;
   view->AddRefreshFn(
-      [weakView, entity, node, scope]() {
+      [weakView, entity, node = node, scope = scope]() {
         auto v = LockActiveView(weakView);
         if (!v) return;
         Registry* r = v->runtime->GetRegistry();
@@ -2673,12 +2675,12 @@ void BindTextAttribute(const std::shared_ptr<UIViewInstance>& view, Entity entit
   if (!node.HasAttr("text") || !OxmlParser::ContainsBinding(node.GetAttr("text"))) {
     return;
   }
-  const std::string rawText = node.GetAttr("text");
+  std::string rawText = node.GetAttr("text");
   std::unordered_set<std::string> deps;
   ExtractInterpolatedIdentifiers(rawText, deps);
   std::weak_ptr<UIViewInstance> weakView = view;
   view->AddRefreshFn(
-      [weakView, entity, rawText, scope]() {
+      [weakView, entity, rawText = std::move(rawText), scope = scope]() {
         auto v = LockActiveView(weakView);
         if (!v) return;
         Registry* r = v->runtime->GetRegistry();
@@ -2694,12 +2696,12 @@ void BindProgressValueAttribute(const std::shared_ptr<UIViewInstance>& view, Ent
   if (node.tag != "ProgressBar" || !node.HasAttr("value") || !OxmlParser::ContainsBinding(node.GetAttr("value"))) {
     return;
   }
-  const std::string valExpr = UnwrapBindingOrRaw(node.GetAttr("value"));
+  std::string valExpr = UnwrapBindingOrRaw(node.GetAttr("value"));
   std::unordered_set<std::string> deps;
   ExtractExprIdentifiers(valExpr, deps);
   std::weak_ptr<UIViewInstance> weakView = view;
   view->AddRefreshFn(
-      [weakView, entity, valExpr, scope]() {
+      [weakView, entity, valExpr = std::move(valExpr), scope = scope]() {
         auto v = LockActiveView(weakView);
         if (!v) return;
         Registry* r = v->runtime->GetRegistry();
@@ -3049,14 +3051,15 @@ void MountRepeaterNode(const std::shared_ptr<UIViewInstance>& view, const OxmlNo
   view->parentChildSlots[parentEntity.id].push_back(ChildOrderSlot{.isRepeater = true, .repeater = rec});
 
   std::weak_ptr<UIViewInstance> weakView = view;
-  const std::vector<OxmlNode> savedSlots = (slotProjection != nullptr && slotProjection->nodes != nullptr)
-                                               ? *slotProjection->nodes
-                                               : std::vector<OxmlNode>{};
-  const sol::table savedCallerScope = slotProjection != nullptr ? slotProjection->callerScope : sol::table{};
+  std::vector<OxmlNode> savedSlots = (slotProjection != nullptr && slotProjection->nodes != nullptr)
+                                         ? *slotProjection->nodes
+                                         : std::vector<OxmlNode>{};
+  sol::table savedCallerScope = slotProjection != nullptr ? slotProjection->callerScope : sol::table{};
 
   // Repeater refresh callback invokes RebuildRepeaterItems which traverses child OXML subtrees.
   // NOLINTNEXTLINE(misc-no-recursion)
-  auto rebuild = [weakView, rec, scope, savedSlots, savedCallerScope, activeRadioGroup]() {
+  auto rebuild = [weakView, rec, scope = scope, savedSlots = std::move(savedSlots),
+                  savedCallerScope = std::move(savedCallerScope), activeRadioGroup = activeRadioGroup]() {
     auto v = LockActiveView(weakView);
     if (!v) return;
     const SlotProjection savedProj{&savedSlots, savedCallerScope};
@@ -3070,7 +3073,7 @@ void MountRepeaterNode(const std::shared_ptr<UIViewInstance>& view, const OxmlNo
       .producesKey = {},
       // NOLINTNEXTLINE(misc-no-recursion)
       .fn =
-          [weakView, rec, rebuild](std::unordered_set<std::string>* dirtyKeys) {
+          [weakView, rec, rebuild = std::move(rebuild)](std::unordered_set<std::string>* dirtyKeys) {
             auto v = LockActiveView(weakView);
             if (!v) return;
             if (dirtyKeys == nullptr || rec->listDeps.empty() || MatchesAnyDep(rec->listDeps, *dirtyKeys)) {
@@ -3127,17 +3130,16 @@ Entity InstantiateImportedUse(const std::shared_ptr<UIViewInstance>& view, const
     if (IsReservedCallSiteAttr(k)) continue;
     if (OxmlParser::ContainsBinding(rawVal)) {
       paramVars[k] = EvalBoundAttrValue(lua, rawVal, scope);
-      const std::string key = k;
-      const std::string valStr = rawVal;
+      std::string valStr = rawVal;
       std::unordered_set<std::string> deps;
       ExtractInterpolatedIdentifiers(valStr, deps);
       view->AddRefreshFn(
-          [weakView, paramVars, key, valStr, scope]() mutable {
+          [weakView, paramVars, key = k, valStr = std::move(valStr), scope = scope]() mutable {
             auto v = LockActiveView(weakView);
             if (!v) return;
             paramVars[key] = EvalBoundAttrValue(*v->runtime->GetLua(), valStr, scope);
           },
-          std::move(deps), key);
+          std::move(deps), k);
     } else {
       paramVars[k] = rawVal;
     }
@@ -3173,12 +3175,12 @@ void BindCustomWidgetAttributes(const std::shared_ptr<UIViewInstance>& view, con
       continue;
     }
     props[k] = EvalBoundAttrValue(lua, rawVal, scope);
-    const std::string key = k;
-    const std::string valStr = rawVal;
+    std::string valStr = rawVal;
     std::unordered_set<std::string> deps;
     ExtractInterpolatedIdentifiers(valStr, deps);
     view->AddRefreshFn(
-        [weakView, instanceCtx, props, key, valStr, scope, onPropChanged]() mutable {
+        [weakView, instanceCtx = instanceCtx, props = props, key = k, valStr = std::move(valStr), scope = scope,
+         onPropChanged = onPropChanged]() mutable {
           auto v = LockActiveView(weakView);
           if (!v) return;
           sol::object nextVal = EvalBoundAttrValue(*v->runtime->GetLua(), valStr, scope);
@@ -3187,7 +3189,7 @@ void BindCustomWidgetAttributes(const std::shared_ptr<UIViewInstance>& view, con
             LogIfLuaError((*onPropChanged)(instanceCtx, key, nextVal), "UI custom widget on_prop_changed");
           }
         },
-        std::move(deps), key);
+        std::move(deps), k);
   }
 }
 
@@ -4138,7 +4140,7 @@ void UIRuntime::WireMountedViewLifecycleCallbacks(MountedViewRecord& rec, const 
   rec.unmountFn = [weakView]() {
     if (const auto v = weakView.lock()) v->Unmount();
   };
-  rec.reloadFn = [this, weakView, sourceStr, parentEntity](const std::shared_ptr<MountedViewRecord>& r) {
+  rec.reloadFn = [this, weakView, sourceStr = sourceStr, parentEntity](const std::shared_ptr<MountedViewRecord>& r) {
     return ::ReloadMountedView(this, weakView.lock(), sourceStr, parentEntity, r ? &r->watchedFiles : nullptr,
                                r ? &r->lastWriteTimes : nullptr);
   };

@@ -249,7 +249,7 @@ class ParticleEffectRegistry {
   [[nodiscard]] EffectAuthoringData* GetAuthoringMutable(EffectId id) noexcept;
 
   // Bakes all curves/gradients from authoringSlots_[id] into effects_[id] and updates featureMask.
-  void BakeLuts(EffectId id) noexcept;
+  void BakeLuts(EffectId id);
 
   // Returns total number of interned effect slots (excluding invalid sentinel slot 0).
   [[nodiscard]] std::uint32_t EffectCount() const noexcept;
@@ -262,8 +262,8 @@ class ParticleEffectRegistry {
   void BumpDefinitionGeneration() noexcept { ++definitionGeneration_; }
 
   static void BakeFloatLut(const std::vector<FloatKeyframe>& keys, CurveInterp interp, BakedFloatLut& out,
-                           float defaultValue = 1.0F) noexcept;
-  static void BakeColorLut(const std::vector<ColorKeyframe>& keys, CurveInterp interp, BakedColorLut& out) noexcept;
+                           float defaultValue = 1.0F);
+  static void BakeColorLut(const std::vector<ColorKeyframe>& keys, CurveInterp interp, BakedColorLut& out);
   static void RebuildFlipbookUvs(EmitterLayerDef& layer, UvRect baseRect) noexcept;
   [[nodiscard]] static std::uint32_t ComputeLayerFeatureMask(const EmitterLayerDef& layer) noexcept;
 

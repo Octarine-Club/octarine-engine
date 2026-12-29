@@ -357,7 +357,7 @@ void DrawCheckerboardBar(ImDrawList* drawList, const ImVec2 p0, const ImVec2 siz
     const float y = p0.y + (static_cast<float>(row) * kCell);
     for (int col = 0; col < cols; ++col) {
       const float x = p0.x + (static_cast<float>(col) * kCell);
-      const ImU32 c = (((row + col) & 1) == 0) ? IM_COL32(68, 72, 82, 255) : IM_COL32(46, 50, 58, 255);
+      const ImU32 c = (((row + col) % 2) == 0) ? IM_COL32(68, 72, 82, 255) : IM_COL32(46, 50, 58, 255);
       drawList->AddRectFilled(ImVec2(x, y), ImVec2(std::min(x + kCell, endX), std::min(y + kCell, endY)), c);
     }
   }

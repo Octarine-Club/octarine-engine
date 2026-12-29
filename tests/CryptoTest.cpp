@@ -322,7 +322,7 @@ OCTARINE_TEST_SUITE(CryptoTest) {
 
     std::vector<uint8_t> buffer(500);
     for (size_t i = 0; i < buffer.size(); ++i) {
-      buffer[i] = static_cast<uint8_t>(i & 0xFF);
+      buffer[i] = static_cast<uint8_t>(i & 0xFFU);
     }
     std::vector<uint8_t> original = buffer;
 
@@ -487,8 +487,11 @@ OCTARINE_TEST_SUITE(CryptoTest) {
       std::ifstream pakIn(pakFile, std::ios::binary);
       std::string tampered((std::istreambuf_iterator<char>(pakIn)), std::istreambuf_iterator<char>());
       Check(tampered.size() > 56, "pak file is larger than header");
+      const auto flipLowBit = [](char& ch) {
+        ch = static_cast<char>(static_cast<unsigned int>(static_cast<unsigned char>(ch)) ^ 0x01U);
+      };
       // Flip 1 bit in the encrypted TOC at the end of the file
-      tampered.back() ^= 0x01;
+      flipLowBit(tampered.back());
       const std::filesystem::path tamperedFile = tempDir / "tampered_toc.pak";
       {
         std::ofstream pakOut(tamperedFile, std::ios::binary);
@@ -498,8 +501,8 @@ OCTARINE_TEST_SUITE(CryptoTest) {
       Check(!tamperedPak.Open(tamperedFile.string()), "AssetPak::Open rejects pak with 1-bit tampered TOC");
 
       // Restore TOC bit, flip 1 bit in header salt (offset 24)
-      tampered.back() ^= 0x01;
-      tampered[24] ^= 0x01;
+      flipLowBit(tampered.back());
+      flipLowBit(tampered[24]);
       const std::filesystem::path tamperedHeaderFile = tempDir / "tampered_header.pak";
       {
         std::ofstream pakOut(tamperedHeaderFile, std::ios::binary);

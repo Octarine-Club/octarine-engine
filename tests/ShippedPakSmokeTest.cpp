@@ -16,7 +16,9 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <lua.hpp>
@@ -637,7 +639,7 @@ void TestCorruptAndMissingPakRejection() {
       io.seekg(40);  // Inside header tocMac field (bytes 40..55).
       char byte = 0;
       io.read(&byte, 1);
-      byte = static_cast<char>(byte ^ 0xFF);
+      byte = static_cast<char>(static_cast<unsigned char>(byte) ^ 0xFFU);
       io.seekp(40);
       io.write(&byte, 1);
     }
@@ -729,9 +731,7 @@ void TestPartialInitEngineRuntimeTeardown() {
   }
 }
 
-}  // namespace
-
-int main() {
+int RunShippedPakSmokeTests() {
   Logger::Init();
 #if !defined(OCTARINE_SHIPPED) || defined(OCTARINE_ALLOW_LOOSE_ASSETS)
   Check(false,
@@ -762,4 +762,18 @@ int main() {
   TestPartialInitEngineRuntimeTeardown();
 
   return octarine::test::ReportSummary("OctarineShippedPakSmokeTest");
+}
+
+}  // namespace
+
+int main() {
+  try {
+    return RunShippedPakSmokeTests();
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "OctarineShippedPakSmokeTest unhandled exception: %s\n", e.what());
+    return 1;
+  } catch (...) {
+    std::fprintf(stderr, "OctarineShippedPakSmokeTest unhandled non-standard exception\n");
+    return 1;
+  }
 }

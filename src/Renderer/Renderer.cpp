@@ -514,7 +514,7 @@ struct DrawStateCache {
 
   static size_t HashTexSet(const SDL_Texture* tex) noexcept {
     const auto ptr = reinterpret_cast<std::uintptr_t>(tex);
-    return static_cast<size_t>(((ptr >> 4) ^ (ptr >> 12)) & (kNumSets - 1));
+    return static_cast<size_t>(((ptr >> 4U) ^ (ptr >> 12U)) & (kNumSets - 1));
   }
 
   void ApplyTextureState(SDL_Renderer* /*renderer*/, SDL_Texture* tex, const SDL_Color& col,

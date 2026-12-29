@@ -80,7 +80,7 @@ struct CustomSingletonTraits<Ret (FnObj::*)(SysParam, Args...) noexcept> {
 };
 
 template <typename Sys>
-Sys* TryGetSingleton(LuaBindingContext* ctx) noexcept {
+Sys* TryGetSingleton(LuaBindingContext* ctx) {
   auto* registry = ctx != nullptr ? ctx->GetRegistry() : nullptr;
   return registry != nullptr ? registry->TryGet<Sys>() : nullptr;
 }

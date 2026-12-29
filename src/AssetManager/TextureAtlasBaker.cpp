@@ -163,7 +163,7 @@ void RecordAtlasCatalogEntries(AssetCatalog& catalog, const std::string& groupNa
   atlasEntry.id = atlasId;
   atlasEntry.fullPath = atlasFullPath;
   if (commonScale.has_value()) {
-    atlasEntry.scaleMode = *commonScale;
+    atlasEntry.scaleMode = commonScale;
     atlasEntry.hasExplicitScaleMode = true;
   }
   catalog.InsertOrReplace(std::move(atlasEntry));

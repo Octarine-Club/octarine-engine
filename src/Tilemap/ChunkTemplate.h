@@ -46,8 +46,11 @@ constexpr uint8_t kTileMaskChasm = kTileMaskChannel2;
 constexpr uint8_t kTileMaskHazard = kTileMaskChannel3;
 constexpr uint8_t kTileMaskSurface = kTileMaskChannel4;
 constexpr uint8_t kTileMaskWall = kTileMaskChannel5;
-constexpr uint8_t kTileMaskGroundBlocked = static_cast<uint8_t>(kTileMaskSolid | kTileMaskChasm | kTileMaskWall);
-constexpr uint8_t kTileMaskProjectileBlocked = static_cast<uint8_t>(kTileMaskSolid | kTileMaskWall);
+constexpr uint8_t kTileMaskGroundBlocked =
+    static_cast<uint8_t>(static_cast<unsigned int>(kTileMaskSolid) | static_cast<unsigned int>(kTileMaskChasm) |
+                         static_cast<unsigned int>(kTileMaskWall));
+constexpr uint8_t kTileMaskProjectileBlocked =
+    static_cast<uint8_t>(static_cast<unsigned int>(kTileMaskSolid) | static_cast<unsigned int>(kTileMaskWall));
 
 struct CollisionLayerRule {
   std::string layerMatch{};

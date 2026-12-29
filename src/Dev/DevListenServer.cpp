@@ -75,7 +75,10 @@ void SetSocketBlocking(socket_t s, bool blocking) {
 #else
   const int flags = ::fcntl(s, F_GETFL, 0);
   if (flags < 0) return;
-  ::fcntl(s, F_SETFL, blocking ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK));
+  const auto uflags = static_cast<unsigned int>(flags);
+  const auto nonblock = static_cast<unsigned int>(O_NONBLOCK);
+  const auto nextFlags = blocking ? (uflags & ~nonblock) : (uflags | nonblock);
+  ::fcntl(s, F_SETFL, static_cast<int>(nextFlags));
 #endif
 }
 
@@ -155,7 +158,7 @@ struct ReplySlot {
 };
 
 struct PendingCommand {
-  OpCode op{};
+  OpCode op = OpCode::Invalid;
   std::vector<char> body;
   std::shared_ptr<ReplySlot> slot;
 };

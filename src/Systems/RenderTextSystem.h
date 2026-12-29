@@ -98,12 +98,12 @@ class TextRenderCache {
     using is_transparent = void;
     static std::size_t HashView(const ContentKeyView& k) noexcept {
       std::size_t h = std::hash<std::string_view>{}(k.fontId);
-      h ^= std::hash<std::uint64_t>{}(k.fontGen) + 0x9e3779b9u + (h << 6) + (h >> 2);
-      h ^= std::hash<int>{}(k.wrapWidth) + 0x9e3779b9u + (h << 6) + (h >> 2);
-      h ^= std::hash<int>{}(k.rasterScaleKey) + 0x9e3779b9u + (h << 6) + (h >> 2);
-      h ^= std::hash<int>{}(k.deviceScaleKey) + 0x9e3779b9u + (h << 6) + (h >> 2);
-      h ^= std::hash<bool>{}(k.pixelSharp) + 0x9e3779b9u + (h << 6) + (h >> 2);
-      h ^= std::hash<std::string_view>{}(k.text) + 0x9e3779b9u + (h << 6) + (h >> 2);
+      h ^= std::hash<std::uint64_t>{}(k.fontGen) + 0x9e3779b9u + (h << 6u) + (h >> 2u);
+      h ^= std::hash<int>{}(k.wrapWidth) + 0x9e3779b9u + (h << 6u) + (h >> 2u);
+      h ^= std::hash<int>{}(k.rasterScaleKey) + 0x9e3779b9u + (h << 6u) + (h >> 2u);
+      h ^= std::hash<int>{}(k.deviceScaleKey) + 0x9e3779b9u + (h << 6u) + (h >> 2u);
+      h ^= std::hash<bool>{}(k.pixelSharp) + 0x9e3779b9u + (h << 6u) + (h >> 2u);
+      h ^= std::hash<std::string_view>{}(k.text) + 0x9e3779b9u + (h << 6u) + (h >> 2u);
       return h;
     }
     std::size_t operator()(const ContentKey* k) const noexcept { return HashView(static_cast<ContentKeyView>(*k)); }

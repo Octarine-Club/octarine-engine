@@ -354,13 +354,13 @@ class RenderQueue {
     for (size_t i = 0; i < n; ++i) {
       const std::uint64_t k = sort_entries_[i].key;
       histograms[0][k & 0xFFu]++;
-      histograms[1][(k >> 8) & 0xFFu]++;
-      histograms[2][(k >> 16) & 0xFFu]++;
-      histograms[3][(k >> 24) & 0xFFu]++;
-      histograms[4][(k >> 32) & 0xFFu]++;
-      histograms[5][(k >> 40) & 0xFFu]++;
-      histograms[6][(k >> 48) & 0xFFu]++;
-      histograms[7][(k >> 56) & 0xFFu]++;
+      histograms[1][(k >> 8U) & 0xFFu]++;
+      histograms[2][(k >> 16U) & 0xFFu]++;
+      histograms[3][(k >> 24U) & 0xFFu]++;
+      histograms[4][(k >> 32U) & 0xFFu]++;
+      histograms[5][(k >> 40U) & 0xFFu]++;
+      histograms[6][(k >> 48U) & 0xFFu]++;
+      histograms[7][(k >> 56U) & 0xFFu]++;
     }
 
     std::array<bool, 8> skip{};

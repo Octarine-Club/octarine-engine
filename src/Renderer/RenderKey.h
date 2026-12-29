@@ -54,8 +54,8 @@ struct RenderKey {
                                       float yBandPx = kDefaultYBandPx, bool ySortEnabled = true) noexcept {
     // Bias depthBand into a clamped non-negative 17-bit range so extreme world coordinates
     // saturate at band boundaries rather than overflowing int64_t or wrapping into layers.
-    constexpr std::int64_t kBandBias = 1LL << 16;
-    constexpr std::int64_t kMaxBiasedBand = (1LL << 17) - 1LL;
+    constexpr auto kBandBias = static_cast<std::int64_t>(1ULL << 16U);
+    constexpr auto kMaxBiasedBand = static_cast<std::int64_t>((1ULL << 17U) - 1ULL);
     constexpr auto kMinRawBand = static_cast<double>(-kBandBias);
     constexpr auto kMaxRawBand = static_cast<double>(kMaxBiasedBand - kBandBias);
 
@@ -79,13 +79,13 @@ struct RenderKey {
 
     // 16-bit pointer hash: shift off allocator alignment noise then XOR-fold upper bits.
     const auto ptr = reinterpret_cast<std::uintptr_t>(batchKey);
-    const std::uint64_t hash16 = static_cast<std::uint64_t>((ptr >> 4) ^ (ptr >> 20)) & 0xFFFFu;
+    const std::uint64_t hash16 = static_cast<std::uint64_t>((ptr >> 4U) ^ (ptr >> 20U)) & 0xFFFFU;
 
-    constexpr int kLayerShift = 48;
-    constexpr int kBandShift = 31;
-    constexpr int kMaterialShift = 23;
-    constexpr int kTypeShift = 19;
-    constexpr int kBlendShift = 16;
+    constexpr unsigned int kLayerShift = 48U;
+    constexpr unsigned int kBandShift = 31U;
+    constexpr unsigned int kMaterialShift = 23U;
+    constexpr unsigned int kTypeShift = 19U;
+    constexpr unsigned int kBlendShift = 16U;
     return (layer16 << kLayerShift) | (band17 << kBandShift) | (mat8 << kMaterialShift) | (type4 << kTypeShift) |
            (blend3 << kBlendShift) | hash16;
   }

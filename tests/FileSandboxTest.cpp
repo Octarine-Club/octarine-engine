@@ -142,7 +142,7 @@ void TestBackupRotationQuarantineAndRemoval(const std::filesystem::path& root) {
   Check(!file_sandbox::WriteFileAtomicWithBackup("", "data", 1), "WriteFileAtomicWithBackup rejects empty path");
 
   // Streamed CopyFileAtomicWithBackup (> 256 KiB multi-chunk copy, cap enforcement, backup rotation)
-  std::string bigPayload(300 * 1024, '\0');
+  std::string bigPayload(std::size_t{300} * std::size_t{1024}, '\0');
   for (std::size_t i = 0; i < bigPayload.size(); ++i) {
     bigPayload[i] = static_cast<char>((i * 31U) & 0xFFU);
   }

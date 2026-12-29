@@ -204,8 +204,9 @@ void EngineRuntime::InitImGui(const char* iniPath) {
   ImGuiIO& io = ImGui::GetIO();
   io.IniFilename = iniPath;
 
-  io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-  io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+  io.ConfigFlags = static_cast<ImGuiConfigFlags>(static_cast<unsigned int>(io.ConfigFlags) |
+                                                 static_cast<unsigned int>(ImGuiConfigFlags_NavEnableKeyboard) |
+                                                 static_cast<unsigned int>(ImGuiConfigFlags_NavEnableGamepad));
 
   ImGui_ImplSDL3_InitForSDLRenderer(window_, sdl_renderer_);
   ImGui_ImplSDLRenderer3_Init(sdl_renderer_);

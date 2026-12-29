@@ -38,7 +38,7 @@ bool ParseHexByte(char hi, char lo, uint8_t& out) {
   const int h = HexDigit(hi);
   const int l = HexDigit(lo);
   if (h < 0 || l < 0) return false;
-  out = static_cast<uint8_t>((h << 4) | l);
+  out = static_cast<uint8_t>((static_cast<unsigned int>(h) << 4U) | static_cast<unsigned int>(l));
   return true;
 }
 

@@ -57,7 +57,8 @@ OCTARINE_TEST_SUITE(EcsHierarchyTest) {
     registry.SetParent(child, a);
     Check(registry.HasPair(child, registry.ChildOfEntity(), a), "ChildOf pair exists for initial parent");
     registry.SetParent(child, b);  // reparent
-    Check(registry.GetParent(child)->GetId() == b.GetId(), "reparent updates GetParent");
+    const auto reparented = registry.GetParent(child);
+    Check(reparented.has_value() && reparented->GetId() == b.GetId(), "reparent updates GetParent");
     Check(!ChildrenContain(registry.GetChildren(a), child), "old parent no longer lists the child");
     Check(ChildrenContain(registry.GetChildren(b), child), "new parent lists the child");
     Check(!registry.HasPair(child, registry.ChildOfEntity(), a), "reparent removes stale ChildOf pair for old parent");

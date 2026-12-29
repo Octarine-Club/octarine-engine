@@ -833,8 +833,8 @@ void TestExtremeDepthAndNegativeLayerClamp() {
       RenderKey::ComputeSortKey(0u, std::numeric_limits<float>::max(), SPRITE, nullptr, 0u, 0u, 1e-35f, true);
   const std::uint64_t layer1Key = RenderKey::ComputeSortKey(1u, -1e30f, SPRITE, nullptr);
   Check(hiKey > loKey, "extreme positive finite depth sorts after extreme negative finite depth");
-  CheckEq(hiKey >> 48, static_cast<std::uint64_t>(0), "extreme depth does not bleed into layer field");
-  CheckEq(maxTinyBand >> 48, static_cast<std::uint64_t>(0), "overflowed depth/band quotient stays in layer 0");
+  CheckEq(hiKey >> 48U, static_cast<std::uint64_t>(0), "extreme depth does not bleed into layer field");
+  CheckEq(maxTinyBand >> 48U, static_cast<std::uint64_t>(0), "overflowed depth/band quotient stays in layer 0");
   Check(layer1Key > maxTinyBand, "layer 1 still outranks saturated layer 0 depth");
 
   // Negative layers in Render* systems clamp to layer 0 rather than wrapping to 65531 above layer 1.
@@ -916,7 +916,7 @@ void TestExtremeDepthAndNegativeLayerClamp() {
 
   Check(!rq.IsEmpty(), "negative-layer render systems emplaced commands");
   for (const RenderKey& key : rq) {
-    CheckEq(static_cast<unsigned int>(key.sortKey >> 48), 0u,
+    CheckEq(static_cast<unsigned int>(key.sortKey >> 48U), 0u,
             "negative component/UI layer clamps to render layer 0 instead of wrapping to 65531");
   }
 }

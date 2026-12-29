@@ -1555,19 +1555,21 @@ void ApplyAutoSeedContextToMountedView(UIRuntime& uiRuntime, const Registry* reg
 sol::object MakeWrappedControllerFn(const sol::state_view& lua, const std::shared_ptr<UIPreviewer*>& handle,
                                     const std::string& key, const sol::table& backing,
                                     const sol::protected_function& userFn) {
-  return sol::make_object(
-      lua, [handle, key, backing, userFn](const sol::table&, sol::variadic_args args) -> sol::object {
-        const sol::object firstArg = args.size() > 0 ? args.get<sol::object>(0) : sol::object(sol::lua_nil);
-        if (handle && *handle != nullptr) {
-          (*handle)->RecordCallbackEvent(key + "(" + FormatFallbackArg(firstArg) + ")");
-        }
-        return InvokeUserCtrlFn(userFn, backing, args);
-      });
+  return sol::make_object(lua,
+                          [handle = handle, key = key, backing = backing, userFn = userFn](
+                              const sol::table&, sol::variadic_args args) -> sol::object {
+                            const sol::object firstArg =
+                                args.size() > 0 ? args.get<sol::object>(0) : sol::object(sol::lua_nil);
+                            if (handle && *handle != nullptr) {
+                              (*handle)->RecordCallbackEvent(key + "(" + FormatFallbackArg(firstArg) + ")");
+                            }
+                            return InvokeUserCtrlFn(userFn, backing, args);
+                          });
 }
 
 sol::object MakeStubControllerFn(const sol::state_view& lua, const std::shared_ptr<UIPreviewer*>& handle,
                                  const std::string& key) {
-  return sol::make_object(lua, [handle, key](const sol::table&, const sol::object& arg) {
+  return sol::make_object(lua, [handle = handle, key = key](const sol::table&, const sol::object& arg) {
     const std::string msg = key + "(" + FormatFallbackArg(arg) + ")";
     if (handle && *handle != nullptr) {
       (*handle)->RecordCallbackEvent(msg);

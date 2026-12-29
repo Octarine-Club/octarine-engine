@@ -1,7 +1,7 @@
 #pragma once
 
 #include <sol/sol.hpp>
-#include <vector>
+#include <span>
 
 class LuaBindingContext;
 
@@ -14,6 +14,6 @@ struct LuaModuleDescriptor {
 
 // Authoritative install order. RegisterAllLuaModules iterates this; OctarineLuaApiTest iterates
 // the same list with per-module snapshots to discover which globals each module installs.
-extern const std::vector<LuaModuleDescriptor> kLuaModules;
+extern constinit const std::span<const LuaModuleDescriptor> kLuaModules;
 
 void RegisterAllLuaModules(sol::state& lua, LuaBindingContext& ctx);

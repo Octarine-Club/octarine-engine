@@ -236,7 +236,7 @@ void AppendTileQuad(TileLayerMesh& mesh, const Json& tile, const TilesetDef& ts,
   if (!TryReadIntPair(tile, "px", pxX, pxY) || !TryReadIntPair(tile, "src", srcX, srcY)) {
     return;
   }
-  const int32_t flipBits = SafeInt(tile, "f", 0);
+  const auto flipBits = static_cast<uint32_t>(SafeInt(tile, "f", 0));
   TileQuadDesc quad;
   quad.localX = static_cast<float>(pxX);
   quad.localY = static_cast<float>(pxY);
@@ -244,8 +244,8 @@ void AppendTileQuad(TileLayerMesh& mesh, const Json& tile, const TilesetDef& ts,
   quad.srcY = static_cast<float>(srcY);
   quad.size = gridSize;
   quad.alpha = SafeFloat(tile, "a", 1.0f) * layerOpacity;
-  quad.flipX = (flipBits & 1) != 0;
-  quad.flipY = (flipBits & 2) != 0;
+  quad.flipX = (flipBits & 1u) != 0u;
+  quad.flipY = (flipBits & 2u) != 0u;
   TilemapBuilder::AppendStaticTileQuad(mesh, ts.desc, quad);
 }
 
@@ -295,15 +295,15 @@ void AppendYSortTile(std::vector<YSortTileCmd>& outTiles, const Json& tile, cons
   if (!TryReadIntPair(tile, "px", pxX, pxY) || !TryReadIntPair(tile, "src", srcX, srcY)) {
     return;
   }
-  const int32_t flipBits = SafeInt(tile, "f", 0);
+  const auto flipBits = static_cast<uint32_t>(SafeInt(tile, "f", 0));
   TileQuadDesc quad;
   quad.localX = static_cast<float>(pxX);
   quad.localY = static_cast<float>(pxY);
   quad.srcX = static_cast<float>(srcX);
   quad.srcY = static_cast<float>(srcY);
   quad.size = gridSize;
-  quad.flipX = (flipBits & 1) != 0;
-  quad.flipY = (flipBits & 2) != 0;
+  quad.flipX = (flipBits & 1u) != 0u;
+  quad.flipY = (flipBits & 2u) != 0u;
   TilemapBuilder::AppendYSortTile(outTiles, ts.desc, quad);
 }
 

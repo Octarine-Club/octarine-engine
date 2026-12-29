@@ -4,6 +4,8 @@
 #include <cassert>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
+#include <exception>
 #include <map>
 #include <mutex>
 #include <source_location>
@@ -54,9 +56,15 @@ class ScopedTimer {
   ScopedTimer& operator=(ScopedTimer&&) = delete;
 
   ~ScopedTimer() {
-    const auto end = std::chrono::high_resolution_clock::now();
-    const std::string finalName = m_name.empty() ? m_location.function_name() : m_name;
-    Logger::Info("TIMER: " + finalName + ": " + DurationToMs(m_start, end) + "ms");
+    try {
+      const auto end = std::chrono::high_resolution_clock::now();
+      const std::string finalName = m_name.empty() ? m_location.function_name() : m_name;
+      Logger::Info("TIMER: " + finalName + ": " + DurationToMs(m_start, end) + "ms");
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "PerfUtils::ScopedTimer destructor error: %s\n", e.what());
+    } catch (...) {
+      std::fputs("PerfUtils::ScopedTimer destructor unknown error\n", stderr);
+    }
   }
 
  private:
@@ -75,15 +83,17 @@ class ProfilingAccumulator {
   static void Reset() {
     std::lock_guard lock(s_mutex);
     s_accumulated_times.clear();
-    s_start = std::chrono::high_resolution_clock::now();
+    s_start_ticks = std::chrono::high_resolution_clock::now().time_since_epoch().count();
   }
 
   static void Report(const std::string& reportName) {
     std::lock_guard lock(s_mutex);
     const std::string header = "--- Accumulated Performance Report: " + reportName + " ---";
     Logger::Info(header);
+    const auto start = std::chrono::time_point<std::chrono::high_resolution_clock>(
+        std::chrono::high_resolution_clock::duration(s_start_ticks));
     const auto end = std::chrono::high_resolution_clock::now();
-    Logger::Info("ACCUM TOTAL: " + DurationToMs(s_start, end) + "ms");
+    Logger::Info("ACCUM TOTAL: " + DurationToMs(start, end) + "ms");
     for (const auto& [name, total_duration] : s_accumulated_times) {
       const auto ms = static_cast<double>(total_duration.load()) * 0.001;
       Logger::Info("ACCUM: " + name + ": " + std::to_string(ms) + "ms");
@@ -107,7 +117,7 @@ class ProfilingAccumulator {
 
  private:
   inline static std::mutex s_mutex;
-  inline static std::chrono::time_point<std::chrono::high_resolution_clock> s_start;
+  inline static std::chrono::high_resolution_clock::rep s_start_ticks{0};
   inline static std::map<std::string, std::atomic<long long>> s_accumulated_times;
 };
 
@@ -117,9 +127,15 @@ class AccumulatingScopedTimer {
       : m_name(std::move(name)), m_start(std::chrono::high_resolution_clock::now()) {}
 
   ~AccumulatingScopedTimer() {
-    const auto end = std::chrono::high_resolution_clock::now();
-    const auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - m_start).count();
-    ProfilingAccumulator::Add(m_name, duration);
+    try {
+      const auto end = std::chrono::high_resolution_clock::now();
+      const auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - m_start).count();
+      ProfilingAccumulator::Add(m_name, duration);
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "PerfUtils::AccumulatingScopedTimer destructor error: %s\n", e.what());
+    } catch (...) {
+      std::fputs("PerfUtils::AccumulatingScopedTimer destructor unknown error\n", stderr);
+    }
   }
 
   AccumulatingScopedTimer(const AccumulatingScopedTimer&) = delete;
@@ -136,7 +152,15 @@ class AggregateProfilingSession {
  public:
   explicit AggregateProfilingSession(std::string name) : m_name(std::move(name)) { ProfilingAccumulator::Reset(); }
 
-  ~AggregateProfilingSession() { ProfilingAccumulator::Report(m_name); }
+  ~AggregateProfilingSession() {
+    try {
+      ProfilingAccumulator::Report(m_name);
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "PerfUtils::AggregateProfilingSession destructor error: %s\n", e.what());
+    } catch (...) {
+      std::fputs("PerfUtils::AggregateProfilingSession destructor unknown error\n", stderr);
+    }
+  }
 
   AggregateProfilingSession(const AggregateProfilingSession&) = delete;
   AggregateProfilingSession& operator=(const AggregateProfilingSession&) = delete;

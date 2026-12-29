@@ -60,14 +60,19 @@ struct ParticleEmitterAttachment {
 
   constexpr void SetAutoPlay(const bool value) noexcept {
     flags =
-        value ? static_cast<std::uint8_t>(flags | kFlagAutoPlay) : static_cast<std::uint8_t>(flags & ~kFlagAutoPlay);
+        value ? static_cast<std::uint8_t>(static_cast<unsigned int>(flags) | static_cast<unsigned int>(kFlagAutoPlay))
+              : static_cast<std::uint8_t>(static_cast<unsigned int>(flags) & ~static_cast<unsigned int>(kFlagAutoPlay));
   }
   constexpr void SetStopOnDestroy(const bool value) noexcept {
-    flags = value ? static_cast<std::uint8_t>(flags | kFlagStopOnDestroy)
-                  : static_cast<std::uint8_t>(flags & ~kFlagStopOnDestroy);
+    flags = value ? static_cast<std::uint8_t>(static_cast<unsigned int>(flags) |
+                                              static_cast<unsigned int>(kFlagStopOnDestroy))
+                  : static_cast<std::uint8_t>(static_cast<unsigned int>(flags) &
+                                              ~static_cast<unsigned int>(kFlagStopOnDestroy));
   }
   constexpr void SetEnabled(const bool value) noexcept {
-    flags = value ? static_cast<std::uint8_t>(flags | kFlagEnabled) : static_cast<std::uint8_t>(flags & ~kFlagEnabled);
+    flags =
+        value ? static_cast<std::uint8_t>(static_cast<unsigned int>(flags) | static_cast<unsigned int>(kFlagEnabled))
+              : static_cast<std::uint8_t>(static_cast<unsigned int>(flags) & ~static_cast<unsigned int>(kFlagEnabled));
   }
 };
 

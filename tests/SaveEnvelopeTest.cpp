@@ -30,7 +30,12 @@ void WriteLe32(std::string& buf, std::size_t offset, std::uint32_t v) {
 
 void WriteLe16(std::string& buf, std::size_t offset, std::uint16_t v) {
   buf[offset + 0] = static_cast<char>(v & 0xFFU);
-  buf[offset + 1] = static_cast<char>((v >> 8U) & 0xFFU);
+  buf[offset + 1] = static_cast<char>((static_cast<unsigned int>(v) >> 8U) & 0xFFU);
+}
+
+void FlipByteBit0(std::string& buf, const std::size_t offset) {
+  const auto byteVal = static_cast<std::uint8_t>(buf[offset]);
+  buf[offset] = static_cast<char>(byteVal ^ 0x01U);
 }
 
 void TestPackUnpackCombos() {
@@ -113,7 +118,7 @@ void TestPeekMeta() {
 
   // Flip a byte in meta inside prefix -> Corrupt
   std::string badPrefix = prefix;
-  badPrefix[octarine::kSaveEnvelopeHeaderSize + 2] ^= 0x01;
+  FlipByteBit0(badPrefix, octarine::kSaveEnvelopeHeaderSize + 2);
   Check(SaveEnvelope::PeekMeta(badPrefix, hdr, outMeta, octarine::kSaveEnvelopeDefaultMaxMetaBytes, &err) ==
             SaveEnvelopeError::Corrupt,
         "PeekMeta detects corrupted meta CRC32");
@@ -154,7 +159,7 @@ void TestTamperAndCorruptionRejection() {
   for (const std::size_t pos :
        {std::size_t{8}, std::size_t{44}, std::size_t{60}, packed.size() - 20, packed.size() - 1}) {
     std::string tampered = packed;
-    tampered[pos] ^= 0x01;
+    FlipByteBit0(tampered, pos);
     SaveEnvelopeResult res;
     Check(SaveEnvelope::Unpack(tampered, goodOpts, res, &err) == SaveEnvelopeError::Tampered,
           "1-bit flip at offset " + std::to_string(pos) + " rejected as Tampered");
@@ -180,13 +185,13 @@ void TestTamperAndCorruptionRejection() {
 
     // Corrupt payload CRC32 on unsigned save -> Corrupt
     std::string badPayloadCrc = unsignedPacked;
-    badPayloadCrc[36] ^= 0x01;
+    FlipByteBit0(badPayloadCrc, 36);
     Check(SaveEnvelope::Unpack(badPayloadCrc, allowUnsigned, res) == SaveEnvelopeError::Corrupt,
           "Payload CRC mismatch rejected as Corrupt");
 
     // Corrupt meta CRC32 on unsigned save -> Corrupt
     std::string badMetaCrc = unsignedPacked;
-    badMetaCrc[32] ^= 0x01;
+    FlipByteBit0(badMetaCrc, 32);
     Check(SaveEnvelope::Unpack(badMetaCrc, allowUnsigned, res) == SaveEnvelopeError::Corrupt,
           "Meta CRC mismatch rejected as Corrupt");
 

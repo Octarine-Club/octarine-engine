@@ -740,34 +740,35 @@ class KDTreeCollisionSystem {
   }
 
   struct SubmitRollbackGuard {
+    ThreadPool& pool;
     AsyncState* state{nullptr};
     bool committed{false};
-    explicit SubmitRollbackGuard(AsyncState* s) noexcept : state(s) {}
+    SubmitRollbackGuard(ThreadPool& p, AsyncState* s) noexcept : pool(p), state(s) {}
     SubmitRollbackGuard(const SubmitRollbackGuard&) = delete;
     SubmitRollbackGuard& operator=(const SubmitRollbackGuard&) = delete;
     SubmitRollbackGuard(SubmitRollbackGuard&&) = delete;
     SubmitRollbackGuard& operator=(SubmitRollbackGuard&&) = delete;
     ~SubmitRollbackGuard() {
       if (!committed) {
-        ThreadPool::Instance().NoteAsyncWorkerReleased();
+        pool.NoteAsyncWorkerReleased();
         state->in_flight.store(false, std::memory_order_release);
       }
     }
   };
 
   struct WorkerCompletionGuard {
+    ThreadPool& pool;
     AsyncState* s{nullptr};
     bool released{false};
-    explicit WorkerCompletionGuard(AsyncState* statePtr) noexcept : s(statePtr) {}
+    WorkerCompletionGuard(ThreadPool& p, AsyncState* statePtr) noexcept : pool(p), s(statePtr) {}
     WorkerCompletionGuard(const WorkerCompletionGuard&) = delete;
     WorkerCompletionGuard& operator=(const WorkerCompletionGuard&) = delete;
     WorkerCompletionGuard(WorkerCompletionGuard&&) = delete;
     WorkerCompletionGuard& operator=(WorkerCompletionGuard&&) = delete;
     void ReleaseWorker() noexcept {
-      if (!released) {
-        released = true;
-        ThreadPool::Instance().NoteAsyncWorkerReleased();
-      }
+      if (released) return;
+      released = true;
+      pool.NoteAsyncWorkerReleased();
     }
     ~WorkerCompletionGuard() {
       ReleaseWorker();
@@ -782,10 +783,11 @@ class KDTreeCollisionSystem {
     asyncState_->ready.store(false, std::memory_order_release);
     asyncState_->in_flight.store(true, std::memory_order_release);
 
-    ThreadPool::Instance().NoteAsyncWorkerOccupied();
-    SubmitRollbackGuard submitGuard{asyncState_.get()};
-    ThreadPool::Instance().Submit([state = asyncState_.get()] {
-      WorkerCompletionGuard completionGuard{state};
+    ThreadPool& pool = ThreadPool::Instance();
+    pool.NoteAsyncWorkerOccupied();
+    SubmitRollbackGuard submitGuard{pool, asyncState_.get()};
+    pool.Submit([&pool, state = asyncState_.get()] {
+      WorkerCompletionGuard completionGuard{pool, state};
       state->pairs.clear();
       ComputeAsyncCollisions(state->boxes, state->pairs);
       CanonicalizeAndDeduplicatePairs(state->pairs);
@@ -795,9 +797,7 @@ class KDTreeCollisionSystem {
   }
 
   void ResetAsyncFlags() {
-    if (!asyncState_) {
-      return;
-    }
+    if (!asyncState_) return;
     std::lock_guard<std::mutex> lk(asyncState_->mutex);
     asyncState_->in_flight.store(false, std::memory_order_relaxed);
     asyncState_->ready.store(false, std::memory_order_relaxed);

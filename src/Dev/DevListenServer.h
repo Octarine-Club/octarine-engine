@@ -25,8 +25,9 @@
 
 namespace octarine::dev {
 enum class OpCode : std::uint32_t {
-  Hello = 1,  // body: empty        -> reply Hello with banner
-  Ping = 2,   // body: u64 LE nonce -> reply Pong with same nonce
+  Invalid = 0,  // default/sentinel value; never valid on the wire
+  Hello = 1,    // body: empty        -> reply Hello with banner
+  Ping = 2,     // body: u64 LE nonce -> reply Pong with same nonce
   // Engine-mutating ops, parked by the listener and dispatched to the main thread via Pump():
   EvalLua = 10,      // body: lua source        -> reply { u8 ok, utf8 result/error }
   ReloadScene = 11,  // body: empty             -> re-runs the active scene; reply { u8 ok }

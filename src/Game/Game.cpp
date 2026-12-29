@@ -3,6 +3,8 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <memory>
 #include <set>
@@ -174,8 +176,14 @@ Game::Game() {
 }
 
 Game::~Game() {
-  Destroy();
-  Logger::Info("Game Destructor called.");
+  try {
+    Destroy();
+    Logger::Info("Game Destructor called.");
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "Game::~Game: exception during teardown: %s\n", e.what());
+  } catch (...) {
+    std::fputs("Game::~Game: unknown exception during teardown\n", stderr);
+  }
 }
 
 namespace {
@@ -258,9 +266,11 @@ void InitUserSettings(Registry& registry, GameConfig& gameConfig, const std::str
       gameConfig.HasLoadedConfig() ? gameConfig.GetDefaultHeight() : Constants::kDefaultWindowHeight;
   userSettings.builtInDefaults.windowMode = opts.windowMode;
   userSettings.builtInDefaults.presentationMode = opts.presentationMode;
-  if (gameConfig.HasLoadedConfig() && gameConfig.GetDefaultScaleMode().has_value()) {
-    if (const auto parsed = ParseScaleModeString(*gameConfig.GetDefaultScaleMode())) {
-      userSettings.builtInDefaults.textureScaleMode = toScaleModeString(*parsed);
+  if (gameConfig.HasLoadedConfig()) {
+    if (const auto defaultScaleMode = gameConfig.GetDefaultScaleMode(); defaultScaleMode.has_value()) {
+      if (const auto parsed = ParseScaleModeString(*defaultScaleMode)) {
+        userSettings.builtInDefaults.textureScaleMode = toScaleModeString(*parsed);
+      }
     }
   }
   userSettings.builtInDefaults.vsync = opts.vsync;

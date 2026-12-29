@@ -3,7 +3,6 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <string>
 
@@ -160,16 +159,16 @@ AudioSystem::AudioSystemState::~AudioSystemState() {
 AudioSystem::~AudioSystem() { state_.reset(); }
 
 std::optional<AudioBus> AudioSystem::ParseBusName(const std::string_view name) noexcept {
-  std::string lower;
-  lower.reserve(name.size());
-  for (const char ch : name) {
-    lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
-  }
-  if (lower == "master") return AudioBus::Master;
-  if (lower == "music") return AudioBus::Music;
-  if (lower == "sfx") return AudioBus::Sfx;
-  if (lower == "ambience") return AudioBus::Ambience;
-  if (lower == "ui") return AudioBus::Ui;
+  constexpr auto kEq = [](const std::string_view a, const std::string_view b) noexcept {
+    return std::ranges::equal(a, b, [](const char x, const char y) noexcept {
+      return ((x >= 'A' && x <= 'Z') ? static_cast<char>(x + ('a' - 'A')) : x) == y;
+    });
+  };
+  if (kEq(name, "master")) return AudioBus::Master;
+  if (kEq(name, "music")) return AudioBus::Music;
+  if (kEq(name, "sfx")) return AudioBus::Sfx;
+  if (kEq(name, "ambience")) return AudioBus::Ambience;
+  if (kEq(name, "ui")) return AudioBus::Ui;
   return std::nullopt;
 }
 

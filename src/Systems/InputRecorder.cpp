@@ -25,20 +25,20 @@ constexpr std::uint32_t kMaxSerializedEvents = 10'000'000u;
 void WriteU8(std::vector<std::uint8_t>& out, const std::uint8_t v) { out.push_back(v); }
 
 void WriteU16(std::vector<std::uint8_t>& out, const std::uint16_t v) {
-  out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
-  out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
+  out.push_back(static_cast<std::uint8_t>(static_cast<unsigned int>(v) & 0xFFu));
+  out.push_back(static_cast<std::uint8_t>((static_cast<unsigned int>(v) >> 8u) & 0xFFu));
 }
 
 void WriteU32(std::vector<std::uint8_t>& out, const std::uint32_t v) {
   out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
-  out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
-  out.push_back(static_cast<std::uint8_t>((v >> 16) & 0xFFu));
-  out.push_back(static_cast<std::uint8_t>((v >> 24) & 0xFFu));
+  out.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+  out.push_back(static_cast<std::uint8_t>((v >> 16u) & 0xFFu));
+  out.push_back(static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
 }
 
 void WriteU64(std::vector<std::uint8_t>& out, const std::uint64_t v) {
   WriteU32(out, static_cast<std::uint32_t>(v & 0xFFFFFFFFull));
-  WriteU32(out, static_cast<std::uint32_t>((v >> 32) & 0xFFFFFFFFull));
+  WriteU32(out, static_cast<std::uint32_t>((v >> 32u) & 0xFFFFFFFFull));
 }
 
 void WriteF32(std::vector<std::uint8_t>& out, const float v) { WriteU32(out, std::bit_cast<std::uint32_t>(v)); }
@@ -58,16 +58,16 @@ struct ByteReader {
 
   bool ReadU16(std::uint16_t& v) noexcept {
     if (!Has(2)) return false;
-    v = static_cast<std::uint16_t>(data[pos]) |
-        static_cast<std::uint16_t>(static_cast<std::uint16_t>(data[pos + 1]) << 8);
+    v = static_cast<std::uint16_t>(static_cast<std::uint32_t>(data[pos]) |
+                                   (static_cast<std::uint32_t>(data[pos + 1]) << 8u));
     pos += 2;
     return true;
   }
 
   bool ReadU32(std::uint32_t& v) noexcept {
     if (!Has(4)) return false;
-    v = static_cast<std::uint32_t>(data[pos]) | (static_cast<std::uint32_t>(data[pos + 1]) << 8) |
-        (static_cast<std::uint32_t>(data[pos + 2]) << 16) | (static_cast<std::uint32_t>(data[pos + 3]) << 24);
+    v = static_cast<std::uint32_t>(data[pos]) | (static_cast<std::uint32_t>(data[pos + 1]) << 8u) |
+        (static_cast<std::uint32_t>(data[pos + 2]) << 16u) | (static_cast<std::uint32_t>(data[pos + 3]) << 24u);
     pos += 4;
     return true;
   }
@@ -76,7 +76,7 @@ struct ByteReader {
     std::uint32_t lo = 0;
     std::uint32_t hi = 0;
     if (!ReadU32(lo) || !ReadU32(hi)) return false;
-    v = static_cast<std::uint64_t>(lo) | (static_cast<std::uint64_t>(hi) << 32);
+    v = static_cast<std::uint64_t>(lo) | (static_cast<std::uint64_t>(hi) << 32u);
     return true;
   }
 
@@ -482,7 +482,7 @@ bool InputRecorder::LoadFromFile(const std::string& path) {
     Logger::Warn("InputRecorder: failed to open replay file for reading: " + path);
     return false;
   }
-  constexpr std::streamsize kMaxReplayFileBytes = 64 * 1024 * 1024;
+  constexpr std::streamsize kMaxReplayFileBytes = std::streamsize{64} * 1024 * 1024;
   const std::streamsize fileSize = in.tellg();
   if (fileSize <= 0 || fileSize > kMaxReplayFileBytes) {
     return false;

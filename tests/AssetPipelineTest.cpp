@@ -320,7 +320,7 @@ OCTARINE_TEST_SUITE(AssetPipelineTest) {
     std::filesystem::remove_all(tmpDir, ec);
     std::filesystem::create_directories(tmpDir / "sprites", ec);
 
-    std::vector<unsigned char> px(4 * 4 * 4, 255);
+    std::vector<unsigned char> px(std::size_t{4} * 4 * 4, 255);
     Check(stbi_write_png((tmpDir / "sprites" / "a.png").string().c_str(), 4, 4, 4, px.data(), 16) != 0 &&
               stbi_write_png((tmpDir / "sprites" / "b.png").string().c_str(), 4, 4, 4, px.data(), 16) != 0,
           "atlas source PNGs written");
@@ -391,7 +391,7 @@ OCTARINE_TEST_SUITE(AssetPipelineTest) {
     std::filesystem::create_directories(tmpDir / "sprites", ec);
     std::filesystem::create_directories(tmpDir / "maps" / "sub", ec);
 
-    std::vector<unsigned char> px(8 * 8 * 4, 255);
+    std::vector<unsigned char> px(std::size_t{8} * 8 * 4, 255);
     Check(stbi_write_png((tmpDir / "sprites" / "tiles_a.png").string().c_str(), 8, 8, 4, px.data(), 32) != 0 &&
               stbi_write_png((tmpDir / "sprites" / "tiles_b.png").string().c_str(), 8, 8, 4, px.data(), 32) != 0,
           "wrote PNGs for atlas reload & scanner test");
@@ -611,7 +611,7 @@ OCTARINE_TEST_SUITE(AssetPipelineTest) {
 
     // 4×4 fully-opaque white via stbi_write — easier than handcrafting a PNG byte stream.
     {
-      std::vector<unsigned char> pixels(4 * 4 * 4, 255);
+      std::vector<unsigned char> pixels(std::size_t{4} * 4 * 4, 255);
       Check(stbi_write_png(pngPath.c_str(), 4, 4, 4, pixels.data(), 16) != 0,
             "synthetic 4x4 atlas PNG written via stbi_write_png");
     }

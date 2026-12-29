@@ -39,7 +39,7 @@ namespace {
 
 constexpr float kFloatEps = 1e-6F;
 constexpr std::string_view kParticlesLuaSuffix = ".particles.lua";
-constexpr std::size_t kSandboxMaxMemoryBytes = 8U * 1024U * 1024U;
+constexpr std::size_t kSandboxMaxMemoryBytes = std::size_t{8} * std::size_t{1024} * std::size_t{1024};
 constexpr int kSandboxMaxInstructions = 200000;
 
 struct SandboxMemoryBudget {

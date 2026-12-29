@@ -2,6 +2,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
+#include <iostream>
 #include <memory>
 #include <new>
 
@@ -397,10 +399,18 @@ void RunParticleSteadyStateTest() {
 // ============================================================================
 
 int main() {
-  ThreadPool::SetForceSerial(true);
+  try {
+    ThreadPool::SetForceSerial(true);
 
-  RunEcsSteadyStateTest();
-  RunParticleSteadyStateTest();
+    RunEcsSteadyStateTest();
+    RunParticleSteadyStateTest();
 
-  return octarine::test::ReportSummary("ZeroAllocFrameTest");
+    return octarine::test::ReportSummary("ZeroAllocFrameTest");
+  } catch (const std::exception& ex) {
+    std::cerr << "ZeroAllocFrameTest unhandled exception: " << ex.what() << "\n";
+    return 1;
+  } catch (...) {
+    std::cerr << "ZeroAllocFrameTest unhandled unknown exception\n";
+    return 1;
+  }
 }

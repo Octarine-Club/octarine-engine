@@ -830,12 +830,26 @@ void TestPaletteAndProceduralVariants() {
   playable.edgeWest = "*";
   Check(playable.IsUnconstrainedSocketTemplate(), "generic open/none/* socket prefixes are unconstrained");
 
+  Check(TilemapBuilder::IsPaletteTemplateName("Chunk_Palette"), "IsPaletteTemplateName matches exact Chunk_Palette");
+  Check(TilemapBuilder::IsPaletteTemplateName("Biome_PALETTE_Props"),
+        "IsPaletteTemplateName matches mixed-case substring");
+  Check(!TilemapBuilder::IsPaletteTemplateName("Room_0_0"), "IsPaletteTemplateName rejects non-palette name");
+
   octarine::tilemap::PropSpawnDesc zeroChanceProp;
   zeroChanceProp.identifier = "NeverSpawns";
   zeroChanceProp.localX = 0.0f;
   zeroChanceProp.localY = 0.0f;
   zeroChanceProp.fields["spawn_chance"] = 0.0;
+  zeroChanceProp.fields["SpawnChance"] = 1.0;  // snake_case spawn_chance takes precedence over SpawnChance
   playable.propSpawns.push_back(zeroChanceProp);
+
+  octarine::tilemap::PropSpawnDesc camelZeroProp;
+  camelZeroProp.identifier = "NeverSpawns";
+  camelZeroProp.localX = 16.0f;
+  camelZeroProp.localY = 0.0f;
+  camelZeroProp.propIndex = 1u;
+  camelZeroProp.fields["SpawnChance"] = 0.0;
+  playable.propSpawns.push_back(camelZeroProp);
   data.templates.push_back(std::move(playable));
 
   TilemapBuilder::FinalizeTilemapData(data);
@@ -1073,7 +1087,7 @@ void TestDataDrivenCollisionLayersAndOptions() {
   CheckEq(lua["tilemap"]["TILE_SURFACE"].get<int>(), 4, "Lua TILE_SURFACE is 4");
   CheckEq(lua["tilemap"]["TILE_1"].get<int>(), 1, "Lua TILE_1 is 1");
   CheckEq(lua["tilemap"]["TILE_7"].get<int>(), 7, "Lua TILE_7 is 7");
-  CheckEq(lua["tilemap"]["MASK_WALL"].get<int>(), 1 << 5, "Lua MASK_WALL is 32");
+  CheckEq(lua["tilemap"]["MASK_WALL"].get<int>(), static_cast<int>(1u << 5u), "Lua MASK_WALL is 32");
 
   lua["multi_json"] = multiLayerJson;
   auto loadRes = lua.safe_script(R"LUA(
@@ -1126,7 +1140,7 @@ bool WriteGutteredTilesetPng(const std::string& path) {
   // 34x34 RGBA PNG: 2x2 grid of 16x16 tiles with a 1px transparent-black (0,0,0,0) gutter.
   // Top-left & bottom tiles = solid ground (200, 180, 120, 255); top-right tile = YSort (100, 210, 140, 255).
   constexpr int kSize = 34;
-  std::vector<unsigned char> pixels(kSize * kSize * 4, 0);
+  std::vector<unsigned char> pixels(static_cast<std::size_t>(kSize) * static_cast<std::size_t>(kSize) * 4u, 0);
   auto fillTile = [&](const int ox, const int oy, const unsigned char r, const unsigned char g, const unsigned char b) {
     for (int y = 0; y < 16; ++y) {
       for (int x = 0; x < 16; ++x) {
@@ -1553,8 +1567,8 @@ void TestExternalLdtklPakAndAtlasTilesetLifecycle() {
 
   // Write two 16x16 PNGs into the same atlas group so TextureAtlasBaker packs `crypt` at a non-zero slice or shared
   // atlas.
-  std::vector<unsigned char> pxA(16 * 16 * 4, 200);
-  std::vector<unsigned char> pxB(32 * 32 * 4, 120);
+  std::vector<unsigned char> pxA(std::size_t{16} * 16 * 4, 200);
+  std::vector<unsigned char> pxB(std::size_t{32} * 32 * 4, 120);
   Check(stbi_write_png((tmpDir / "textures" / "pad_big.png").string().c_str(), 32, 32, 4, pxB.data(), 32 * 4) != 0 &&
             stbi_write_png((tmpDir / "textures" / "crypt.png").string().c_str(), 16, 16, 4, pxA.data(), 16 * 4) != 0,
         "wrote atlas test PNGs");

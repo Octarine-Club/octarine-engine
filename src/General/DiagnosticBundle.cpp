@@ -112,10 +112,14 @@ void ReplaceEnvHome(std::string& text, const char* envName, const bool caseInsen
 }
 
 std::size_t MatchUserHomePrefix(std::string_view text, std::size_t pos) noexcept {
-  if (text.substr(pos).starts_with("/Users/")) {
+  if (pos >= text.size()) {
+    return 0U;
+  }
+  const std::string_view tail(text.data() + pos, text.size() - pos);
+  if (tail.starts_with("/Users/")) {
     return 7U;
   }
-  if (text.substr(pos).starts_with("/home/")) {
+  if (tail.starts_with("/home/")) {
     return 6U;
   }
   if (pos + 9U <= text.size() && std::isalpha(static_cast<unsigned char>(text[pos])) != 0 && text[pos + 1] == ':') {

@@ -169,8 +169,8 @@ OCTARINE_TEST_SUITE(LayoutInvariantsTest) {
   Check(keyLayer10 < keyLayer20, "Layer 10 must sort before Layer 20");
 
   // Layer field sits at bits [48, 63]
-  Check((keyLayer10 >> 48) == 10, "Layer 10 must occupy bits 48-63");
-  Check((keyLayer20 >> 48) == 20, "Layer 20 must occupy bits 48-63");
+  Check((keyLayer10 >> 48U) == 10, "Layer 10 must occupy bits 48-63");
+  Check((keyLayer20 >> 48U) == 20, "Layer 20 must occupy bits 48-63");
 
   // Within same layer, lower depth sorts before higher depth
   const auto keyDepthNear = RenderKey::ComputeSortKey(5, -100.0f, RenderableType::SPRITE, nullptr, 0);
@@ -186,11 +186,11 @@ OCTARINE_TEST_SUITE(LayoutInvariantsTest) {
   const auto premulBlendBits = static_cast<std::uint8_t>(octarine::BlendMode::BlendPremultiplied);
   const auto particleKey =
       RenderKey::ComputeSortKey(7, 32.0f, RenderableType::PARTICLE_BATCH, nullptr, premulBlendBits, 12);
-  Check(((particleKey >> 48) & 0xFFFFu) == 7u, "PARTICLE_BATCH sortKey round-trips layer 7");
-  Check(((particleKey >> 23) & 0xFFu) == 12u, "PARTICLE_BATCH sortKey round-trips materialId 12");
-  Check(((particleKey >> 19) & 0xFu) == static_cast<std::uint64_t>(RenderableType::PARTICLE_BATCH),
+  Check(((particleKey >> 48U) & 0xFFFFu) == 7u, "PARTICLE_BATCH sortKey round-trips layer 7");
+  Check(((particleKey >> 23U) & 0xFFu) == 12u, "PARTICLE_BATCH sortKey round-trips materialId 12");
+  Check(((particleKey >> 19U) & 0xFu) == static_cast<std::uint64_t>(RenderableType::PARTICLE_BATCH),
         "PARTICLE_BATCH sortKey round-trips 4-bit type == 8");
-  Check(((particleKey >> 16) & 0x7u) == static_cast<std::uint64_t>(octarine::BlendMode::BlendPremultiplied),
+  Check(((particleKey >> 16U) & 0x7u) == static_cast<std::uint64_t>(octarine::BlendMode::BlendPremultiplied),
         "BlendPremultiplied sortKey round-trips 3-bit blend == 5");
 
   // 6. BlendMode::BlendPremultiplied string & SDL conversions

@@ -281,7 +281,7 @@ double MeasurePcmLufs(const WavData& data) {
   if (absCount == 0) {
     return std::numeric_limits<double>::quiet_NaN();
   }
-  const double ungatedLufs = -0.691 + 10.0 * std::log10(absSum / absCount);
+  const double ungatedLufs = -0.691 + 10.0 * std::log10(absSum / static_cast<double>(absCount));
   const double relGate = std::max(kAbsoluteGateLufs, ungatedLufs - kRelativeGateLU);
 
   // Relative gate; final integrated loudness from blocks past both thresholds.
@@ -290,7 +290,7 @@ double MeasurePcmLufs(const WavData& data) {
   if (finalCount == 0) {
     return ungatedLufs;
   }
-  return -0.691 + 10.0 * std::log10(finalSum / finalCount);
+  return -0.691 + 10.0 * std::log10(finalSum / static_cast<double>(finalCount));
 }
 
 bool DecodeAudioWithMixer(const std::string& path, WavData& out) {

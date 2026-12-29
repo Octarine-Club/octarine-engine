@@ -2,12 +2,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
 #include <functional>
 #include <mutex>
-#include <string>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -139,31 +139,30 @@ class ThreadPool {
   }
 
  private:
-  static size_t ResolveThreadCount() {
-    const size_t hw = std::max<size_t>(1u, std::thread::hardware_concurrency());
-    std::string raw;
+  static size_t ResolveThreadCount() noexcept {
+    const size_t hw = std::max<size_t>(1U, std::thread::hardware_concurrency());
+    const auto parseCount = [hw](const char* text) noexcept -> size_t {
+      if (text == nullptr || *text == '\0') return hw;
+      errno = 0;
+      char* end = nullptr;
+      const long parsed = std::strtol(text, &end, 10);
+      if (errno == 0 && end != text && parsed >= 1) {
+        return static_cast<size_t>(parsed);
+      }
+      return hw;
+    };
 #ifdef _MSC_VER
     char* value = nullptr;
     size_t len = 0;
+    size_t resolved = hw;
     if (_dupenv_s(&value, &len, "OCTARINE_THREADS") == 0 && value != nullptr) {
-      raw = value;
+      resolved = parseCount(value);
     }
     free(value);
+    return resolved;
 #else
-    if (const char* value = std::getenv("OCTARINE_THREADS")) {
-      raw = value;
-    }
+    return parseCount(std::getenv("OCTARINE_THREADS"));
 #endif
-    if (!raw.empty()) {
-      try {
-        const long parsed = std::stol(raw);
-        if (parsed >= 1) {
-          return static_cast<size_t>(parsed);
-        }
-      } catch (...) {
-      }
-    }
-    return hw;
   }
 
   static std::atomic<bool>& ForceSerialFlag() {
