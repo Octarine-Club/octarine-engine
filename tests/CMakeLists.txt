@@ -207,6 +207,8 @@ set(OCTARINE_ENGINE_TEST_FILES
         SceneSwapStressTest.cpp
         LuaApiSmokeTest.cpp
         LuaBehaviorTest.cpp
+        LuaBindingsFuzzRegressionTest.cpp
+        LuaEntityLoaderFastPathTest.cpp
         LuaModulesTest.cpp
         LuaTableSerializerTest.cpp
         ParserRobustnessTest.cpp

@@ -1,7 +1,10 @@
 #pragma once
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <optional>
-#include <stack>
+#include <utility>
+#include <vector>
 
 #include "Components/BoxColliderComponent.h"
 #include "Components/CapsuleColliderComponent.h"
@@ -29,9 +32,13 @@
 #include "General/Logger.h"
 #include "Lua/Bindings/LuaBinding.h"
 #include "Lua/Bindings/LuaComponentRegistry.h"
+#include "Lua/LuaSafeNumbers.h"
 
 class LuaEntityLoader {
  public:
+  static constexpr std::size_t kMaxEntityDepth = 64;
+  static constexpr std::size_t kMaxEntitiesPerLoad = 16384;
+
   // Reads `tag`/`tags`/`group`/`groups` (string or list of strings) and applies each as a label
   // tag on the entity. `group(s)` is a back-compat alias for `tag(s)`.
   static void TagAndGroupEntity(const sol::table& currentData, Registry* registry, const Entity& entity) {
@@ -50,8 +57,7 @@ class LuaEntityLoader {
   }
 
   struct ComponentMaskAndCollider {
-    sol::object mask = sol::lua_nil;
-    bool hasMask = false;
+    std::optional<int> mask;
     bool hasCollider = false;
   };
 
@@ -65,12 +71,8 @@ class LuaEntityLoader {
   }
 
   static void ScanInnerComponentTable(const sol::table& inner, ComponentMaskAndCollider& result) {
-    if (!result.hasMask) {
-      const sol::object innerMask = inner.get<sol::object>("entity_mask");
-      if (innerMask.valid() && innerMask.is<int>()) {
-        result.mask = innerMask;
-        result.hasMask = true;
-      }
+    if (!result.mask.has_value()) {
+      result.mask = octarine::lua_safe::ReadOptIntegral<int>(inner, "entity_mask");
     }
     if (!result.hasCollider && HasAnyColliderTable(inner)) {
       result.hasCollider = true;
@@ -79,24 +81,23 @@ class LuaEntityLoader {
 
   static ComponentMaskAndCollider ScanComponentsForMaskAndCollider(const sol::table& currentData) {
     ComponentMaskAndCollider result;
-    const sol::optional<sol::table> componentsOpt = currentData["components"];
-    if (!componentsOpt || !componentsOpt.value().valid()) {
+    const sol::object componentsObj = currentData.get<sol::object>("components");
+    if (!componentsObj.valid() || !componentsObj.is<sol::table>()) {
       return result;
     }
 
-    const sol::table& components = componentsOpt.value();
-    result.mask = components.get<sol::object>("entity_mask");
-    result.hasMask = result.mask.valid() && result.mask.is<int>();
+    const sol::table components = componentsObj.as<sol::table>();
+    result.mask = octarine::lua_safe::ReadOptIntegral<int>(components, "entity_mask");
     result.hasCollider = HasAnyColliderTable(components);
 
-    if (result.hasCollider && result.hasMask) {
+    if (result.hasCollider && result.mask.has_value()) {
       return result;
     }
 
     for (const auto& [name, data] : components) {
       if (data.is<sol::table>() && (name.is<int>() || name.is<size_t>())) {
         ScanInnerComponentTable(data.as<sol::table>(), result);
-        if (result.hasCollider && result.hasMask) {
+        if (result.hasCollider && result.mask.has_value()) {
           break;
         }
       }
@@ -108,20 +109,17 @@ class LuaEntityLoader {
   // Also attaches a default EntityMaskComponent when the entity declares a `box_collider`
   // (KDTreeCollisionSystem queries this component, so collider entities must have one).
   static void ApplyEntityMask(const sol::table& currentData, Registry* registry, const Entity& entity) {
-    const sol::object topLevelMask = currentData.get<sol::object>("entity_mask");
-    const bool hasTopLevelMask = topLevelMask.valid() && topLevelMask.is<int>();
+    const auto topLevelMask = octarine::lua_safe::ReadOptIntegral<int>(currentData, "entity_mask");
+    const auto [componentMask, hasCollider] = ScanComponentsForMaskAndCollider(currentData);
 
-    const auto [componentMask, hasComponentMask, hasCollider] = ScanComponentsForMaskAndCollider(currentData);
-
-    if (hasTopLevelMask && hasComponentMask) {
+    if (topLevelMask.has_value() && componentMask.has_value()) {
       Logger::Error("LoadEntityFromLua: entity_mask set at both top-level and components - pick one. Skipping mask.");
       return;
     }
 
-    if (!hasTopLevelMask && !hasComponentMask && !hasCollider) return;
+    if (!topLevelMask.has_value() && !componentMask.has_value() && !hasCollider) return;
 
-    const sol::object& maskValue = hasTopLevelMask ? topLevelMask : componentMask;
-    const int raw = maskValue.is<int>() ? maskValue.as<int>() : Constants::kDefaultEntityMask;
+    const int raw = topLevelMask.value_or(componentMask.value_or(Constants::kDefaultEntityMask));
     registry->AddComponent(entity, EntityMaskComponent(EntityMask(static_cast<unsigned long long>(raw))));
   }
 
@@ -170,14 +168,13 @@ class LuaEntityLoader {
   }
 
   static void LoadEntityComponents(const sol::table& currentData, Registry* registry, const Entity& entity) {
-    const std::string componentsKey = "components";
-    sol::optional<sol::table> componentsTableOpt = currentData[componentsKey];
-    if (!componentsTableOpt || !componentsTableOpt.value().valid()) {
+    const sol::object componentsObj = currentData.get<sol::object>("components");
+    if (!componentsObj.valid() || !componentsObj.is<sol::table>()) {
       Logger::Info("LoadEntityFromLua: Entity has no 'components' table. Skipping.");
       return;
     }
 
-    const sol::table& componentsTable = componentsTableOpt.value();
+    const sol::table componentsTable = componentsObj.as<sol::table>();
     for (const auto& [name, data] : componentsTable) {
       if (data.is<sol::table>() && (name.is<int>() || name.is<size_t>())) {
         for (const auto& [innerName, innerData] : data.as<sol::table>()) {
@@ -204,54 +201,144 @@ class LuaEntityLoader {
    * @return The root entity created from the table, or std::nullopt when the table is invalid.
    */
   static std::optional<Entity> LoadEntityFromLua(Registry* registry, const sol::table& entityData) {
-    if (!entityData.valid()) {
+    if (registry == nullptr || !entityData.valid()) {
       Logger::Error("LoadEntityFromLua: Invalid root entity data table.");
       return std::nullopt;
     }
 
-    std::optional<Entity> rootEntity;
-    std::stack<std::pair<sol::table, std::optional<Entity>>> nodesToProcess;
-    nodesToProcess.emplace(entityData, std::nullopt);
+    const Entity rootEntity = registry->CreateEntity();
+    PopulateEntity(entityData, registry, rootEntity);
 
-    while (!nodesToProcess.empty()) {
-      auto [currentData, parentEntity] = nodesToProcess.top();
-      nodesToProcess.pop();
-
-      // Create the entity and establish parentage
-      const Entity entity = registry->CreateEntity();
-      if (parentEntity) {
-        registry->SetParent(entity, *parentEntity);
-      } else {
-        rootEntity = entity;
-      }
-
-      ApplyName(currentData, registry, entity);
-      TagAndGroupEntity(currentData, registry, entity);
-      ApplyEntityMask(currentData, registry, entity);
-      LoadEntityComponents(currentData, registry, entity);
-
-      // Add any child entities to the stack to be processed.
-      const std::string entitiesKey = "entities";
-      sol::optional<sol::table> childEntitiesOpt = currentData[entitiesKey];
-      if (childEntitiesOpt && childEntitiesOpt.value().valid()) {
-        const sol::table& childEntitiesTable = childEntitiesOpt.value();
-
-        std::vector<sol::table> children;
-        children.reserve(childEntitiesTable.size());
-        for (const auto& [key, value] : childEntitiesTable) {
-          children.push_back(value.as<sol::table>());
-        }
-
-        for (auto it = children.rbegin(); it != children.rend(); ++it) {
-          nodesToProcess.emplace(*it, entity);
-        }
-      }
+    // Fast path for flat 1-entity tables: avoid allocating traversal state when no child
+    // `entities` table is present.
+    const sol::object childEntitiesObj = entityData.get<sol::object>("entities");
+    if (!childEntitiesObj.valid() || !childEntitiesObj.is<sol::table>()) {
+      return rootEntity;
     }
 
+    LoadChildSubtree(registry, rootEntity, entityData.pointer(), childEntitiesObj.as<sol::table>());
     return rootEntity;
   }
 
  private:
+  struct LoadFrame {
+    sol::table data;
+    Entity parent{kInvalidEntityID};
+    const void* tablePtr = nullptr;
+    std::size_t depth = 0;
+    bool isExit = false;
+  };
+
+  struct AncestorPath {
+    std::array<const void*, kMaxEntityDepth + 1> ptrs{};
+    std::size_t count = 0;
+
+    [[nodiscard]] bool Contains(const void* ptr) const {
+      if (ptr == nullptr) return false;
+      return std::any_of(ptrs.begin(), ptrs.begin() + static_cast<std::ptrdiff_t>(count),
+                         [ptr](const void* ancestor) { return ancestor == ptr; });
+    }
+
+    void Push(const void* ptr) {
+      if (ptr != nullptr && count < ptrs.size()) {
+        ptrs[count++] = ptr;
+      }
+    }
+
+    void Pop(const void* ptr) {
+      if (ptr != nullptr && count > 0) {
+        --count;
+      }
+    }
+  };
+
+  static void PopulateEntity(const sol::table& entityData, Registry* registry, const Entity& entity) {
+    ApplyName(entityData, registry, entity);
+    TagAndGroupEntity(entityData, registry, entity);
+    ApplyEntityMask(entityData, registry, entity);
+    LoadEntityComponents(entityData, registry, entity);
+  }
+
+  static void PushChildFrames(const sol::table& childEntitiesTable, const Entity& parentEntity,
+                              const std::size_t childDepth, std::vector<LoadFrame>& frames) {
+    const std::size_t insertStart = frames.size();
+    for (const auto& [key, value] : childEntitiesTable) {
+      (void)key;
+      if (!value.is<sol::table>()) {
+        Logger::Error("LoadEntityFromLua: 'entities' entry is not a table; skipping.");
+        continue;
+      }
+      if (frames.capacity() == 0) {
+        const std::size_t hint = std::max<std::size_t>(std::min<std::size_t>(childEntitiesTable.size(), 252) + 4, 16);
+        frames.reserve(hint);
+      }
+      sol::table childTable = value.as<sol::table>();
+      const void* childPtr = childTable.pointer();
+      frames.push_back(LoadFrame{std::move(childTable), parentEntity, childPtr, childDepth, false});
+    }
+    std::reverse(frames.begin() + static_cast<std::ptrdiff_t>(insertStart), frames.end());
+  }
+
+  [[nodiscard]] static bool TryEnterFrame(const LoadFrame& frame, AncestorPath& activePath) {
+    if (frame.depth > kMaxEntityDepth) {
+      Logger::Error("LoadEntityFromLua: entity nesting exceeds maximum depth; skipping subtree.");
+      return false;
+    }
+    if (activePath.Contains(frame.tablePtr)) {
+      Logger::Error("LoadEntityFromLua: cyclic entity table detected; skipping cycle.");
+      return false;
+    }
+    activePath.Push(frame.tablePtr);
+    return true;
+  }
+
+  static void LoadChildSubtree(Registry* registry, const Entity& rootEntity, const void* rootTablePtr,
+                               const sol::table& rootChildren) {
+    AncestorPath activePath;
+    activePath.Push(rootTablePtr);
+
+    std::vector<LoadFrame> frames;
+    PushChildFrames(rootChildren, rootEntity, 1, frames);
+
+    std::size_t createdCount = 1;
+    while (!frames.empty()) {
+      LoadFrame frame = std::move(frames.back());
+      frames.pop_back();
+
+      if (frame.isExit) {
+        activePath.Pop(frame.tablePtr);
+        continue;
+      }
+      if (createdCount >= kMaxEntitiesPerLoad) {
+        Logger::Error("LoadEntityFromLua: entity count exceeds per-load limit; stopping traversal.");
+        break;
+      }
+      if (!TryEnterFrame(frame, activePath)) {
+        continue;
+      }
+
+      // Push exit marker before children so activePath tracks only the current ancestor chain,
+      // allowing shared non-cyclic sibling prefab tables while rejecting cycles.
+      frames.push_back(LoadFrame{sol::lua_nil, Entity(kInvalidEntityID), frame.tablePtr, frame.depth, true});
+
+      const Entity entity = registry->CreateEntity();
+      ++createdCount;
+      registry->SetParent(entity, frame.parent);
+      PopulateEntity(frame.data, registry, entity);
+
+      const sol::object childEntitiesObj = frame.data.get<sol::object>("entities");
+      if (childEntitiesObj.valid() && childEntitiesObj.is<sol::table>()) {
+        const sol::table childTable = childEntitiesObj.as<sol::table>();
+        if (frame.depth >= kMaxEntityDepth) {
+          if (!childTable.empty()) {
+            Logger::Error("LoadEntityFromLua: entity nesting exceeds maximum depth; skipping subtree.");
+          }
+        } else {
+          PushChildFrames(childTable, entity, frame.depth + 1, frames);
+        }
+      }
+    }
+  }
   // Add a GlobalTransformComponent iff (a) any local transform component is present and
   // (b) at least one world-space consumer system (sprite/primitive/collider/UI button/text label)
   // is attached. Keeps script-only or camera-anchor entities lean.
