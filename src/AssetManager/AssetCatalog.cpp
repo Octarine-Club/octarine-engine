@@ -6,6 +6,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <sol/sol.hpp>
 #include <string>
@@ -74,14 +75,22 @@ std::string ReRootAssetPath(const fs::path& root, const std::string& file) {
 
 // Format a glyph size for use in a font id suffix: whole sizes render without a decimal point
 // ("16" not "16.0"), fractional sizes keep enough precision to stay unique ("10.5").
+// Guards against non-finite and out-of-range floats to prevent float-to-integer UB and invalid Lua.
 std::string FormatFontSize(float size) {
-  if (size == std::floor(size)) {
-    return std::to_string(static_cast<long long>(size));
+  if (!std::isfinite(size)) {
+    return "0";
+  }
+  constexpr double kSafeIntBound = 9007199254740992.0;  // 2^53, well inside long long range
+  const auto d = static_cast<double>(size);
+  if (d == std::floor(d) && d >= -kSafeIntBound && d <= kSafeIntBound) {
+    return std::to_string(static_cast<long long>(d));
   }
   std::string s = std::to_string(size);
   // Trim trailing zeros from the default 6-digit float formatting.
-  s.erase(s.find_last_not_of('0') + 1, std::string::npos);
-  if (!s.empty() && s.back() == '.') s.pop_back();
+  if (s.find('.') != std::string::npos) {
+    s.erase(s.find_last_not_of('0') + 1, std::string::npos);
+    if (!s.empty() && s.back() == '.') s.pop_back();
+  }
   return s;
 }
 
@@ -367,6 +376,15 @@ void ScanCatalogFile(const fs::path& path, sol::state& lua, const std::optional<
   }
 }
 
+int SafeFloatToInt(const float v) noexcept {
+  if (!std::isfinite(v)) {
+    return 0;
+  }
+  const double clamped = std::clamp(static_cast<double>(v), static_cast<double>(std::numeric_limits<int>::min()),
+                                    static_cast<double>(std::numeric_limits<int>::max()));
+  return static_cast<int>(clamped);
+}
+
 void WriteTextureManifestFields(std::ostream& out, const CatalogEntry& entry) {
   if (entry.scaleMode.has_value()) {
     out << ", scale_mode = \"" << toScaleModeString(*entry.scaleMode) << "\"";
@@ -385,8 +403,8 @@ void WriteTextureManifestFields(std::ostream& out, const CatalogEntry& entry) {
   }
   if (entry.atlasSlice.has_value()) {
     const auto& s = *entry.atlasSlice;
-    out << ", atlas_slice = { x = " << static_cast<int>(s.x) << ", y = " << static_cast<int>(s.y)
-        << ", w = " << static_cast<int>(s.w) << ", h = " << static_cast<int>(s.h) << " }";
+    out << ", atlas_slice = { x = " << SafeFloatToInt(s.x) << ", y = " << SafeFloatToInt(s.y)
+        << ", w = " << SafeFloatToInt(s.w) << ", h = " << SafeFloatToInt(s.h) << " }";
   }
 }
 
@@ -555,6 +573,11 @@ bool AssetCatalog::LoadManifestFromStream(SDL_IOStream* io, sol::state& lua, con
   bool ok = true;
 
   for (const auto& [key, value] : table) {
+    if (!key.is<std::string>()) {
+      Logger::Error("AssetCatalog: manifest entry has non-string key in " + debugChunkName);
+      ok = false;
+      continue;
+    }
     std::string id = key.as<std::string>();
     auto entry = ParseManifestEntry(id, value, root);
     if (!entry) {

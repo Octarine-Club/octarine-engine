@@ -233,6 +233,7 @@ set(OCTARINE_ENGINE_TEST_FILES
         EngineIconTest.cpp
         CoreMathFuzzRegressionTest.cpp
         UIGlyphMetricsFuzzRegressionTest.cpp
+        SubsystemsFuzzRegressionTest.cpp
 )
 if (NOT OCTARINE_SHIPPED)
     list(APPEND OCTARINE_ENGINE_TEST_FILES

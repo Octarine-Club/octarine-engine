@@ -282,8 +282,9 @@ std::vector<AssetReference> SceneAssetScanner::CollectRefs(const sol::table& sce
   CollectSceneTilemapField(scene, am, refs);
   CollectPreloadList(scene, refs);
 
-  // Walk the entity forest.
+  // Walk the entity forest with cycle protection (a Lua scene table can contain cyclic `entities` references).
   std::stack<sol::table> nodes;
+  std::unordered_set<const void*> visited;
   if (const sol::optional<sol::table> entities = scene["entities"]; entities) {
     PushTableEntries(*entities, nodes);
   }
@@ -291,6 +292,11 @@ std::vector<AssetReference> SceneAssetScanner::CollectRefs(const sol::table& sce
   while (!nodes.empty()) {
     const sol::table node = nodes.top();
     nodes.pop();
+
+    const void* tablePtr = node.pointer();
+    if (tablePtr == nullptr || !visited.insert(tablePtr).second) {
+      continue;
+    }
 
     std::string entityContext = "entity";
     if (const sol::optional<std::string> name = node["name"]; name && !name->empty()) {

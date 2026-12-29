@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>  // Required for std::function
 #include <list>
@@ -7,6 +8,7 @@
 #include <memory>  // Required for std::shared_ptr / std::weak_ptr / std::unique_ptr
 #include <typeindex>
 #include <utility>
+#include <vector>
 
 #include "Event.h"  // Assuming Event is a base class or relevant type
 #include "General/Logger.h"
@@ -72,12 +74,54 @@ class EventBus {
   // Dispatch table shared with SubscriptionHandles to safely decouple lifetimes.
   struct Dispatcher {
     std::map<std::type_index, HandlerList> subscribers;
+    std::vector<std::unique_ptr<IEventCallback>> deferredDelete;
+    std::size_t dispatchDepth = 0;
+    bool needsCompact = false;
+    bool destroyed = false;
 
     void Remove(const std::type_index& eventTypeId, std::uint64_t id) {
       const auto it = subscribers.find(eventTypeId);
       if (it == subscribers.end()) return;
-      it->second.remove_if([id](const std::unique_ptr<IEventCallback>& cb) { return cb && cb->Id() == id; });
+      if (dispatchDepth == 0) {
+        it->second.remove_if([id](const std::unique_ptr<IEventCallback>& cb) { return cb && cb->Id() == id; });
+        return;
+      }
+      for (auto& cb : it->second) {
+        if (cb && cb->Id() == id) {
+          // Defer destruction until active EmitEvent frames unwind so neither the list node
+          // nor an in-flight callback's std::function is freed while on the call stack.
+          deferredDelete.push_back(std::move(cb));
+          needsCompact = true;
+          break;
+        }
+      }
     }
+
+    void FinishDispatch() {
+      if (dispatchDepth > 0) {
+        --dispatchDepth;
+      }
+      if (dispatchDepth == 0) {
+        if (destroyed) {
+          subscribers.clear();
+          needsCompact = false;
+        } else if (needsCompact) {
+          for (auto& [_, list] : subscribers) {
+            list.remove_if([](const std::unique_ptr<IEventCallback>& cb) { return cb == nullptr; });
+          }
+          needsCompact = false;
+        }
+        deferredDelete.clear();
+      }
+    }
+  };
+
+  struct DispatchGuard {
+    std::shared_ptr<Dispatcher> dispatcher;
+    explicit DispatchGuard(std::shared_ptr<Dispatcher> d) : dispatcher(std::move(d)) { ++dispatcher->dispatchDepth; }
+    ~DispatchGuard() { dispatcher->FinishDispatch(); }
+    DispatchGuard(const DispatchGuard&) = delete;
+    DispatchGuard& operator=(const DispatchGuard&) = delete;
   };
 
   std::shared_ptr<Dispatcher> dispatcher_ = std::make_shared<Dispatcher>();
@@ -120,7 +164,10 @@ class EventBus {
       dispatcher_.reset();
     }
 
-    [[nodiscard]] bool Active() const { return !dispatcher_.expired(); }
+    [[nodiscard]] bool Active() const {
+      const auto dispatcher = dispatcher_.lock();
+      return dispatcher != nullptr && !dispatcher->destroyed;
+    }
 
    private:
     std::weak_ptr<Dispatcher> dispatcher_;
@@ -136,7 +183,16 @@ class EventBus {
   EventBus(EventBus&&) = delete;
   EventBus& operator=(EventBus&&) = delete;
 
-  ~EventBus() { Logger::Info("Event bus destructed"); }
+  ~EventBus() {
+    if (dispatcher_) {
+      dispatcher_->destroyed = true;
+      if (dispatcher_->dispatchDepth == 0) {
+        dispatcher_->subscribers.clear();
+        dispatcher_->deferredDelete.clear();
+      }
+    }
+    Logger::Info("Event bus destructed");
+  }
 
   template <typename TOwner, typename TEvent>
   [[nodiscard]] SubscriptionHandle SubscribeEvent(TOwner* ownerInstance, void (TOwner::*callbackFunction)(TEvent&)) {
@@ -159,13 +215,27 @@ class EventBus {
 
   template <typename TEvent, typename... TArgs>
   void EmitEvent(TArgs&&... args) {
+    // Hold a strong reference to Dispatcher across the entire emit so destroying EventBus
+    // inside a listener cannot free the subscriber table mid-iteration.
+    const std::shared_ptr<Dispatcher> dispatcher = dispatcher_;
+    if (!dispatcher || dispatcher->destroyed) {
+      return;
+    }
     const std::type_index eventTypeId = typeid(TEvent);
-    const auto it = dispatcher_->subscribers.find(eventTypeId);
-    if (it != dispatcher_->subscribers.end()) {
+    const auto it = dispatcher->subscribers.find(eventTypeId);
+    if (it != dispatcher->subscribers.end()) {
       TEvent event(std::forward<TArgs>(args)...);
-      for (auto& callback_ptr : it->second) {
-        if (callback_ptr) {
-          callback_ptr->Execute(event);
+      DispatchGuard guard(dispatcher);
+      // Snapshot current list size: push_back during dispatch appends after initialCount,
+      // and Remove() tombstones entries without erasing list nodes while dispatchDepth > 0.
+      const std::size_t initialCount = it->second.size();
+      auto nodeIt = it->second.begin();
+      for (std::size_t i = 0; i < initialCount && nodeIt != it->second.end(); ++i, ++nodeIt) {
+        if (dispatcher->destroyed) {
+          break;
+        }
+        if (IEventCallback* cb = nodeIt->get(); cb != nullptr) {
+          cb->Execute(event);
         }
       }
     }

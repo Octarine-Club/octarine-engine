@@ -2,6 +2,7 @@
 
 #ifndef OCTARINE_SHIPPED
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -17,7 +18,9 @@
 #include "Engine/SceneLoader.h"
 #include "Game/EngineContext.h"
 #include "Game/Game.h"
+#include "General/FileSandbox.h"
 #include "General/Logger.h"
+#include "General/Utf8Path.h"
 #include "Lua/HotReload/ScriptHotReload.h"
 
 namespace octarine::dev {
@@ -44,10 +47,26 @@ bool ParsePushBody(const std::vector<char>& body, std::string& path, const char*
 // AssetManager base path (the project dir passed on the command line). Returns the absolute path
 // written, or empty on failure.
 std::string WriteProjectFile(Registry& registry, const std::string& relPath, const char* bytes, std::size_t len) {
-  std::string abs = registry.Get<AssetManager>().GetFullPath(relPath);
+  const auto* assets = registry.TryGet<AssetManager>();
+  if (assets == nullptr || assets->GetBasePath().empty()) {
+    Logger::Error("DevListenServer: no project base path configured for write");
+    return {};
+  }
+  const std::string abs = file_sandbox::Resolve(assets->GetBasePath(), relPath);
+  if (abs.empty()) {
+    Logger::Error("DevListenServer: rejected out-of-sandbox path: " + relPath);
+    return {};
+  }
+  const std::filesystem::path absPath = octarine::Utf8Path(abs);
   std::error_code ec;
-  std::filesystem::create_directories(std::filesystem::path(abs).parent_path(), ec);
-  std::ofstream out(abs, std::ios::binary | std::ios::trunc);
+  if (absPath.has_parent_path()) {
+    std::filesystem::create_directories(absPath.parent_path(), ec);
+    if (ec) {
+      Logger::Error("DevListenServer: failed to create parent directory: " + abs);
+      return {};
+    }
+  }
+  std::ofstream out(absPath, std::ios::binary | std::ios::trunc);
   if (!out) {
     Logger::Error("DevListenServer: failed to open for write: " + abs);
     return {};
@@ -182,7 +201,10 @@ std::string HandleInspectHash(const Registry& registry, std::string_view cmd) {
   if (cmd.starts_with(kHashPrefix)) {
     const std::string scaleStr(cmd.substr(kHashPrefix.size()));
     scale = std::strtof(scaleStr.c_str(), nullptr);
-    if (scale <= 0.0f) scale = inspect::kDefaultFloatPrecision;
+    constexpr float kMaxInspectFloatPrecision = 1.0e6f;
+    if (!std::isfinite(scale) || scale <= 0.0f || scale > kMaxInspectFloatPrecision) {
+      scale = inspect::kDefaultFloatPrecision;
+    }
   }
   const uint64_t hash = inspect::StateInspector::ComputeStateHash(registry, scale);
   return OkReply(std::to_string(hash));
