@@ -1,0 +1,1 @@
+input.bind("jump", "Space"); input.set_bindings({ jump = { keys = {"Space", "W"}, gamepad = {"a"} } }); input.get_bindings(); input.is_mouse_down("left"); audio.play("sfx", 0.5, 1.0, "sfx"); audio.play_stems("bgm", { { asset = "a", gain = 1.0 } }, { bus = "music", loop = true }); audio.duck_bus("music", 0.2, 0.1, 0.2, 0.3)

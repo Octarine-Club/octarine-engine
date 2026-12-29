@@ -97,6 +97,17 @@ class Registry {
     component_registry_ = std::make_unique<ComponentRegistry>();
   }
 
+  ~Registry() {
+    // Destroy entity archetypes (and non-trivial component payloads) before systems and singletons.
+    archetypes_.clear();
+    root_archetype_.reset();
+  }
+
+  Registry(Registry&&) noexcept = default;
+  Registry& operator=(Registry&&) noexcept = default;
+  Registry(const Registry&) = delete;
+  Registry& operator=(const Registry&) = delete;
+
   void Update(float deltaTime);
   void UpdateSimulation(float simDt);
   void UpdatePresentation(float frameDt);
@@ -133,7 +144,7 @@ class Registry {
     ++user_entity_count_;
     ++structural_epoch_;
 
-    PlaceBundle(archetype, location, componentEntities, std::forward_as_tuple(components...),
+    PlaceBundle(archetype, location, componentEntities, std::forward_as_tuple(std::move(components)...),
                 std::index_sequence_for<TComponents...>{});
     PromoteToActive(location);
     return entity;
@@ -187,7 +198,7 @@ class Registry {
   // Resolves an entity to its chunk slot. Returns null archetype if invalid.
   [[nodiscard]] EntityLocation GetEntityLocation(const Entity entity) const {
     const std::uint32_t id = entity.GetId();
-    if (id >= entity_locations_.size()) return EntityLocation{nullptr, 0, 0};
+    if (id >= entity_locations_.size() || !entity_manager_->IsValid(entity)) return EntityLocation{nullptr, 0, 0};
     return entity_locations_[id];
   }
 
@@ -279,9 +290,13 @@ class Registry {
       GetComponent<T>(entity) = std::move(component);
       return;
     }
-    const EntityLocation newLocation = TransitionAddComponent(entity, componentEntity.GetId());
+    bool shouldPromote = false;
+    const EntityLocation newLocation = TransitionAddComponent(entity, componentEntity.GetId(), &shouldPromote);
     if (newLocation.archetype == nullptr) return;
-    newLocation.archetype->AddComponent(newLocation, componentEntity, component);
+    newLocation.archetype->AddComponent(newLocation, componentEntity, std::move(component));
+    if (shouldPromote) {
+      PromoteToActive(newLocation);
+    }
   }
 
   template <typename T>
@@ -745,11 +760,13 @@ class Registry {
   [[nodiscard]] bool WouldCreateHierarchyCycle(Entity child, Entity parent) const;
   bool DetachFromParent(Entity entity);
   bool CollectCascadeSubtree(Entity root, std::vector<Entity>& outOrder);
+  [[nodiscard]] bool IsValidPairEndpoint(Entity entity) const;
   void CleanupAuthoredPairs(Entity entity);
   void CleanupTargetedPairs(Entity entity);
+  void CleanupRelationshipPairs(Entity entity);
   void BlamSingleEntity(Entity entity);
 
-  EntityLocation TransitionAddComponent(Entity entity, ComponentID componentId);
+  EntityLocation TransitionAddComponent(Entity entity, ComponentID componentId, bool* outShouldPromote = nullptr);
   EntityLocation TransitionRemoveComponent(Entity entity, ComponentID componentId);
   void PromoteToActive(const EntityLocation& location);
   Archetype* GetOrCreateArchetype(std::vector<ComponentID> componentIDs, ComponentID newComponentId);
@@ -773,7 +790,7 @@ class Registry {
   template <typename Tuple, size_t N, size_t... Is>
   void PlaceBundle(Archetype* archetype, const EntityLocation& location, const std::array<Entity, N>& componentEntities,
                    Tuple&& comps, std::index_sequence<Is...>) {
-    (archetype->AddComponent(location, componentEntities[Is], std::get<Is>(comps)), ...);
+    (archetype->AddComponent(location, componentEntities[Is], std::move(std::get<Is>(comps))), ...);
   }
 
   std::unique_ptr<EntityManager> entity_manager_;
@@ -798,6 +815,7 @@ class Registry {
   std::vector<Archetype*> archetype_log_;
   std::unordered_map<EntityID, std::unordered_set<EcsId>> pairs_;
   std::unordered_map<std::uint32_t, std::unordered_set<EntityID>> target_to_pair_authors_;
+  std::unordered_map<std::uint32_t, std::unordered_set<EntityID>> rel_to_pair_authors_;
   std::unordered_map<EntityID, std::vector<EntityID>> parent_to_children_;
   std::unordered_map<EntityID, Entity> child_to_parent_;
   std::vector<Entity> pending_blams_;

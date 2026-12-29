@@ -148,10 +148,11 @@ class Chunk {
   [[nodiscard]] const Entity* GetEntityArray() const { return reinterpret_cast<const Entity*>(buffer_); }
 
   template <typename T>
-  void AddComponent(const T& component, const size_t offset, const size_t index) {
+  void AddComponent(T&& component, const size_t offset, const size_t index) {
+    using DecayedT = std::decay_t<T>;
     assert(offset < kUsableSpace);
     assert(index < header_.entity_count);
-    ::new (buffer_ + offset + index * sizeof(T)) T(component);
+    ::new (buffer_ + offset + index * sizeof(DecayedT)) DecayedT(std::forward<T>(component));
   }
 
   // Appends entity record prior to component initialization.
@@ -228,6 +229,17 @@ class Chunk {
     return swaps;
   }
 
+  // Destroys all live non-trivial components in this chunk prior to buffer deallocation.
+  void DestroyAll(const std::vector<size_t>& componentOffsets, const std::vector<ComponentInfo>& componentInfos) {
+    if (!buffer_) return;
+    assert(componentOffsets.size() == componentInfos.size());
+    for (size_t i = 0; i < header_.entity_count; ++i) {
+      DestroyComponentsAt(i, componentOffsets, componentInfos);
+    }
+    header_.entity_count = 0;
+    header_.active_count = 0;
+  }
+
  private:
   void DestroyComponentsAt(const size_t slot, const std::vector<size_t>& componentOffsets,
                            const std::vector<ComponentInfo>& componentInfos) const {
@@ -288,6 +300,17 @@ class Archetype {
 
     CalculateLayout();
   }
+
+  ~Archetype() {
+    for (auto& chunk : chunks_) {
+      chunk.DestroyAll(component_offsets_, component_infos_);
+    }
+  }
+
+  Archetype(const Archetype&) = delete;
+  Archetype& operator=(const Archetype&) = delete;
+  Archetype(Archetype&&) = delete;
+  Archetype& operator=(Archetype&&) = delete;
 
   [[nodiscard]] const ArchetypeType& type() const { return archetype_type_; }
   [[nodiscard]] ArchetypeID GetID() const { return archetype_id_; }
@@ -435,12 +458,13 @@ class Archetype {
   }
 
   template <typename T>
-  void AddComponent(const EntityLocation& location, const Entity& componentEntity, const T& component) {
+  void AddComponent(const EntityLocation& location, const Entity& componentEntity, T&& component) {
     AssertLocation(location);
     const auto id = componentEntity.GetId();
     const auto index = GetComponentIndex(id);
     assert(index != kInvalidComponentIndex);
-    chunks_[location.chunkIndex].AddComponent(component, component_offsets_[index], location.indexInChunk);
+    chunks_[location.chunkIndex].AddComponent(std::forward<T>(component), component_offsets_[index],
+                                              location.indexInChunk);
   }
 
   template <typename T>

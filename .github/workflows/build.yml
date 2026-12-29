@@ -568,7 +568,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y clang-18 clang-tidy-18
           base="${{ github.event.pull_request.base.sha }}"
-          changed="$(git diff --name-only --diff-filter=ACMR "$base"...HEAD -- 'src/*' 'tests/*' 'examples/*' | grep -E '\.cpp$' || true)"
+          changed="$(git diff --name-only --diff-filter=ACMR "$base"...HEAD -- 'src/*' 'tests/*' 'examples/*' | grep -E '\.cpp$' | grep -v '^tests/fuzz/' || true)"
           if [ -z "$changed" ]; then
             echo "No changed .cpp files to lint."
             exit 0

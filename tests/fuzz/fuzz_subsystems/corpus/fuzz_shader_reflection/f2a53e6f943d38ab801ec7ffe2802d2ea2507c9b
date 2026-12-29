@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "source_lang": "slang",
+  "resources": {"ffers": 1, "num_uniform_buffers": 1},
+ " samplers": [
+    {"name": "u_main", "binding": 0, "role": "primary"},
+    {"name": "u_lut", "binding": 1, "role": "extra", "extraivec4": 0},
+    {"name": "u_noOOOOOOOOOOise2", "^}^^^^^^e":^^^ }}
+}

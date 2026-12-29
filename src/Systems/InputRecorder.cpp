@@ -123,6 +123,13 @@ void SerializeEvent(std::vector<std::uint8_t>& out, const InputRecorder::ReplayE
   }
 }
 
+bool IsValidSerializedKeycode(const std::uint32_t code) noexcept {
+  if ((code & SDLK_SCANCODE_MASK) != 0U) {
+    return (code & ~SDLK_SCANCODE_MASK) < static_cast<std::uint32_t>(SDL_SCANCODE_COUNT);
+  }
+  return true;
+}
+
 bool DeserializeEvent(ByteReader& reader, InputRecorder::ReplayEvent& ev) noexcept {
   using T = InputRecorder::ReplayEventType;
   std::uint8_t rawType = 0;
@@ -133,7 +140,8 @@ bool DeserializeEvent(ByteReader& reader, InputRecorder::ReplayEvent& ev) noexce
   switch (ev.type) {
     case T::KeyDown:
     case T::KeyUp:
-      return reader.ReadU16(ev.scancode) && reader.ReadU16(ev.mod) && reader.ReadU32(ev.code);
+      return reader.ReadU16(ev.scancode) && reader.ReadU16(ev.mod) && reader.ReadU32(ev.code) &&
+             ev.scancode < static_cast<std::uint16_t>(SDL_SCANCODE_COUNT) && IsValidSerializedKeycode(ev.code);
     case T::MouseMove:
     case T::MouseWheel:
       return reader.ReadF32(ev.x) && reader.ReadF32(ev.y);
@@ -142,9 +150,11 @@ bool DeserializeEvent(ByteReader& reader, InputRecorder::ReplayEvent& ev) noexce
       return reader.ReadU8(ev.buttonOrAxis) && reader.ReadF32(ev.x) && reader.ReadF32(ev.y);
     case T::GamepadButtonDown:
     case T::GamepadButtonUp:
-      return reader.ReadU32(ev.code) && reader.ReadU8(ev.buttonOrAxis);
+      return reader.ReadU32(ev.code) && reader.ReadU8(ev.buttonOrAxis) &&
+             ev.buttonOrAxis < static_cast<std::uint8_t>(SDL_GAMEPAD_BUTTON_COUNT);
     case T::GamepadAxis:
-      return reader.ReadU8(ev.buttonOrAxis) && reader.ReadF32(ev.x);
+      return reader.ReadU8(ev.buttonOrAxis) && reader.ReadF32(ev.x) &&
+             ev.buttonOrAxis < static_cast<std::uint8_t>(SDL_GAMEPAD_AXIS_COUNT);
     default:
       return false;
   }
@@ -276,6 +286,9 @@ void InputRecorder::DispatchEvent(const ReplayEvent& ev, EventBus& eventBus, Inp
   switch (ev.type) {
     case ReplayEventType::KeyDown:
     case ReplayEventType::KeyUp: {
+      if (ev.scancode >= static_cast<std::uint16_t>(SDL_SCANCODE_COUNT) || !IsValidSerializedKeycode(ev.code)) {
+        break;
+      }
       const bool pressed = (ev.type == ReplayEventType::KeyDown);
       const KeyInputEvent keyEv(static_cast<SDL_Keycode>(ev.code), static_cast<SDL_Keymod>(ev.mod), pressed,
                                 static_cast<SDL_Scancode>(ev.scancode));
@@ -308,6 +321,9 @@ void InputRecorder::DispatchEvent(const ReplayEvent& ev, EventBus& eventBus, Inp
     }
     case ReplayEventType::GamepadButtonDown:
     case ReplayEventType::GamepadButtonUp: {
+      if (ev.buttonOrAxis >= static_cast<std::uint8_t>(SDL_GAMEPAD_BUTTON_COUNT)) {
+        break;
+      }
       const auto btn = static_cast<SDL_GamepadButton>(ev.buttonOrAxis);
       const char* rawName = SDL_GetGamepadStringForButton(btn);
       std::string name = rawName ? InputSystem::CanonicalizeGamepadButton(rawName) : "";
@@ -317,7 +333,7 @@ void InputRecorder::DispatchEvent(const ReplayEvent& ev, EventBus& eventBus, Inp
       break;
     }
     case ReplayEventType::GamepadAxis: {
-      if (inputSystem != nullptr) {
+      if (inputSystem != nullptr && ev.buttonOrAxis < static_cast<std::uint8_t>(SDL_GAMEPAD_AXIS_COUNT)) {
         inputSystem->SetGamepadAxis(static_cast<SDL_GamepadAxis>(ev.buttonOrAxis), ev.x);
       }
       break;

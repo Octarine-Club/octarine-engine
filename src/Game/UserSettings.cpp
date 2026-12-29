@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "General/FileSandbox.h"
 #include "General/IniParser.h"
@@ -18,20 +20,16 @@ namespace octarine {
 
 namespace {
 
-struct WindowRect {
-  int x = 0;
-  int y = 0;
-  int w = 0;
-  int h = 0;
-};
-
 void ApplyFullscreenResAndPresentationKeys(UserSettings& s, const std::string& key, const std::string& val) {
   if (key == "fullscreen_width" || key == "fullscreenWidth") {
     s.fullscreenWidth = std::max(0, std::stoi(val));
   } else if (key == "fullscreen_height" || key == "fullscreenHeight") {
     s.fullscreenHeight = std::max(0, std::stoi(val));
   } else if (key == "fullscreen_refresh_rate" || key == "fullscreenRefreshRate" || key == "refresh_rate") {
-    s.fullscreenRefreshRate = std::max(0.0F, std::stof(val));
+    const float hz = std::stof(val);
+    if (std::isfinite(hz)) {
+      s.fullscreenRefreshRate = std::max(0.0F, hz);
+    }
   } else if (key == "vsync") {
     s.vsync = IniParser::ParseBool(val);
   } else if (key == "resizable" || key == "window_resizable" || key == "windowResizable") {
@@ -105,7 +103,10 @@ void ApplyWindowKey(UserSettings& s, const std::string& key, const std::string& 
 
 void ApplyAudioKey(UserSettings& s, const std::string& key, const std::string& val) {
   if (key == "master_volume" || key == "masterVolume") {
-    s.masterVolume = std::clamp(std::stof(val), 0.0F, 1.0F);
+    const float vol = std::stof(val);
+    if (std::isfinite(vol)) {
+      s.masterVolume = std::clamp(vol, 0.0F, 1.0F);
+    }
     return;
   }
   if (key == "muted" || key == "audio_muted" || key == "audioMuted") {
@@ -165,77 +166,93 @@ void DispatchSetting(UserSettings& settings, std::string_view section, const std
   }
 }
 
-#ifndef OCTARINE_PLATFORM_MOBILE
-SDL_DisplayID FindTargetDisplay(const UserSettings& settings, const SDL_DisplayID* displays, int displayCount) {
-  if (displays == nullptr || displayCount <= 0) {
-    return SDL_GetPrimaryDisplay();
-  }
-
-  if (!settings.displayName.empty()) {
-    for (int i = 0; i < displayCount; ++i) {
-      const char* name = SDL_GetDisplayName(displays[i]);
-      if (name != nullptr && settings.displayName == name) {
-        return displays[i];
-      }
-    }
-  }
-
-  if (settings.displayIndex >= 0 && settings.displayIndex < displayCount) {
-    return displays[settings.displayIndex];
-  }
-
-  if (settings.hasWindowPlacement) {
-    const SDL_Point pt{settings.windowX, settings.windowY};
-    const SDL_DisplayID ptDisp = SDL_GetDisplayForPoint(&pt);
-    if (ptDisp != 0) {
-      return ptDisp;
-    }
-  }
-
-  const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
-  return (primary != 0) ? primary : displays[0];
+int ClampInt64ToInt(const int64_t value) noexcept {
+  return static_cast<int>(std::clamp<int64_t>(value, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
 }
 
-WindowRect CalculateWindowRect(const UserSettings& settings, SDL_DisplayID targetDisplay, int defaultWidth,
-                               int defaultHeight) {
-  SDL_Rect usableBounds{0, 0, 0, 0};
-  if (!SDL_GetDisplayUsableBounds(targetDisplay, &usableBounds)) {
-    SDL_GetDisplayBounds(targetDisplay, &usableBounds);
+float SanitizeRefreshRate(const float hz) noexcept { return (std::isfinite(hz) && hz > 0.0F) ? hz : 0.0F; }
+
+bool PointInRectSafe(const int px, const int py, const WindowRect& rect) noexcept {
+  if (rect.w <= 0 || rect.h <= 0) {
+    return false;
   }
+  const int64_t x = px;
+  const int64_t y = py;
+  const int64_t left = rect.x;
+  const int64_t top = rect.y;
+  const int64_t right = left + static_cast<int64_t>(rect.w);
+  const int64_t bottom = top + static_cast<int64_t>(rect.h);
+  return x >= left && x < right && y >= top && y < bottom;
+}
 
-  int w = (settings.windowWidth > 0) ? settings.windowWidth : defaultWidth;
-  int h = (settings.windowHeight > 0) ? settings.windowHeight : defaultHeight;
-
-  if (usableBounds.w > 0 && usableBounds.h > 0) {
-    w = std::min(w, usableBounds.w);
-    h = std::min(h, usableBounds.h);
-  }
-
-  int x = 0;
-  int y = 0;
-  if (settings.hasWindowPlacement && usableBounds.w > 0 && usableBounds.h > 0) {
-    SDL_Rect displayBounds{0, 0, 0, 0};
-    SDL_GetDisplayBounds(targetDisplay, &displayBounds);
-
-    const bool withinDisplay =
-        (settings.windowX >= displayBounds.x - 100 && settings.windowX < displayBounds.x + displayBounds.w &&
-         settings.windowY >= displayBounds.y - 100 && settings.windowY < displayBounds.y + displayBounds.h);
-
-    if (withinDisplay) {
-      const int maxX = usableBounds.x + std::max(0, usableBounds.w - 100);
-      const int maxY = usableBounds.y + std::max(0, usableBounds.h - 50);
-      x = std::clamp(settings.windowX, usableBounds.x, maxX);
-      y = std::clamp(settings.windowY, usableBounds.y, maxY);
-    } else {
-      x = usableBounds.x + (usableBounds.w - w) / 2;
-      y = usableBounds.y + (usableBounds.h - h) / 2;
+std::optional<DisplayModeSpec> FindClosestDisplayMode(const DisplayModeSpec& requested,
+                                                      const std::vector<DisplayModeSpec>& availableModes) noexcept {
+  const float reqHz = SanitizeRefreshRate(requested.refreshRate);
+  const DisplayModeSpec* best = nullptr;
+  double bestScore = std::numeric_limits<double>::infinity();
+  for (const auto& candidate : availableModes) {
+    if (candidate.width <= 0 || candidate.height <= 0) {
+      continue;
     }
-  } else if (usableBounds.w > 0 && usableBounds.h > 0) {
-    x = usableBounds.x + (usableBounds.w - w) / 2;
-    y = usableBounds.y + (usableBounds.h - h) / 2;
+    const double dw = static_cast<double>(candidate.width) - static_cast<double>(requested.width);
+    const double dh = static_cast<double>(candidate.height) - static_cast<double>(requested.height);
+    const float candHz = SanitizeRefreshRate(candidate.refreshRate);
+    const double dHz =
+        (reqHz > 0.0F && candHz > 0.0F) ? std::abs(static_cast<double>(reqHz) - static_cast<double>(candHz)) : 0.0;
+    const double score = dw * dw + dh * dh + dHz * 100.0;
+    if (score < bestScore) {
+      bestScore = score;
+      best = &candidate;
+    }
   }
+  return (best != nullptr) ? std::optional<DisplayModeSpec>{*best} : std::nullopt;
+}
 
-  return {x, y, w, h};
+#ifndef OCTARINE_PLATFORM_MOBILE
+WindowRect ToWindowRect(const SDL_Rect& r) noexcept { return {r.x, r.y, r.w, r.h}; }
+
+DisplayBounds QuerySingleDisplayBounds(SDL_DisplayID dispId, SDL_DisplayID primaryId) {
+  DisplayBounds info;
+  const char* name = SDL_GetDisplayName(dispId);
+  info.name = (name != nullptr) ? name : "";
+  SDL_Rect fullRect{0, 0, 0, 0};
+  SDL_GetDisplayBounds(dispId, &fullRect);
+  info.fullBounds = ToWindowRect(fullRect);
+
+  SDL_Rect usableRect{0, 0, 0, 0};
+  if (SDL_GetDisplayUsableBounds(dispId, &usableRect)) {
+    info.usableBounds = ToWindowRect(usableRect);
+  } else {
+    info.usableBounds = info.fullBounds;
+  }
+  const float scale = SDL_GetDisplayContentScale(dispId);
+  info.contentScale = (std::isfinite(scale) && scale > 0.0F) ? scale : 1.0F;
+  info.isPrimary = (dispId == primaryId);
+  return info;
+}
+
+std::pair<std::vector<SDL_DisplayID>, std::vector<DisplayBounds>> GatherLiveDisplays() {
+  std::vector<SDL_DisplayID> ids;
+  std::vector<DisplayBounds> infos;
+  const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+
+  int count = 0;
+  SDL_DisplayID* displays = SDL_GetDisplays(&count);
+  if (displays != nullptr && count > 0) {
+    ids.reserve(static_cast<size_t>(count));
+    infos.reserve(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) {
+      ids.push_back(displays[i]);
+      infos.push_back(QuerySingleDisplayBounds(displays[i], primary));
+    }
+  } else if (primary != 0) {
+    ids.push_back(primary);
+    infos.push_back(QuerySingleDisplayBounds(primary, primary));
+  }
+  if (displays != nullptr) {
+    SDL_free(displays);
+  }
+  return {std::move(ids), std::move(infos)};
 }
 
 void CaptureDisplayInfo(SDL_Window* window, int& displayIndex, std::string& displayName) {
@@ -258,43 +275,32 @@ void CaptureDisplayInfo(SDL_Window* window, int& displayIndex, std::string& disp
   SDL_free(displays);
 }
 
-void CaptureNormalWindowBounds(SDL_Window* window, int& x, int& y, int& w, int& h, bool& hasPlacement) {
+std::optional<WindowRect> CaptureNormalWindowBounds(SDL_Window* window) {
   int curX = 0;
   int curY = 0;
   int curW = 0;
   int curH = 0;
   if (!SDL_GetWindowPosition(window, &curX, &curY) || !SDL_GetWindowSize(window, &curW, &curH)) {
-    return;
+    return std::nullopt;
   }
   if (curW > 0 && curH > 0) {
-    x = curX;
-    y = curY;
-    w = curW;
-    h = curH;
-    hasPlacement = true;
+    return WindowRect{curX, curY, curW, curH};
   }
+  return std::nullopt;
 }
 
-void ApplyFullscreenState(SDL_Window* window, SDL_DisplayID targetDisplay, const UserSettings& settings,
-                          int defaultWidth, int defaultHeight) {
-  const WindowMode mode = settings.GetEffectiveWindowMode();
-  if (mode == WindowMode::ExclusiveFullscreen) {
-    const int reqW = (settings.fullscreenWidth > 0)
-                         ? settings.fullscreenWidth
-                         : ((settings.windowWidth > 0) ? settings.windowWidth : defaultWidth);
-    const int reqH = (settings.fullscreenHeight > 0)
-                         ? settings.fullscreenHeight
-                         : ((settings.windowHeight > 0) ? settings.windowHeight : defaultHeight);
+void ApplyFullscreenState(SDL_Window* window, SDL_DisplayID targetDisplay, const FullscreenStatePlan& plan) {
+  if (plan.useExclusiveMode) {
     SDL_DisplayMode closest{};
-    if (SDL_GetClosestFullscreenDisplayMode(targetDisplay, reqW, reqH, settings.fullscreenRefreshRate, true,
-                                            &closest)) {
+    if (SDL_GetClosestFullscreenDisplayMode(targetDisplay, plan.requestedMode.width, plan.requestedMode.height,
+                                            plan.requestedMode.refreshRate, true, &closest)) {
       SDL_SetWindowFullscreenMode(window, &closest);
     }
     SDL_SetWindowFullscreen(window, true);
     SDL_SyncWindow(window);
     return;
   }
-  if (mode == WindowMode::BorderlessFullscreen) {
+  if (plan.fullscreen) {
     SDL_SetWindowFullscreenMode(window, nullptr);
     SDL_SetWindowFullscreen(window, true);
     SDL_SyncWindow(window);
@@ -391,6 +397,64 @@ bool ResetBuiltInAudioOrEngineKey(UserSettings& s, const std::string& key) {
   return false;
 }
 
+int FindDisplayIndexByName(const std::vector<DisplayBounds>& displays, const std::string& name) noexcept {
+  if (name.empty()) return -1;
+  for (size_t i = 0; i < displays.size(); ++i) {
+    if (displays[i].name == name) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+int FindDisplayIndexForPoint(const std::vector<DisplayBounds>& displays, const int x, const int y) noexcept {
+  for (size_t i = 0; i < displays.size(); ++i) {
+    if (PointInRectSafe(x, y, displays[i].fullBounds)) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+int FindPrimaryDisplayIndex(const std::vector<DisplayBounds>& displays) noexcept {
+  for (size_t i = 0; i < displays.size(); ++i) {
+    if (displays[i].isPrimary) {
+      return static_cast<int>(i);
+    }
+  }
+  return 0;
+}
+
+bool IsPointWithinDisplayMargin(const int winX, const int winY, const WindowRect& display) noexcept {
+  const int64_t dispX = display.x;
+  const int64_t dispY = display.y;
+  const int64_t dispRight = dispX + static_cast<int64_t>(display.w);
+  const int64_t dispBottom = dispY + static_cast<int64_t>(display.h);
+  const int64_t x = winX;
+  const int64_t y = winY;
+  return x >= dispX - 100 && x < dispRight && y >= dispY - 100 && y < dispBottom;
+}
+
+int ResolvePositiveDim(const int primary, const int secondary, const int fallback) noexcept {
+  if (primary > 0) return primary;
+  if (secondary > 0) return secondary;
+  return fallback;
+}
+
+std::pair<int64_t, int64_t> ResolveWindowOrigin(const UserSettings& settings, const WindowRect& display,
+                                                const WindowRect& usable, const int64_t w, const int64_t h) noexcept {
+  const int64_t usableX = usable.x;
+  const int64_t usableY = usable.y;
+  const int64_t usableW = usable.w;
+  const int64_t usableH = usable.h;
+  if (settings.hasWindowPlacement && IsPointWithinDisplayMargin(settings.windowX, settings.windowY, display)) {
+    const int64_t maxX = usableX + std::max<int64_t>(0, usableW - 100);
+    const int64_t maxY = usableY + std::max<int64_t>(0, usableH - 50);
+    return {std::clamp<int64_t>(settings.windowX, usableX, maxX), std::clamp<int64_t>(settings.windowY, usableY, maxY)};
+  }
+  return {usableX + (usableW - w) / 2, usableY + (usableH - h) / 2};
+}
+
 }  // namespace
 
 float UserSettings::ClampUiScale(const float scale) noexcept {
@@ -429,27 +493,119 @@ bool UserSettings::Save(const std::string& saveDataPath) const {
   return ok;
 }
 
-#ifndef OCTARINE_PLATFORM_MOBILE
-void CaptureFullscreenModeInfo(SDL_Window* window, UserSettings& s) {
-  if (!s.fullscreen) {
-    s.windowMode = WindowMode::Windowed;
-    return;
+int UserSettings::SelectTargetDisplay(const UserSettings& settings,
+                                      const std::vector<DisplayBounds>& displays) noexcept {
+  if (displays.empty()) {
+    return -1;
   }
-  const SDL_DisplayMode* fsMode = SDL_GetWindowFullscreenMode(window);
-  if (fsMode != nullptr) {
-    s.windowMode = WindowMode::ExclusiveFullscreen;
-    if (fsMode->w > 0 && fsMode->h > 0) {
-      s.fullscreenWidth = fsMode->w;
-      s.fullscreenHeight = fsMode->h;
+  if (const int byName = FindDisplayIndexByName(displays, settings.displayName); byName >= 0) {
+    return byName;
+  }
+  const int count = static_cast<int>(displays.size());
+  if (settings.displayIndex >= 0 && settings.displayIndex < count) {
+    return settings.displayIndex;
+  }
+  if (settings.hasWindowPlacement) {
+    if (const int byPoint = FindDisplayIndexForPoint(displays, settings.windowX, settings.windowY); byPoint >= 0) {
+      return byPoint;
     }
-    if (fsMode->refresh_rate > 0.0F) {
-      s.fullscreenRefreshRate = fsMode->refresh_rate;
+  }
+  return FindPrimaryDisplayIndex(displays);
+}
+
+WindowRect UserSettings::CalculateWindowRect(const UserSettings& settings, const WindowRect& displayBounds,
+                                             const WindowRect& usableBounds, int defaultWidth,
+                                             int defaultHeight) noexcept {
+  const WindowRect effectiveUsable = (usableBounds.w > 0 && usableBounds.h > 0) ? usableBounds : displayBounds;
+  int64_t w = ResolvePositiveDim(settings.windowWidth, defaultWidth, Constants::kDefaultWindowWidth);
+  int64_t h = ResolvePositiveDim(settings.windowHeight, defaultHeight, Constants::kDefaultWindowHeight);
+
+  if (effectiveUsable.w <= 0 || effectiveUsable.h <= 0) {
+    return {0, 0, ClampInt64ToInt(w), ClampInt64ToInt(h)};
+  }
+
+  w = std::min<int64_t>(w, effectiveUsable.w);
+  h = std::min<int64_t>(h, effectiveUsable.h);
+  const WindowRect effectiveDisplay = (displayBounds.w > 0 && displayBounds.h > 0) ? displayBounds : effectiveUsable;
+  const auto [x, y] = ResolveWindowOrigin(settings, effectiveDisplay, effectiveUsable, w, h);
+  return {ClampInt64ToInt(x), ClampInt64ToInt(y), ClampInt64ToInt(w), ClampInt64ToInt(h)};
+}
+
+FullscreenStatePlan UserSettings::PlanFullscreenState(const UserSettings& settings, int defaultWidth, int defaultHeight,
+                                                      const std::vector<DisplayModeSpec>& availableModes) noexcept {
+  FullscreenStatePlan plan;
+  plan.mode = settings.GetEffectiveWindowMode();
+  if (plan.mode == WindowMode::ExclusiveFullscreen) {
+    const int safeDefaultW = ResolvePositiveDim(defaultWidth, Constants::kDefaultWindowWidth, 1280);
+    const int safeDefaultH = ResolvePositiveDim(defaultHeight, Constants::kDefaultWindowHeight, 720);
+    plan.fullscreen = true;
+    plan.useExclusiveMode = true;
+    plan.requestedMode.width = ResolvePositiveDim(settings.fullscreenWidth, settings.windowWidth, safeDefaultW);
+    plan.requestedMode.height = ResolvePositiveDim(settings.fullscreenHeight, settings.windowHeight, safeDefaultH);
+    plan.requestedMode.refreshRate = SanitizeRefreshRate(settings.fullscreenRefreshRate);
+    if (!availableModes.empty()) {
+      plan.matchedMode = FindClosestDisplayMode(plan.requestedMode, availableModes);
     }
-  } else if (!s.windowMode.has_value() || *s.windowMode == WindowMode::Windowed) {
-    s.windowMode = WindowMode::BorderlessFullscreen;
+    return plan;
+  }
+  plan.fullscreen = (plan.mode == WindowMode::BorderlessFullscreen);
+  plan.useExclusiveMode = false;
+  return plan;
+}
+
+WindowPlacementPlan UserSettings::PlanWindowApplication(
+    const UserSettings& settings, const std::vector<DisplayBounds>& displays, int defaultWidth, int defaultHeight,
+    const std::vector<DisplayModeSpec>& targetDisplayModes) noexcept {
+  WindowPlacementPlan plan;
+  plan.displayIndex = SelectTargetDisplay(settings, displays);
+  plan.fullscreenPlan = PlanFullscreenState(settings, defaultWidth, defaultHeight, targetDisplayModes);
+  if (plan.displayIndex < 0 || static_cast<size_t>(plan.displayIndex) >= displays.size()) {
+    return plan;
+  }
+  if (plan.fullscreenPlan.mode == WindowMode::Windowed) {
+    const auto& disp = displays[static_cast<size_t>(plan.displayIndex)];
+    plan.rect = CalculateWindowRect(settings, disp.fullBounds, disp.usableBounds, defaultWidth, defaultHeight);
+    plan.maximize = settings.maximized;
+  }
+  return plan;
+}
+
+void UserSettings::ApplyCapturedWindowSnapshot(const CapturedWindowSnapshot& snapshot) {
+  fullscreen = snapshot.fullscreen;
+  maximized = snapshot.maximized;
+  windowResizable = snapshot.resizable;
+  fullscreenRefreshRate = SanitizeRefreshRate(fullscreenRefreshRate);
+
+  if (!fullscreen) {
+    windowMode = WindowMode::Windowed;
+  } else if (snapshot.exclusiveFullscreenMode.has_value()) {
+    windowMode = WindowMode::ExclusiveFullscreen;
+    if (snapshot.exclusiveFullscreenMode->width > 0 && snapshot.exclusiveFullscreenMode->height > 0) {
+      fullscreenWidth = snapshot.exclusiveFullscreenMode->width;
+      fullscreenHeight = snapshot.exclusiveFullscreenMode->height;
+    }
+    const float capturedHz = SanitizeRefreshRate(snapshot.exclusiveFullscreenMode->refreshRate);
+    if (capturedHz > 0.0F) {
+      fullscreenRefreshRate = capturedHz;
+    }
+  } else if (!windowMode.has_value() || *windowMode == WindowMode::Windowed) {
+    windowMode = WindowMode::BorderlessFullscreen;
+  }
+
+  if (snapshot.displayIndex >= 0 || !snapshot.displayName.empty()) {
+    displayIndex = snapshot.displayIndex;
+    displayName = snapshot.displayName;
+  }
+
+  if (!fullscreen && !maximized && snapshot.normalBounds.has_value() && snapshot.normalBounds->w > 0 &&
+      snapshot.normalBounds->h > 0) {
+    windowX = snapshot.normalBounds->x;
+    windowY = snapshot.normalBounds->y;
+    windowWidth = snapshot.normalBounds->w;
+    windowHeight = snapshot.normalBounds->h;
+    hasWindowPlacement = true;
   }
 }
-#endif
 
 void UserSettings::CaptureWindow([[maybe_unused]] SDL_Window* window) {
 #ifdef OCTARINE_PLATFORM_MOBILE
@@ -463,17 +619,27 @@ void UserSettings::CaptureWindow([[maybe_unused]] SDL_Window* window) {
     return;
   }
 
+  CapturedWindowSnapshot snapshot;
   const SDL_WindowFlags flags = SDL_GetWindowFlags(window);
-  fullscreen = (flags & SDL_WINDOW_FULLSCREEN) != 0;
-  maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
-  windowResizable = (flags & SDL_WINDOW_RESIZABLE) != 0;
+  snapshot.fullscreen = (flags & SDL_WINDOW_FULLSCREEN) != 0;
+  snapshot.maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
+  snapshot.resizable = (flags & SDL_WINDOW_RESIZABLE) != 0;
 
-  CaptureFullscreenModeInfo(window, *this);
-  CaptureDisplayInfo(window, displayIndex, displayName);
-
-  if (!fullscreen && !maximized) {
-    CaptureNormalWindowBounds(window, windowX, windowY, windowWidth, windowHeight, hasWindowPlacement);
+  if (snapshot.fullscreen) {
+    if (const SDL_DisplayMode* fsMode = SDL_GetWindowFullscreenMode(window)) {
+      snapshot.exclusiveFullscreenMode = DisplayModeSpec{fsMode->w, fsMode->h, fsMode->refresh_rate};
+    }
   }
+
+  snapshot.displayIndex = displayIndex;
+  snapshot.displayName = displayName;
+  CaptureDisplayInfo(window, snapshot.displayIndex, snapshot.displayName);
+
+  if (!snapshot.fullscreen && !snapshot.maximized) {
+    snapshot.normalBounds = CaptureNormalWindowBounds(window);
+  }
+
+  ApplyCapturedWindowSnapshot(snapshot);
 #endif
 }
 
@@ -493,27 +659,25 @@ void UserSettings::ApplyToWindow([[maybe_unused]] SDL_Window* window, [[maybe_un
     SDL_SetWindowResizable(window, *windowResizable);
   }
 
-  int count = 0;
-  SDL_DisplayID* displays = SDL_GetDisplays(&count);
-  const SDL_DisplayID targetDisplay = FindTargetDisplay(*this, displays, count);
-  if (displays != nullptr) {
-    SDL_free(displays);
+  const auto [displayIds, displayInfos] = GatherLiveDisplays();
+  const WindowPlacementPlan plan = PlanWindowApplication(*this, displayInfos, defaultWidth, defaultHeight);
+  if (plan.displayIndex < 0 || static_cast<size_t>(plan.displayIndex) >= displayIds.size()) {
+    return;
   }
 
+  const SDL_DisplayID targetDisplay = displayIds[static_cast<size_t>(plan.displayIndex)];
   if (targetDisplay == 0) return;
 
-  const WindowMode mode = GetEffectiveWindowMode();
-  if (mode == WindowMode::Windowed) {
-    ApplyFullscreenState(window, targetDisplay, *this, defaultWidth, defaultHeight);
-    const WindowRect rect = CalculateWindowRect(*this, targetDisplay, defaultWidth, defaultHeight);
-    SDL_SetWindowSize(window, rect.w, rect.h);
-    SDL_SetWindowPosition(window, rect.x, rect.y);
-    if (maximized) {
+  if (plan.fullscreenPlan.mode == WindowMode::Windowed) {
+    ApplyFullscreenState(window, targetDisplay, plan.fullscreenPlan);
+    SDL_SetWindowSize(window, plan.rect.w, plan.rect.h);
+    SDL_SetWindowPosition(window, plan.rect.x, plan.rect.y);
+    if (plan.maximize) {
       SDL_MaximizeWindow(window);
     }
     SDL_SyncWindow(window);
   } else {
-    ApplyFullscreenState(window, targetDisplay, *this, defaultWidth, defaultHeight);
+    ApplyFullscreenState(window, targetDisplay, plan.fullscreenPlan);
   }
 #endif
 }

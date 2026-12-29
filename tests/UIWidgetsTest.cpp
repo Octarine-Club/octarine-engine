@@ -44,9 +44,9 @@ using octarine::test::CheckEq;
 namespace {
 
 struct WidgetTestHarness {
+  sol::state lua{};
   Registry registry{};
   std::unique_ptr<EventBus> eventBus{std::make_unique<EventBus>()};
-  sol::state lua{};
   std::unique_ptr<UIRuntime> runtime{};
 
   explicit WidgetTestHarness(const int w = 800, const int h = 600) {

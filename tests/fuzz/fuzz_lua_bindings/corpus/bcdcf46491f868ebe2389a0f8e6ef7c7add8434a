@@ -1,0 +1,1 @@
+=\"b\" text=\"{title}\" on_click=\"go\"/>iew>dev.preview_inline_ui("<view><button id=\"b\" text=\"{title}\" on_click=\"go\"/>iew>", ".b { padding: 4; }");(dev.audit_ui(); dev.inspect_ui_contract(); dev.set_ui_mock_field("title", "3()

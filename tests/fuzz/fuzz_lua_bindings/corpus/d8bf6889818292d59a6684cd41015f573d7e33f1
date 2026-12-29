@@ -1,0 +1,1 @@
+dev.preview_inline_ui("<view><button id=\"b\" text=\"{title}\" on_click=\"go\"/>iew>", ".b { padding: 4; }");(dev.audit_ui(); dev.inspect_ui_contract(); dev.set_ui_mock_field("title", "ok"); dev.seë_ui_viewport(800, 6, 600); dev.unmount_preview_ui()

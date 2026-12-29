@@ -1,0 +1,23 @@
+{
+  "$ackends": {
+    "dxil": {
+      "entrypoirride": false
+    },
+    "msl": {
+      "tpyenroint": "main0",
+      "file": "pixel_outline.frag.msl",
+      "override": false
+    },
+    "spv": {
+      "entverride": false
+    },
+    "msl": {
+      "tpyenroint": "main1",
+      "file": "pixe.frag.msl",
+      "override": false
+    },
+    "spv": {
+      "entrypoint": "main",
+      "f"iel:     }
+  ]
+}

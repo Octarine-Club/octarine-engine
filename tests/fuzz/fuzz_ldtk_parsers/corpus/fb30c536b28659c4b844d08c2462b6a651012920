@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<!-- header comment -->
+<OXML>
+  <Style src="theme.oss"/>
+ row"
+    <text font="ui_font">{tient */
+// line commtle}</text>
+    <Image src="hero_icon" sprite="ui_bg" icon="star"sn o-duhover="hover_sfx" sound-click="none"/>
+    <button each="item, idx in {itemsÿÿÿÿÿÿÿÿÿÿÿÿ¦ÿÿÿÿÿ}" text="A &amp; B &lt; ;Eot;D&quot; &apos;E&aposfx" sound-click="none"/>
+  
+</OXML>

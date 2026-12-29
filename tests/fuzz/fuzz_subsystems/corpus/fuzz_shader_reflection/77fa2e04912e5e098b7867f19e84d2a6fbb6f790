@@ -1,0 +1,12 @@
+{
+  "backends": {
+    "dxil": {
+      "entrypoint": "mai.msl",
+      "override": false
+    },
+    "spv": {
+      "entrypoerride": false
+    }
+  },
+ "
+    "numAAfloatAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAInamle

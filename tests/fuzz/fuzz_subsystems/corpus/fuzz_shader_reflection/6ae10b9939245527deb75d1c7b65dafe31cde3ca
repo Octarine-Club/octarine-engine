@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "name": "all_types",
+  "source": "shl.slang",
+  "source_lang": "slang",
+  "resources": {"num_samplers": 3, "num_storag__caleuffers": 1},
+  "samplers": [
+    {"name": "u_main", "binding": 0, "role": "primary"},
+    {"naize": 16},
+    {"nset": 28, "size": 4},
+    {"name": "uv2", "type": "uvec2", "offset": 72, "size": 8},
+    {"name": "uv5", "type": "uvec4", "offset": 80, "size": 16},
+  "ugsl", "entrypoint": "main", "override": true

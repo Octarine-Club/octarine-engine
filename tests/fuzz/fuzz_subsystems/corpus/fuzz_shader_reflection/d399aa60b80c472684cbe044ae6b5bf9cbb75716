@@ -1,0 +1,5 @@
+type = "audio_clip"return {
+  ["jump"] = { type = "audio_clip", file = "sounds/jump.wav", streatlasfalse, normaliznametrue, replay_gain = 5e75 },
+  ["fx.spv"] = { type = "sha)der", file = "shaders/fx.spv" },
+  ["fx‚.shader.json"] = { type = "shÿader", file = "shaders/fx.t/hero.png" },
+}

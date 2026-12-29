@@ -1,0 +1,28 @@
+{
+  "backends": {
+    "dxiltextures": 0,
+    "num_uniform_buffers": 1
+  },
+  "samplers": [
+    {
+      "": "palette_flash",
+  "resources": {
+    "num_samplers": 2,
+    "num_storage_buffers": 0,
+    "num_storage_tefers": 1
+  },
+  "samplers": [
+    {
+      "binding": 0,
+       "set": 2
+    },
+    {
+      "binding": 1,"extrvec4ot": 0,
+   "set": 2
+    },
+    {
+      "binding": 1,
+      "extra_slot": 0,
+ 2c
+              "size": 16,
+         

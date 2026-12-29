@@ -1,0 +1,10 @@
+{
+  "schema_vce": "shaders/all.slang",
+  "ersion": 0,
+  "name": "a|l_types",
+  "source": "shaders/all.slang",
+  "soang": "slang",
+  "resources": {"num_samplers": 6, "num$storage_textures": 1, "7s": 1, "num_uniform_buffers": 2},
+  "samplers": [
+    {"samp": "uintin", "binding": 0, "role"xt{
+  "b

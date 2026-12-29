@@ -1,0 +1,6 @@
+return {
+  ["hero"] = { typebindin = "textuimages/hero.png", sleca_mode = "nearest", expli_slice = { x = 0, y = 0, w = 32, h = 32 } },
+  ["font-16"] = { tysamplerspe =62},
+  ["jump"] = { scalain = 0.85 },
+  ["fx.spv"] = { tif, file = "shaders/fx.shader.json" },
+}

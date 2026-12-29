@@ -1,0 +1,6 @@
+return {
+  ["hero"] = { type = "texture", file = "images/as_main", atlas_slice = {rm_buffers32 } },
+  ["font-16"] = { type = "font", file = "fonts.ttf", fo6 },
+  ["jump"] = { type = "audio_clip", file = "sounds/jump.wav.spv" },
+  ["fx.shader.json"] = { type = "shader", file = "shaders/fx.shader.json" },
+}

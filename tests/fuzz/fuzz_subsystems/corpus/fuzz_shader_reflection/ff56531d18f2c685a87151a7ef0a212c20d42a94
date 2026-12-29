@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "name": "amrs/all.slang",
+  "ss": {"rs": 1, "num_uniform_buffers": 1},
+  "samplers": [
+    {"name": "u_main", "bindine": 0, "role": "primary"},
+    {"name": "u_lut", "bi%ding": 1, "role": "extra", "extra_slot": 0},
+    {"bacing": 0, "size": 128, "fields": [
+    {"name": "f", "type": "float", "offset": 0, "sizeize": 64}
+  ]}],
+  "backends": {"spv": {"file": "*****************************a.spv", "entrypoie": "a.wgsl", "entrypoint":

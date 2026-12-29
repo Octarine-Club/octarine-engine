@@ -11,6 +11,7 @@
 
 #include "ECS/Registry.h"
 #include "Lua/LuaBindingContext.h"
+#include "Lua/LuaSafeNumbers.h"
 #include "Lua/LuaSchemaRegistry.h"
 #include "Systems/TilemapSystem.h"
 #include "Tilemap/ChunkTemplate.h"
@@ -59,6 +60,16 @@ using octarine::tilemap::TilesetDesc;
 using octarine::tilemap::YSortTileCmd;
 
 namespace {
+
+using octarine::lua_safe::ReadIntegralOr;
+using octarine::lua_safe::ReadOptIntegral;
+using octarine::lua_safe::SafeInt;
+
+constexpr float kMaxSafeWorldCoord = 1.0e7F;
+
+[[nodiscard]] bool IsSafeWorldCoord(const float v) noexcept {
+  return std::isfinite(v) && std::abs(v) <= kMaxSafeWorldCoord;
+}
 
 TilemapSystem* EnsureTilemap(Registry* r) {
   if (r == nullptr) {
@@ -111,7 +122,7 @@ void ParseLuaCollisionLayerRules(const sol::table& t, std::vector<CollisionLayer
       const sol::table ruleTbl = val.as<sol::table>();
       const std::string match = GetStringOr(ruleTbl, "match", GetStringOr(ruleTbl, "name", ""));
       if (!match.empty()) {
-        const uint8_t overrideVal = static_cast<uint8_t>(ruleTbl.get_or("value", 0));
+        const uint8_t overrideVal = static_cast<uint8_t>(std::clamp(ReadIntegralOr<int>(ruleTbl, "value", 0), 0, 255));
         outRules.push_back(CollisionLayerRule{match, overrideVal});
       }
     }
@@ -143,28 +154,28 @@ TilemapLoadOptions ParseLoadOptions(const sol::optional<sol::table>& opts) {
       modeStr.has_value()) {
     parsed.stitchMode = ParseStitchMode(*modeStr);
   }
-  parsed.seed = t.get_or("seed", parsed.seed);
-  parsed.loadRadius = t.get_or("load_radius", parsed.loadRadius);
-  parsed.unloadRadius = t.get_or("unload_radius", parsed.unloadRadius);
-  parsed.ysortLayer = t.get_or("ysort_layer", parsed.ysortLayer);
+  parsed.seed = ReadIntegralOr<uint32_t>(t, "seed", parsed.seed);
+  parsed.loadRadius = ReadIntegralOr<int32_t>(t, "load_radius", parsed.loadRadius);
+  parsed.unloadRadius = ReadIntegralOr<int32_t>(t, "unload_radius", parsed.unloadRadius);
+  parsed.ysortLayer = ReadIntegralOr<unsigned int>(t, "ysort_layer", parsed.ysortLayer);
   parsed.tileScale = t.get_or("tile_scale", parsed.tileScale);
-  parsed.variantCount = t.get_or("variant_count", parsed.variantCount);
+  parsed.variantCount = ReadIntegralOr<int32_t>(t, "variant_count", parsed.variantCount);
   parsed.formatHint = GetStringOr(t, "format", parsed.formatHint);
 
   ParseLuaCollisionLayerRules(t, parsed.parseOptions.collisionLayerRules);
   ParseLuaStringListOption(t, "ysort_layers", parsed.parseOptions.ysortLayerMatches);
   ParseLuaStringListOption(t, "palette_names", parsed.parseOptions.paletteMatches);
 
-  if (const auto anchorOpt = t.get<sol::optional<uint8_t>>("socket_anchor_tile"); anchorOpt.has_value()) {
+  if (const auto anchorOpt = ReadOptIntegral<uint8_t>(t, "socket_anchor_tile"); anchorOpt.has_value()) {
     parsed.parseOptions.socketAnchorTileValue = *anchorOpt;
   }
   if (const auto sliceOpt = t.get<sol::optional<bool>>("slice_multi_chunk"); sliceOpt.has_value()) {
     parsed.parseOptions.sliceMultiChunkLevels = *sliceOpt;
   }
-  if (const auto solidOpt = t.get<sol::optional<uint8_t>>("solid_mask"); solidOpt.has_value()) {
+  if (const auto solidOpt = ReadOptIntegral<uint8_t>(t, "solid_mask"); solidOpt.has_value()) {
     parsed.defaultSolidMask = *solidOpt;
   }
-  if (const auto raycastOpt = t.get<sol::optional<uint8_t>>("raycast_mask"); raycastOpt.has_value()) {
+  if (const auto raycastOpt = ReadOptIntegral<uint8_t>(t, "raycast_mask"); raycastOpt.has_value()) {
     parsed.defaultRaycastMask = *raycastOpt;
   }
   return parsed;
@@ -186,7 +197,7 @@ TilesetMap ParseLuaTilesets(const sol::table& dataTable, const int32_t defaultTi
     desc.relPath = GetStringOr(tsTable, "file", GetStringOr(tsTable, "rel_path", ""));
     desc.textureWidth = std::max(1.0f, tsTable.get_or("width", 256.0f));
     desc.textureHeight = std::max(1.0f, tsTable.get_or("height", 256.0f));
-    desc.tileGridSize = std::max(1, tsTable.get_or("tile_size", defaultTileSize));
+    desc.tileGridSize = std::max(1, ReadIntegralOr<int32_t>(tsTable, "tile_size", defaultTileSize));
     if (!desc.assetId.empty()) {
       outData.tilesetAssets.emplace_back(desc.assetId, desc.relPath);
       map[desc.assetId] = std::move(desc);
@@ -211,9 +222,9 @@ TilesetDesc ResolveLuaTileset(const std::string& id, const TilesetMap& tilesets,
 TileQuadDesc ParseLuaTileQuad(const sol::table& tileTable, const float gridSize) {
   TileQuadDesc quad;
   quad.size = gridSize;
-  if (const auto gx = tileTable.get<sol::optional<int32_t>>("gx"); gx.has_value()) {
+  if (const auto gx = ReadOptIntegral<int32_t>(tileTable, "gx"); gx.has_value()) {
     quad.localX = static_cast<float>(*gx) * gridSize;
-    quad.localY = static_cast<float>(tileTable.get_or("gy", 0)) * gridSize;
+    quad.localY = static_cast<float>(ReadIntegralOr<int32_t>(tileTable, "gy", 0)) * gridSize;
   } else {
     quad.localX = tileTable.get_or("x", 0.0f);
     quad.localY = tileTable.get_or("y", 0.0f);
@@ -230,13 +241,14 @@ void ParseLuaStaticLayer(const sol::table& layerTable, const TilesetMap& tileset
                          ChunkTemplate& outTmpl) {
   const std::string tsId = GetStringOr(layerTable, "tileset", "");
   const TilesetDesc ts = ResolveLuaTileset(tsId, tilesets, defaultTileSize);
-  const auto gridSize = static_cast<float>(std::max(1, layerTable.get_or("tile_size", ts.tileGridSize)));
+  const auto gridSize =
+      static_cast<float>(std::max(1, ReadIntegralOr<int32_t>(layerTable, "tile_size", ts.tileGridSize)));
 
   TileLayerMesh mesh;
   mesh.layerName = GetStringOr(layerTable, "name", "Ground");
   mesh.tilesetAssetId = ts.assetId;
   mesh.tilesetRelPath = ts.relPath;
-  mesh.renderLayer = layerTable.get_or("render_layer", 0u);
+  mesh.renderLayer = ReadIntegralOr<uint32_t>(layerTable, "render_layer", 0u);
   mesh.renderDepth = layerTable.get_or("render_depth", static_cast<float>(outTmpl.staticLayers.size()));
 
   if (const auto tilesOpt = layerTable.get<sol::optional<sol::table>>("tiles"); tilesOpt.has_value()) {
@@ -264,7 +276,8 @@ void ParseLuaYSortTiles(const sol::table& tmplTable, const TilesetMap& tilesets,
     const sol::table tileTable = tileVal.as<sol::table>();
     const std::string tsId = GetStringOr(tileTable, "tileset", "");
     const TilesetDesc ts = ResolveLuaTileset(tsId, tilesets, defaultTileSize);
-    const auto gridSize = static_cast<float>(std::max(1, tileTable.get_or("tile_size", ts.tileGridSize)));
+    const auto gridSize =
+        static_cast<float>(std::max(1, ReadIntegralOr<int32_t>(tileTable, "tile_size", ts.tileGridSize)));
     const TileQuadDesc quad = ParseLuaTileQuad(tileTable, gridSize);
     TilemapBuilder::AppendYSortTile(outTmpl.ysortTiles, ts, quad);
   }
@@ -279,7 +292,7 @@ void ParseLuaCollisions(const sol::table& tmplTable, ChunkTemplate& outTmpl) {
   const size_t maxCells = std::min(static_cast<size_t>(outTmpl.gridWidth * outTmpl.gridHeight), kMaxChunkArea);
   const size_t len = std::min(collOpt->size(), maxCells);
   for (size_t i = 0; i < len; ++i) {
-    const int val = (*collOpt)[i + 1].get_or(0);
+    const int val = ReadIntegralOr<int>(*collOpt, static_cast<int>(i + 1), 0);
     outTmpl.collisions[i] = static_cast<uint8_t>(std::clamp(val, 0, 255));
   }
 }
@@ -295,7 +308,9 @@ void ParseLuaFieldMap(const sol::table& fieldsTable,
       outFields[key] = v.as<std::string>();
     } else if (v.is<double>()) {
       const double d = v.as<double>();
-      if (std::floor(d) == d) {
+      constexpr double kMinI64 = -9223372036854775808.0;
+      constexpr double kMaxI64Exclusive = 9223372036854775808.0;
+      if (std::isfinite(d) && std::floor(d) == d && d >= kMinI64 && d < kMaxI64Exclusive) {
         outFields[key] = static_cast<int64_t>(d);
       } else {
         outFields[key] = d;
@@ -329,11 +344,13 @@ void ParseLuaProps(const sol::table& tmplTable, const int32_t defaultTileSize, C
 ChunkTemplate ParseLuaTemplate(const sol::table& tmplTable, const TilesetMap& tilesets, const TilemapData& data) {
   ChunkTemplate tmpl;
   tmpl.identifier = GetStringOr(tmplTable, "id", "Chunk");
-  tmpl.gridX = tmplTable.get_or("grid_x", 0);
-  tmpl.gridY = tmplTable.get_or("grid_y", 0);
+  tmpl.gridX = ReadIntegralOr<int32_t>(tmplTable, "grid_x", 0);
+  tmpl.gridY = ReadIntegralOr<int32_t>(tmplTable, "grid_y", 0);
   tmpl.tileSize = data.tileSize;
-  tmpl.gridWidth = std::clamp(tmplTable.get_or("grid_width", data.chunkGridWidth), 1, kMaxChunkGridSize);
-  tmpl.gridHeight = std::clamp(tmplTable.get_or("grid_height", data.chunkGridHeight), 1, kMaxChunkGridSize);
+  tmpl.gridWidth =
+      std::clamp(ReadIntegralOr<int32_t>(tmplTable, "grid_width", data.chunkGridWidth), 1, kMaxChunkGridSize);
+  tmpl.gridHeight =
+      std::clamp(ReadIntegralOr<int32_t>(tmplTable, "grid_height", data.chunkGridHeight), 1, kMaxChunkGridSize);
   tmpl.weight = std::max(0.0f, tmplTable.get_or("weight", 1.0f));
   tmpl.isBorder = tmplTable.get_or("is_border", false);
   tmpl.biome = GetStringOr(tmplTable, "biome", "");
@@ -376,9 +393,9 @@ bool AppendParsedLuaTemplate(ChunkTemplate tmpl, const bool hasExplicitW, const 
 std::optional<TilemapData> BuildTilemapDataFromLuaTable(const sol::table& dataTable) {
   TilemapData data;
   data.sourceFormat = GetStringOr(dataTable, "source_format", "lua_data");
-  data.tileSize = std::max(1, dataTable.get_or("tile_size", kDefaultTileSize));
-  const auto explicitGridW = dataTable.get<sol::optional<int32_t>>("chunk_grid_width");
-  const auto explicitGridH = dataTable.get<sol::optional<int32_t>>("chunk_grid_height");
+  data.tileSize = std::clamp(ReadIntegralOr<int32_t>(dataTable, "tile_size", kDefaultTileSize), 1, 4096);
+  const auto explicitGridW = ReadOptIntegral<int32_t>(dataTable, "chunk_grid_width");
+  const auto explicitGridH = ReadOptIntegral<int32_t>(dataTable, "chunk_grid_height");
   data.chunkGridWidth = std::clamp(explicitGridW.value_or(kDefaultChunkGridSize), 1, kMaxChunkGridSize);
   data.chunkGridHeight = std::clamp(explicitGridH.value_or(kDefaultChunkGridSize), 1, kMaxChunkGridSize);
 
@@ -472,15 +489,22 @@ void BindReloadFunctions(sol::table& tm, LuaBindingContext& ctx) {
   });
 }
 
+void ApplyStitchModeFromLua(LuaBindingContext& ctx, const std::string& modeStr,
+                            const sol::optional<SafeInt<uint32_t>>& seedOpt) {
+  Registry* r = ctx.GetRegistry();
+  auto* sys = EnsureTilemap(r);
+  if (sys == nullptr) return;
+  const uint32_t seed = seedOpt.has_value() ? seedOpt->value : sys->GetSeed();
+  sys->SetStitchMode(*r, ParseStitchMode(modeStr), seed);
+}
+
 void BindStitchFunctions(sol::table& tm, LuaBindingContext& ctx) {
   using octarine::lua_schema::LuaSchemaRegistry;
-  LuaSchemaRegistry::SetFunction(tm, "tilemap", "set_stitch_mode",
-                                 [&ctx](const std::string& modeStr, const sol::optional<uint32_t>& seedOpt) -> void {
-                                   Registry* r = ctx.GetRegistry();
-                                   if (auto* sys = EnsureTilemap(r)) {
-                                     sys->SetStitchMode(*r, ParseStitchMode(modeStr), seedOpt.value_or(sys->GetSeed()));
-                                   }
-                                 });
+  LuaSchemaRegistry::SetFunction(
+      tm, "tilemap", "set_stitch_mode",
+      [&ctx](const std::string& modeStr, const sol::optional<SafeInt<uint32_t>>& seedOpt) -> void {
+        ApplyStitchModeFromLua(ctx, modeStr, seedOpt);
+      });
 
   LuaSchemaRegistry::SetFunction(tm, "tilemap", "get_stitch_mode", [&ctx]() -> std::string {
     const auto* sys = EnsureTilemap(ctx.GetRegistry());
@@ -659,52 +683,80 @@ void BindInspectionFunctions(sol::table& tm, LuaBindingContext& ctx) {
                                  });
 }
 
+[[nodiscard]] bool AreSafeWorldCoords(const float a, const float b) noexcept {
+  return IsSafeWorldCoord(a) && IsSafeWorldCoord(b);
+}
+
+[[nodiscard]] uint8_t ResolveOptionalMask(const sol::optional<SafeInt<uint8_t>>& maskOpt,
+                                          const uint8_t fallback) noexcept {
+  return maskOpt.has_value() ? maskOpt->value : fallback;
+}
+
+std::tuple<bool, float, float, float, float, float, int> QueryTilemapRaycast(
+    const LuaBindingContext& ctx, const float x0, const float y0, const float x1, const float y1,
+    const sol::optional<SafeInt<uint8_t>>& maskOpt) {
+  const auto* sys = EnsureTilemap(ctx.GetRegistry());
+  if (sys == nullptr || !AreSafeWorldCoords(x0, y0) || !AreSafeWorldCoords(x1, y1)) {
+    return {false, x1, y1, 0.0f, 0.0f, 0.0f, 0};
+  }
+  const auto hit = sys->Raycast(x0, y0, x1, y1, ResolveOptionalMask(maskOpt, sys->GetDefaultRaycastMask()));
+  return {hit.hit, hit.hitX, hit.hitY, hit.normalX, hit.normalY, hit.distance, static_cast<int>(hit.tileValue)};
+}
+
+std::tuple<float, float> ResolveTilemapCircle(const LuaBindingContext& ctx, const float wx, const float wy,
+                                              const float radius, const sol::optional<SafeInt<uint8_t>>& maskOpt) {
+  const auto* sys = EnsureTilemap(ctx.GetRegistry());
+  if (sys == nullptr || !AreSafeWorldCoords(wx, wy) || !IsSafeWorldCoord(radius)) {
+    return {wx, wy};
+  }
+  const glm::vec2 res = sys->ResolveCircle(wx, wy, radius, ResolveOptionalMask(maskOpt, sys->GetDefaultSolidMask()));
+  return {res.x, res.y};
+}
+
+std::tuple<float, float> ResolveTilemapAABB(const LuaBindingContext& ctx, const float wx, const float wy, const float w,
+                                            const float h, const sol::optional<SafeInt<uint8_t>>& maskOpt) {
+  const auto* sys = EnsureTilemap(ctx.GetRegistry());
+  if (sys == nullptr || !AreSafeWorldCoords(wx, wy) || !AreSafeWorldCoords(w, h)) {
+    return {wx, wy};
+  }
+  const glm::vec2 res = sys->ResolveAABB(wx, wy, w, h, ResolveOptionalMask(maskOpt, sys->GetDefaultSolidMask()));
+  return {res.x, res.y};
+}
+
 void BindCollisionQueryFunctions(sol::table& tm, LuaBindingContext& ctx) {
   using octarine::lua_schema::LuaSchemaRegistry;
   LuaSchemaRegistry::SetFunction(tm, "tilemap", "get_tile_at", [&ctx](const float wx, const float wy) -> int {
     const auto* sys = EnsureTilemap(ctx.GetRegistry());
-    return static_cast<int>(sys != nullptr ? sys->GetTileAt(wx, wy) : static_cast<uint8_t>(kTileEmpty));
+    if (sys == nullptr || !AreSafeWorldCoords(wx, wy)) {
+      return static_cast<int>(kTileEmpty);
+    }
+    return static_cast<int>(sys->GetTileAt(wx, wy));
   });
 
-  LuaSchemaRegistry::SetFunction(tm, "tilemap", "is_solid_at",
-                                 [&ctx](const float wx, const float wy, const sol::optional<uint8_t>& maskOpt) -> bool {
-                                   const auto* sys = EnsureTilemap(ctx.GetRegistry());
-                                   if (sys == nullptr) return false;
-                                   const uint8_t mask = maskOpt.value_or(sys->GetDefaultSolidMask());
-                                   return sys->IsSolidAt(wx, wy, mask);
+  LuaSchemaRegistry::SetFunction(
+      tm, "tilemap", "is_solid_at",
+      [&ctx](const float wx, const float wy, const sol::optional<SafeInt<uint8_t>>& maskOpt) -> bool {
+        const auto* sys = EnsureTilemap(ctx.GetRegistry());
+        if (sys == nullptr || !AreSafeWorldCoords(wx, wy)) return false;
+        return sys->IsSolidAt(wx, wy, ResolveOptionalMask(maskOpt, sys->GetDefaultSolidMask()));
+      });
+
+  LuaSchemaRegistry::SetFunction(tm, "tilemap", "raycast",
+                                 [&ctx](const float x0, const float y0, const float x1, const float y1,
+                                        const sol::optional<SafeInt<uint8_t>>& maskOpt) {
+                                   return QueryTilemapRaycast(ctx, x0, y0, x1, y1, maskOpt);
                                  });
 
   LuaSchemaRegistry::SetFunction(
-      tm, "tilemap", "raycast",
-      [&ctx](const float x0, const float y0, const float x1, const float y1,
-             const sol::optional<uint8_t>& maskOpt) -> std::tuple<bool, float, float, float, float, float, int> {
-        const auto* sys = EnsureTilemap(ctx.GetRegistry());
-        if (sys == nullptr) {
-          return {false, x1, y1, 0.0f, 0.0f, 0.0f, 0};
-        }
-        const uint8_t mask = maskOpt.value_or(sys->GetDefaultRaycastMask());
-        const auto hit = sys->Raycast(x0, y0, x1, y1, mask);
-        return {hit.hit, hit.hitX, hit.hitY, hit.normalX, hit.normalY, hit.distance, static_cast<int>(hit.tileValue)};
+      tm, "tilemap", "resolve_circle",
+      [&ctx](const float wx, const float wy, const float radius, const sol::optional<SafeInt<uint8_t>>& maskOpt) {
+        return ResolveTilemapCircle(ctx, wx, wy, radius, maskOpt);
       });
-
-  LuaSchemaRegistry::SetFunction(tm, "tilemap", "resolve_circle",
-                                 [&ctx](const float wx, const float wy, const float radius,
-                                        const sol::optional<uint8_t>& maskOpt) -> std::tuple<float, float> {
-                                   const auto* sys = EnsureTilemap(ctx.GetRegistry());
-                                   if (sys == nullptr) return {wx, wy};
-                                   const uint8_t mask = maskOpt.value_or(sys->GetDefaultSolidMask());
-                                   const glm::vec2 res = sys->ResolveCircle(wx, wy, radius, mask);
-                                   return {res.x, res.y};
-                                 });
 
   LuaSchemaRegistry::SetFunction(tm, "tilemap", "resolve_aabb",
                                  [&ctx](const float wx, const float wy, const float w, const float h,
-                                        const sol::optional<uint8_t>& maskOpt) -> std::tuple<float, float> {
-                                   const auto* sys = EnsureTilemap(ctx.GetRegistry());
-                                   if (sys == nullptr) return {wx, wy};
-                                   const uint8_t mask = maskOpt.value_or(sys->GetDefaultSolidMask());
-                                   const glm::vec2 res = sys->ResolveAABB(wx, wy, w, h, mask);
-                                   return {res.x, res.y};
+                                        const sol::optional<SafeInt<uint8_t>>& maskOpt) {
+                                   return ResolveTilemapAABB(ctx, wx, wy, w, h, maskOpt);
                                  });
 
   LuaSchemaRegistry::SetFunction(tm, "tilemap", "set_default_masks",

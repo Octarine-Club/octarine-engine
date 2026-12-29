@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -153,10 +154,14 @@ class TilemapBuilder {
       order[i] = i;
     }
     std::sort(order.begin(), order.end(), [&](const size_t a, const size_t b) {
-      if (std::abs(tiles[a].localY - tiles[b].localY) > 0.01f) {
-        return tiles[a].localY > tiles[b].localY;
+      const float ay = std::isfinite(tiles[a].localY) ? tiles[a].localY : -std::numeric_limits<float>::infinity();
+      const float by = std::isfinite(tiles[b].localY) ? tiles[b].localY : -std::numeric_limits<float>::infinity();
+      if (ay != by) {
+        return ay > by;
       }
-      return tiles[a].localX < tiles[b].localX;
+      const float ax = std::isfinite(tiles[a].localX) ? tiles[a].localX : std::numeric_limits<float>::infinity();
+      const float bx = std::isfinite(tiles[b].localX) ? tiles[b].localX : std::numeric_limits<float>::infinity();
+      return ax < bx;
     });
 
     for (const size_t idx : order) {
@@ -194,8 +199,10 @@ class TilemapBuilder {
       maxGridX = std::max(maxGridX, tmpl.gridX);
       maxGridY = std::max(maxGridY, tmpl.gridY);
     }
-    data.gridCols = std::max(1, maxGridX + 1);
-    data.gridRows = std::max(1, maxGridY + 1);
+    data.gridCols = (maxGridX >= std::numeric_limits<int32_t>::max()) ? std::numeric_limits<int32_t>::max()
+                                                                      : std::max(1, maxGridX + 1);
+    data.gridRows = (maxGridY >= std::numeric_limits<int32_t>::max()) ? std::numeric_limits<int32_t>::max()
+                                                                      : std::max(1, maxGridY + 1);
   }
 
   static void FinalizeTilemapData(TilemapData& data, const bool hasExplicitBorder = false) {
@@ -234,13 +241,19 @@ class TilemapBuilder {
   }
 
   static void ApplyWorldTileScale(TilemapData& data, const float rawScale) {
+    if (!std::isfinite(rawScale)) {
+      return;
+    }
     const float scale = std::clamp(rawScale, 0.25f, 16.0f);
     if (std::abs(scale - 1.0f) < 1e-4f) {
       return;
     }
+    const int32_t baseTileSize = std::max(1, data.tileSize);
+    const double scaledD = std::round(static_cast<double>(baseTileSize) * static_cast<double>(scale));
     const int32_t scaledTileSize =
-        std::max(1, static_cast<int32_t>(std::lround(static_cast<float>(data.tileSize) * scale)));
-    const float exactFactor = static_cast<float>(scaledTileSize) / static_cast<float>(std::max(1, data.tileSize));
+        static_cast<int32_t>(std::clamp(scaledD, 1.0, static_cast<double>(std::numeric_limits<int32_t>::max())));
+    const float exactFactor =
+        static_cast<float>(static_cast<double>(scaledTileSize) / static_cast<double>(baseTileSize));
     data.tileSize = scaledTileSize;
 
     for (auto& tmpl : data.templates) {

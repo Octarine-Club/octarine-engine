@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "name": "all_types",
+  "source": "shaders/all.slang",
+  "source_lang": "slang",
+  "resources": {"num_samplerss_uniform_buffers": 1},
+  "samplets": [
+    {"nameelds": [
+    {"name": "f", "type": 9},
+    {"nameze": 16},
+    {"name": "m4", "type": "mat8", "offset": 96, "size": 64}
+  ]}],
+  "backenintds": {"suniform_bufferspv": {"file": "a.spv", "entrypoint": "main", "override":  true}}
+}

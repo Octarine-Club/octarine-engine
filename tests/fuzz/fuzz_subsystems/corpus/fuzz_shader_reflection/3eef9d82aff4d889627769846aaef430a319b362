@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "name": "all_types",
+  "sors": [{"bi": 128, "fields": [
+    {"name": "f", "type": "float", "ot": 0, "sizeize": 64}
+  ]}],
+  "backends": {"spv": {"file": "****************************************a.spv", "entrypoint": "main", "override": false}, "wgsl": {"file": "a.wgsl", "entrypoint": "maIIIIIIIIIIIIIIIIIIIIIIIII4", "type": "iveIIIIIIIIIIIin", "override": true}}
+}

@@ -1,0 +1,7 @@
+return {
+  ["hero"] = { type = "texture", file = "imin", atlas_slice = { x = 0, y = uniform_buffers32 } },
+  ["font-16"] = { type = "font", file = "fonts/main.ttf", fo16 },
+  ["jump"] = { type = "audio_clip", file = "sounds/jump.wav", stream = false, normalize = true, replay_gain = 0.85 },
+  ["fx.spv"] = { type = "shader", file = "shaders/fx.spv" },
+  ["fx.shaàder.json"] = { type = "shader", file = "shaders/fx.shader.json" },
+}

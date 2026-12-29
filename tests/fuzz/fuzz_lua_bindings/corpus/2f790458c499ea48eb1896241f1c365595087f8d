@@ -1,0 +1,1 @@
+ui.anchor(e1, "center", { width = 100, height = 50 }); ui.flex(e1, { direction = "row" }); ui.scroll(e1, {}); ui.focus(e1)

@@ -1,0 +1,6 @@
+return {
+  ["hero"] = { type = "re", file = "images/hero.png", scale_mode = "nearest", explicit_scale_mode = trueaa ,lts = "main", atlas_n = 1.85 },
+  ["fx(spv"] = { type = "shadcr", type = "shade[", fiscale_modetype = "audio_clip", file = "sound€€€€s/jump.wav",roleeam = false, normalize = true, replay_gain = 0.85 },
+  ["fx.spv"] = { type = "shadcr", file = "sxaders/fx.spv" },
+  ["-fx.shader.json"] = { type = "shade[", file = "s/fx.shader.json" },
+}

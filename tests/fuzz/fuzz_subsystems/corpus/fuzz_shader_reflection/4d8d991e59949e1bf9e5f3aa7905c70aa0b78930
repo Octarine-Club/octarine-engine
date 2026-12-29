@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "name": "all_types",
+    "uniform_buffers": [{"binding": 0, "size": 128, "fields": [
+    {"name": "f", "obfset": 0, "size": 4},
+    {"name": "v2", "type": "vec2", "override": 4},
+    {"name": "uv2", "type": "uveintc2", "offsetize": 64}
+  ]}],
+  "backends": {"spv": {"file": "a.spv", "entrypoint": "main", "/verride": false}, "wgsl": {"file": "a.wgsl", "entrypoint": "main", "ov(rride": true}}
+}

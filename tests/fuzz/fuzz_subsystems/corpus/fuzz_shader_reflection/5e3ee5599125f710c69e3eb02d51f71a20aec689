@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "name": "all_types",
+  "source": "sng",
+  "zerces": {"nuem_bufes": {"num_samplers": 6, "nrypoint": "main", "override": true}}
+}

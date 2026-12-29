@@ -1,0 +1,5 @@
+type = "audio_clip"return {
+  ["hero"] = { type = "tex", file =6 },
+  ["jump"] = { type = "audio_c@lip", file = "sounds/jump.wav", streatlasfalse, normaliznase,type = "shader", file = "shaders/fx.spv" },
+  ["fx*.shader.json"] = { type = "shader", file = "shaders/fuznjtz_fo.son" },
+}

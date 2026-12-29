@@ -1,0 +1,5 @@
+;return {
+  ["hero"] = {de = "nearest", explicit_scale_molice = { x = 0, y = 0, w = 32, h = 32 } },
+  ["foÿÿÿre\\mpplay_gainÿÿÿÿÿÿÿÿÿÿÿÿ"] = { type = "audio_clip", file = "sounds/jump.wav", stream = false, normaliznametrue, replay_gain = 0.85 },
+  ["fp.spv"] = { type = "shader", file = "shaders/fers/fx.shader.json" },
+}

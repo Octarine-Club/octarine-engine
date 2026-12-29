@@ -56,7 +56,9 @@ class EntityPoolManager {
       while (!list.empty()) {
         const Entity entity = list.back();
         list.pop_back();
-        if (!registry.IsAlive(entity)) continue;
+        if (!registry.IsAlive(entity) || registry.IsActive(entity) || registry.GetArchetypeID(entity) != pool_id) {
+          continue;
+        }
         registry.Activate(entity);
         pool_it->second.resetter(registry, entity);
         PROFILE_COUNTER_ADD("Pool: Spawn (reused)", 1);
@@ -67,17 +69,25 @@ class EntityPoolManager {
     return pool_it->second.factory(registry);
   }
 
-  // Push a live entity into its pool. Called from the despawn-playback loop in Registry::Update,
-  // never from gameplay code. The entity's natural archetype id (the active shape) is the pool
-  // key — no string lookup, no payload read off the entity.
-  void Park(Registry& registry, const Entity entity) {
-    if (!registry.IsAlive(entity)) return;
+  // Attempts to park a live entity into its registered pool. Returns false if the entity's
+  // current archetype does not correspond to any registered pool (caller should Blam instead).
+  // Already-parked entities in a registered pool are ignored without duplicating free-list entries.
+  bool TryPark(Registry& registry, const Entity entity) {
+    if (!registry.IsAlive(entity)) return true;
     const ArchetypeID arch_id = registry.GetArchetypeID(entity);
+    if (!pools_.contains(arch_id)) return false;
+    if (!registry.IsActive(entity)) return true;
     registry.DetachRelationshipsForPool(entity);
     registry.Deactivate(entity);
     free_lists_[arch_id].push_back(entity);
     PROFILE_COUNTER_ADD("Pool: Park", 1);
+    return true;
   }
+
+  // Push a live entity into its pool. Called from the despawn-playback loop in Registry::Update,
+  // never from gameplay code. The entity's natural archetype id (the active shape) is the pool
+  // key - no string lookup, no payload read off the entity.
+  void Park(Registry& registry, const Entity entity) { (void)TryPark(registry, entity); }
 
  private:
   struct PoolDef {

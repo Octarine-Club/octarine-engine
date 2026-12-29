@@ -1,0 +1,116 @@
+name: Nightly Fuzz
+
+# Scheduled nightly coverage-guided fuzzing campaign across every discovered non-smoke libFuzzer
+# target in tests/fuzz/. Each target runs in parallel for 10 minutes (-max_total_time=600) with
+# cached discovered corpora and automatic crash minimization + artifact upload on failure.
+on:
+  workflow_dispatch:
+    inputs:
+      max_total_time:
+        description: 'Max fuzzing duration in seconds per target'
+        type: string
+        default: '600'
+      target:
+        description: 'Target name to fuzz (or "all" for every discovered target)'
+        type: string
+        default: 'all'
+  schedule:
+    - cron: '0 7 * * *'   # 07:00 UTC nightly
+
+concurrency:
+  group: nightly-fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Discover fuzz targets
+    runs-on: ubuntu-24.04
+    outputs:
+      targets: ${{ steps.discover.outputs.targets }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Discover declared fuzz targets
+        id: discover
+        shell: bash
+        env:
+          TARGET_FILTER: ${{ inputs.target || 'all' }}
+        run: |
+          targets_json="$(./scripts/run-fuzz-replay.sh --list-targets-json --target "${TARGET_FILTER}")"
+          echo "Discovered fuzz matrix: ${targets_json}"
+          echo "targets=${targets_json}" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux build deps (SDL3 / X11 / Wayland + Clang/LLVM)
+        uses: ./.github/actions/linux-build-deps
+        with:
+          extras: clang llvm
+
+      - name: Export GitHub Actions cache env (vcpkg binary cache)
+        uses: ./.github/actions/vcpkg-cache-env
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: linux-clang-fuzz-${{ matrix.target }}
+          restore-keys: |
+            linux-clang-fuzz-
+          max-size: 1G
+
+      - name: Restore/save discovered fuzz corpus cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/fuzz-corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: |
+            fuzz-corpus-${{ matrix.target }}-
+
+      - name: Configure CMake (clang-fuzz preset)
+        run: cmake --preset clang-fuzz
+
+      - name: Build fuzz target
+        run: cmake --build --preset clang-fuzz --target "${{ matrix.target }}" --parallel
+
+      - name: Run bounded fuzz campaign
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=0
+          MAX_TOTAL_TIME: ${{ inputs.max_total_time || '600' }}
+        run: |
+          ./scripts/run-fuzz-replay.sh \
+            --mode fuzz \
+            --build-dir build/clang-fuzz \
+            --target "${{ matrix.target }}" \
+            --max-total-time "${MAX_TOTAL_TIME}" \
+            --timeout 5 \
+            --rss-limit-mb 2048 \
+            --work-dir "${RUNNER_TEMP}/fuzz-corpus/${{ matrix.target }}" \
+            --artifact-dir "${RUNNER_TEMP}/fuzz-artifacts/${{ matrix.target }}" \
+            --merge-work-dir
+
+      - name: Upload crash/oom/timeout artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: ${{ runner.temp }}/fuzz-artifacts/${{ matrix.target }}
+          if-no-files-found: warn
+          retention-days: 14

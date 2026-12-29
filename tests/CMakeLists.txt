@@ -150,6 +150,7 @@ set(OCTARINE_CORE_TEST_FILES
         EcsHierarchyTest.cpp
         CommandBufferTest.cpp
         EcsPropertyFuzzTest.cpp
+        EcsFuzzRegressionTest.cpp
         SystemLogicTest.cpp
         CollisionResponseTest.cpp
         KDTreeCollisionSystemTest.cpp
@@ -197,6 +198,7 @@ set(OCTARINE_ENGINE_TEST_FILES
         InputRecorderTest.cpp
         ParticleSystemTest.cpp
         ParticleWorldV2Test.cpp
+        ParticleRenderFuzzRegressionTest.cpp
         LayoutInvariantsTest.cpp
         RenderQueueStatsTest.cpp
         CryptoTest.cpp
@@ -206,9 +208,13 @@ set(OCTARINE_ENGINE_TEST_FILES
         SceneSwapStressTest.cpp
         LuaApiSmokeTest.cpp
         LuaBehaviorTest.cpp
+        LuaBindingsFuzzRegressionTest.cpp
+        LuaEntityLoaderFastPathTest.cpp
         LuaModulesTest.cpp
         LuaTableSerializerTest.cpp
         ParserRobustnessTest.cpp
+        LdtkParsersFuzzRegressionTest.cpp
+        LdtkAndSettingsFuzzRegressionTest.cpp
         HotReloadTest.cpp
         FileSandboxTest.cpp
         UserSettingsTest.cpp
@@ -225,6 +231,10 @@ set(OCTARINE_ENGINE_TEST_FILES
         DebugMenuRegistryTest.cpp
         DebugThemeTest.cpp
         EngineIconTest.cpp
+        CoreMathFuzzRegressionTest.cpp
+        UIGlyphMetricsFuzzRegressionTest.cpp
+        MaterialPlanFuzzRegressionTest.cpp
+        SubsystemsFuzzRegressionTest.cpp
 )
 if (NOT OCTARINE_SHIPPED)
     list(APPEND OCTARINE_ENGINE_TEST_FILES
@@ -276,6 +286,7 @@ set(_octarine_shipped_test_sources
         "${PROJECT_SOURCE_DIR}/src/General/Logger.cpp"
         "${PROJECT_SOURCE_DIR}/src/General/LuaEscape.cpp"
         "${PROJECT_SOURCE_DIR}/src/Lua/Particles/ParticlePresetLoader.cpp"
+        "${PROJECT_SOURCE_DIR}/src/Renderer/MaterialPlan.cpp"
         "${PROJECT_SOURCE_DIR}/src/Renderer/MaterialRegistry.cpp"
         "${PROJECT_SOURCE_DIR}/src/Renderer/ShaderReflection.cpp"
         "${PROJECT_SOURCE_DIR}/src/Systems/Particles/ParticleEffectDef.cpp"
@@ -295,6 +306,7 @@ target_include_directories(octarine_assets_shipped_test PUBLIC
 target_include_directories(octarine_assets_shipped_test PRIVATE "${PROJECT_SOURCE_DIR}/libs/stb")
 target_compile_definitions(octarine_assets_shipped_test PUBLIC
         GLM_FORCE_INTRINSICS
+        SOL_ALL_SAFETIES_ON=1
         SOL_NO_CHECK_NUMBER_PRECISION=1
         OCTARINE_SHIPPED
         OCTARINE_PROTECT_SCRIPTS

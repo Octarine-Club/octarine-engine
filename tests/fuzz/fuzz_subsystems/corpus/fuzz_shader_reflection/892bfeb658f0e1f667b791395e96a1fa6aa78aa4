@@ -1,0 +1,4 @@
+return {
+  ["hero"] = { type = "texture", file = "images/hero.png", scale_mode = "neont", file = "fonts/main.ttf", fo= 16 },
+  ["jump"] = { },
+}

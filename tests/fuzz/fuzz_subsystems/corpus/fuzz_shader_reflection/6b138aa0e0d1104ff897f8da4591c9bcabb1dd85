@@ -1,0 +1,3 @@
+return {
+  ["hero"] = { type = "texture", file = "images/hepng", scale_mode = "neerest", exype = "aEEwav" },
+}

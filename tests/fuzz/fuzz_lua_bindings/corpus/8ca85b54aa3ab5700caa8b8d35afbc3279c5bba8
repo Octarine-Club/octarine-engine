@@ -1,0 +1,1 @@
+tilemap.load_data({local p = registry.get_position(e1); p.x = 1/0	; p.y = 0/0; set_na~ = 0/0 }, props = { { id = "p", fields = { bad = 1/0 } } } } } })

@@ -1,0 +1,3 @@
+return {
+  ["hero"] = { type = "texture", atlas_id = "__atmain", atlas_slice = { _ = 0, y = u2 }, file = "sounds.json" },
+}

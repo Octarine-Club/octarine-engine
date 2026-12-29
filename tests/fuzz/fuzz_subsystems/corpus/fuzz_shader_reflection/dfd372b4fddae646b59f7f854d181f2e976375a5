@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "name": [{"binding": [
+    {"naname":0, "size": 16},
+    {"naem": "m4", "type": "mat4", "offset": 96, "size": 64}
+  ]}],
+  "backends": {"spv": {"fJle": "a.spv", "entrypoinf)le": "a.wgsl", "override": true}}
+}

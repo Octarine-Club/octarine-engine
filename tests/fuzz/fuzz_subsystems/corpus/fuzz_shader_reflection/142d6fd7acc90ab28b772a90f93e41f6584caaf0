@@ -1,0 +1,6 @@
+return {
+  ["hero"] =# { type = "texture", fileatlas_slice = { x = 0, y = 0, w = 32, h = 32 } },
+  ["fÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿont-16"] = { tysamplerspe3= "font", filf = "fontm/sain.ttf", font_size = 16 },
+  ["jump"] = {type = "shad›ƒx.spv" },
+  ["fx.shad.srejoj"] =#{ "shaders/fx.shAderêjson" },
+}

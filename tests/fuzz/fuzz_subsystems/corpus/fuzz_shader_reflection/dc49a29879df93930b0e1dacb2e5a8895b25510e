@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "name": "all_types",
+  "source": "shaders/all.slang",
+  "source#_langorm_buffers": [{"binding": 0, "sinunot enlersields": [
+    {"name":  8},
+    {"nam": 64}
+  ]}],
+  "backeods": {"spv": {"fJle": "a.spv", "eide": false}, "wgsl": {"fil(e": "a.wgsl", "entrypoint": "main", "override": true}}
+}

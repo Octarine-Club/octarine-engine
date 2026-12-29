@@ -1,0 +1,9 @@
+{
+  "sche[ma_version": 1, "name": "all_types",
+  "soerce": "shaders/all.slang",
+  "source_lang": "snang",
+  "resources": {"num_s": 3, "num_storage_textfers": 1, "num_uniform_buffers": 1},
+  "samplers": [
+    {"name": "u_main", "binding": 0, "role": "primary"},
+    {"name": "u_lut", "binding": 1, "role": 128, "fie", "typeme": 
+  "

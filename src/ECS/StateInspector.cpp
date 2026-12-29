@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <vector>
 
@@ -38,7 +39,27 @@ inline uint64_t FnvHashBytes(uint64_t hash, const void* data, size_t size) {
 
 inline uint64_t FnvHashInt64(uint64_t hash, int64_t val) { return FnvHashBytes(hash, &val, sizeof(val)); }
 
-inline int64_t Quantize(float val, float scale) { return static_cast<int64_t>(std::round(val * scale)); }
+inline int64_t Quantize(float val, float scale) {
+  if (std::isnan(val) || std::isnan(scale)) {
+    return std::numeric_limits<int64_t>::min();
+  }
+  if (!std::isfinite(val)) {
+    return val > 0.0f ? std::numeric_limits<int64_t>::max() : (std::numeric_limits<int64_t>::min() + 1);
+  }
+  if (!std::isfinite(scale)) {
+    return 0;
+  }
+  const double scaled = std::round(static_cast<double>(val) * static_cast<double>(scale));
+  constexpr double kMaxInt64AsDouble = 9223372036854775808.0;   // 2^63 (strictly > INT64_MAX)
+  constexpr double kMinInt64AsDouble = -9223372036854775808.0;  // -2^63 (exact INT64_MIN)
+  if (!std::isfinite(scaled) || scaled >= kMaxInt64AsDouble) {
+    return std::numeric_limits<int64_t>::max();
+  }
+  if (scaled <= kMinInt64AsDouble) {
+    return std::numeric_limits<int64_t>::min();
+  }
+  return static_cast<int64_t>(scaled);
+}
 
 std::string EscapeJsonString(const std::string& str) {
   std::ostringstream ss;
@@ -70,8 +91,9 @@ std::string EscapeJsonString(const std::string& str) {
 }
 
 std::string FormatFloat(float val, const InspectOptions& opts) {
-  if (opts.quantizeFloats) {
-    const float quantized = std::round(val * opts.floatPrecision) / opts.floatPrecision;
+  if (opts.quantizeFloats && std::isfinite(val) && std::isfinite(opts.floatPrecision) && opts.floatPrecision != 0.0f) {
+    const double quantized = std::round(static_cast<double>(val) * static_cast<double>(opts.floatPrecision)) /
+                             static_cast<double>(opts.floatPrecision);
     std::ostringstream ss;
     ss << std::fixed << std::setprecision(4) << quantized;
     return ss.str();

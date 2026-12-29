@@ -45,16 +45,20 @@ struct DdaState {
 
 inline DdaState InitDda(const float x0, const float y0, const float dirX, const float dirY, const int32_t tileSize) {
   DdaState s;
-  const auto ts = static_cast<float>(tileSize);
+  const double ts = static_cast<double>(tileSize);
   s.tileX = WorldToGlobalTile(x0, tileSize);
   s.tileY = WorldToGlobalTile(y0, tileSize);
 
   constexpr float kInf = std::numeric_limits<float>::max();
   if (std::abs(dirX) > 1e-6f) {
     s.stepX = (dirX > 0.0f) ? 1 : -1;
-    const float nextBoundX = static_cast<float>(s.tileX + (dirX > 0.0f ? 1 : 0)) * ts;
-    s.tMaxX = (nextBoundX - x0) / dirX;
-    s.tDeltaX = ts / std::abs(dirX);
+    const double nextBoundX = (static_cast<double>(s.tileX) + (dirX > 0.0f ? 1.0 : 0.0)) * ts;
+    const double tMaxX = (nextBoundX - static_cast<double>(x0)) / static_cast<double>(dirX);
+    const double tDeltaX = ts / std::abs(static_cast<double>(dirX));
+    s.tMaxX = std::isfinite(tMaxX)
+                  ? static_cast<float>(std::clamp(tMaxX, -static_cast<double>(kInf), static_cast<double>(kInf)))
+                  : kInf;
+    s.tDeltaX = std::isfinite(tDeltaX) ? static_cast<float>(std::min(tDeltaX, static_cast<double>(kInf))) : kInf;
   } else {
     s.tMaxX = kInf;
     s.tDeltaX = kInf;
@@ -62,9 +66,13 @@ inline DdaState InitDda(const float x0, const float y0, const float dirX, const 
 
   if (std::abs(dirY) > 1e-6f) {
     s.stepY = (dirY > 0.0f) ? 1 : -1;
-    const float nextBoundY = static_cast<float>(s.tileY + (dirY > 0.0f ? 1 : 0)) * ts;
-    s.tMaxY = (nextBoundY - y0) / dirY;
-    s.tDeltaY = ts / std::abs(dirY);
+    const double nextBoundY = (static_cast<double>(s.tileY) + (dirY > 0.0f ? 1.0 : 0.0)) * ts;
+    const double tMaxY = (nextBoundY - static_cast<double>(y0)) / static_cast<double>(dirY);
+    const double tDeltaY = ts / std::abs(static_cast<double>(dirY));
+    s.tMaxY = std::isfinite(tMaxY)
+                  ? static_cast<float>(std::clamp(tMaxY, -static_cast<double>(kInf), static_cast<double>(kInf)))
+                  : kInf;
+    s.tDeltaY = std::isfinite(tDeltaY) ? static_cast<float>(std::min(tDeltaY, static_cast<double>(kInf))) : kInf;
   } else {
     s.tMaxY = kInf;
     s.tDeltaY = kInf;
@@ -78,6 +86,9 @@ inline void ResolveCircleSingleTile(float& cx, float& cy, const float radius, co
   const float minY = static_cast<float>(ty) * ts;
   const float maxX = minX + ts;
   const float maxY = minY + ts;
+  if (!std::isfinite(minX) || !std::isfinite(minY) || !std::isfinite(maxX) || !std::isfinite(maxY)) {
+    return;
+  }
 
   const float closestX = std::clamp(cx, minX, maxX);
   const float closestY = std::clamp(cy, minY, maxY);
@@ -85,7 +96,7 @@ inline void ResolveCircleSingleTile(float& cx, float& cy, const float radius, co
   const float dy = cy - closestY;
   const float distSq = dx * dx + dy * dy;
 
-  if (distSq >= radius * radius) {
+  if (!std::isfinite(distSq) || distSq >= radius * radius) {
     return;
   }
 
@@ -120,10 +131,13 @@ inline void ResolveAABBSingleTile(float& x, float& y, const float w, const float
   const float tileMinY = static_cast<float>(ty) * ts;
   const float tileMaxX = tileMinX + ts;
   const float tileMaxY = tileMinY + ts;
+  if (!std::isfinite(tileMinX) || !std::isfinite(tileMinY) || !std::isfinite(tileMaxX) || !std::isfinite(tileMaxY)) {
+    return;
+  }
 
   const float overlapX = std::min(x + w, tileMaxX) - std::max(x, tileMinX);
   const float overlapY = std::min(y + h, tileMaxY) - std::max(y, tileMinY);
-  if (overlapX <= 0.0f || overlapY <= 0.0f) {
+  if (!std::isfinite(overlapX) || !std::isfinite(overlapY) || overlapX <= 0.0f || overlapY <= 0.0f) {
     return;
   }
 
@@ -139,17 +153,21 @@ inline void ResolveAABBSingleTile(float& x, float& y, const float w, const float
   }
 }
 
+constexpr int64_t kMaxResolutionTileSpan = 256;
+
 template <typename TileGetterFn>
 inline void ResolveCirclePass(float& worldX, float& worldY, const float radius, const float ts, const int32_t minTx,
                               const int32_t maxTx, const int32_t minTy, const int32_t maxTy, const int32_t centerTx,
                               const int32_t centerTy, const bool cardinalOnly, const uint8_t collisionMask,
                               TileGetterFn& getTileByGlobal) {
-  for (int32_t ty = minTy; ty <= maxTy; ++ty) {
-    for (int32_t tx = minTx; tx <= maxTx; ++tx) {
-      const bool isCardinal = (tx == centerTx || ty == centerTy);
+  for (int64_t ty = minTy; ty <= maxTy; ++ty) {
+    for (int64_t tx = minTx; tx <= maxTx; ++tx) {
+      const auto itx = static_cast<int32_t>(tx);
+      const auto ity = static_cast<int32_t>(ty);
+      const bool isCardinal = (itx == centerTx || ity == centerTy);
       if (isCardinal != cardinalOnly) continue;
-      if (MatchesCollisionMask(getTileByGlobal(tx, ty), collisionMask)) {
-        ResolveCircleSingleTile(worldX, worldY, radius, tx, ty, ts);
+      if (MatchesCollisionMask(getTileByGlobal(itx, ity), collisionMask)) {
+        ResolveCircleSingleTile(worldX, worldY, radius, itx, ity, ts);
       }
     }
   }
@@ -165,13 +183,17 @@ template <typename TileGetterFn>
   TileRaycastHit result{};
   result.hitX = x1;
   result.hitY = y1;
-  if (tileSize <= 0) {
+  if (tileSize <= 0 || !std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1)) {
     return result;
   }
 
-  const float dx = x1 - x0;
-  const float dy = y1 - y0;
-  const float maxDist = std::sqrt(dx * dx + dy * dy);
+  const double dx = static_cast<double>(x1) - static_cast<double>(x0);
+  const double dy = static_cast<double>(y1) - static_cast<double>(y0);
+  const double maxDistD = std::hypot(dx, dy);
+  if (!std::isfinite(maxDistD)) {
+    return result;
+  }
+  const float maxDist = static_cast<float>(std::min(maxDistD, static_cast<double>(std::numeric_limits<float>::max())));
   result.distance = maxDist;
 
   int32_t curTx = WorldToGlobalTile(x0, tileSize);
@@ -188,12 +210,12 @@ template <typename TileGetterFn>
     return result;
   }
 
-  if (maxDist <= 1e-5f) {
+  if (maxDistD <= 1e-5) {
     return result;
   }
 
-  const float dirX = dx / maxDist;
-  const float dirY = dy / maxDist;
+  const float dirX = static_cast<float>(dx / maxDistD);
+  const float dirY = static_cast<float>(dy / maxDistD);
   detail::DdaState dda = detail::InitDda(x0, y0, dirX, dirY, tileSize);
 
   constexpr int kMaxSteps = 4096;
@@ -203,17 +225,25 @@ template <typename TileGetterFn>
     float normY = 0.0f;
     if (dda.tMaxX < dda.tMaxY) {
       tEnter = dda.tMaxX;
+      const int64_t nextX = static_cast<int64_t>(dda.tileX) + static_cast<int64_t>(dda.stepX);
+      if (nextX < std::numeric_limits<int32_t>::min() || nextX > std::numeric_limits<int32_t>::max()) {
+        break;
+      }
       dda.tMaxX += dda.tDeltaX;
-      dda.tileX += dda.stepX;
+      dda.tileX = static_cast<int32_t>(nextX);
       normX = static_cast<float>(-dda.stepX);
     } else {
       tEnter = dda.tMaxY;
+      const int64_t nextY = static_cast<int64_t>(dda.tileY) + static_cast<int64_t>(dda.stepY);
+      if (nextY < std::numeric_limits<int32_t>::min() || nextY > std::numeric_limits<int32_t>::max()) {
+        break;
+      }
       dda.tMaxY += dda.tDeltaY;
-      dda.tileY += dda.stepY;
+      dda.tileY = static_cast<int32_t>(nextY);
       normY = static_cast<float>(-dda.stepY);
     }
 
-    if (tEnter > maxDist) {
+    if (!std::isfinite(tEnter) || tEnter > maxDist) {
       break;
     }
 
@@ -237,7 +267,7 @@ template <typename TileGetterFn>
 template <typename TileGetterFn>
 [[nodiscard]] glm::vec2 ResolveCircleVsTilemap(float worldX, float worldY, const float radius, const int32_t tileSize,
                                                const uint8_t collisionMask, TileGetterFn&& getTileByGlobal) {
-  if (tileSize <= 0 || radius <= 0.0f) {
+  if (tileSize <= 0 || !std::isfinite(worldX) || !std::isfinite(worldY) || !std::isfinite(radius) || radius <= 0.0f) {
     return {worldX, worldY};
   }
   const auto ts = static_cast<float>(tileSize);
@@ -245,6 +275,11 @@ template <typename TileGetterFn>
   const int32_t maxTx = WorldToGlobalTile(worldX + radius, tileSize);
   const int32_t minTy = WorldToGlobalTile(worldY - radius, tileSize);
   const int32_t maxTy = WorldToGlobalTile(worldY + radius, tileSize);
+  if (minTx > maxTx || minTy > maxTy ||
+      static_cast<int64_t>(maxTx) - static_cast<int64_t>(minTx) > detail::kMaxResolutionTileSpan ||
+      static_cast<int64_t>(maxTy) - static_cast<int64_t>(minTy) > detail::kMaxResolutionTileSpan) {
+    return {worldX, worldY};
+  }
   const int32_t centerTx = WorldToGlobalTile(worldX, tileSize);
   const int32_t centerTy = WorldToGlobalTile(worldY, tileSize);
 
@@ -259,7 +294,8 @@ template <typename TileGetterFn>
 [[nodiscard]] glm::vec2 ResolveAABBVsTilemap(float worldX, float worldY, const float width, const float height,
                                              const int32_t tileSize, const uint8_t collisionMask,
                                              TileGetterFn&& getTileByGlobal) {
-  if (tileSize <= 0 || width <= 0.0f || height <= 0.0f) {
+  if (tileSize <= 0 || !std::isfinite(worldX) || !std::isfinite(worldY) || !std::isfinite(width) ||
+      !std::isfinite(height) || width <= 0.0f || height <= 0.0f) {
     return {worldX, worldY};
   }
   const auto ts = static_cast<float>(tileSize);
@@ -267,11 +303,18 @@ template <typename TileGetterFn>
   const int32_t maxTx = WorldToGlobalTile(worldX + width - 1e-4f, tileSize);
   const int32_t minTy = WorldToGlobalTile(worldY, tileSize);
   const int32_t maxTy = WorldToGlobalTile(worldY + height - 1e-4f, tileSize);
+  if (minTx > maxTx || minTy > maxTy ||
+      static_cast<int64_t>(maxTx) - static_cast<int64_t>(minTx) > detail::kMaxResolutionTileSpan ||
+      static_cast<int64_t>(maxTy) - static_cast<int64_t>(minTy) > detail::kMaxResolutionTileSpan) {
+    return {worldX, worldY};
+  }
 
-  for (int32_t ty = minTy; ty <= maxTy; ++ty) {
-    for (int32_t tx = minTx; tx <= maxTx; ++tx) {
-      if (MatchesCollisionMask(getTileByGlobal(tx, ty), collisionMask)) {
-        detail::ResolveAABBSingleTile(worldX, worldY, width, height, tx, ty, ts);
+  for (int64_t ty = minTy; ty <= maxTy; ++ty) {
+    for (int64_t tx = minTx; tx <= maxTx; ++tx) {
+      const auto itx = static_cast<int32_t>(tx);
+      const auto ity = static_cast<int32_t>(ty);
+      if (MatchesCollisionMask(getTileByGlobal(itx, ity), collisionMask)) {
+        detail::ResolveAABBSingleTile(worldX, worldY, width, height, itx, ity, ts);
       }
     }
   }

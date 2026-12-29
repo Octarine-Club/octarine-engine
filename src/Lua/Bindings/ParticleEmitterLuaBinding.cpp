@@ -17,6 +17,7 @@
 #include "General/Logger.h"
 #include "Lua/HotReload/ParticleEffectHotReload.h"
 #include "Lua/LuaBindingContext.h"
+#include "Lua/LuaSafeNumbers.h"
 #include "Lua/LuaSchemaRegistry.h"
 #include "Lua/Particles/ParticlePresetLoader.h"
 #include "Renderer/MaterialRegistry.h"
@@ -244,7 +245,7 @@ void ApplyBurstOpts(const sol::table& opts, BurstParams& p) {
       tintObj.valid() && tintObj.get_type() != sol::type::lua_nil) {
     p.tint = ParseTintObject(tintObj, p.tint);
   }
-  if (const sol::optional<int> layer = opts["layer"]; layer.has_value()) {
+  if (const auto layer = octarine::lua_safe::ReadOptIntegral<int>(opts, "layer"); layer.has_value()) {
     p.layerOverride = *layer;
   }
   if (const auto rad = ReadOptionalFiniteFloat(opts, "radius_override")) {
@@ -255,7 +256,7 @@ void ApplyBurstOpts(const sol::table& opts, BurstParams& p) {
   } else if (const auto expCnt = ReadOptionalNonNegUint32(opts, "explicit_count")) {
     p.explicitCount = *expCnt;
   }
-  if (const sol::optional<int> clip = opts["clip_id"]; clip.has_value()) {
+  if (const auto clip = octarine::lua_safe::ReadOptIntegral<int>(opts, "clip_id"); clip.has_value()) {
     p.clipId = static_cast<std::uint8_t>(std::clamp(*clip, 0, 255));
   }
   if (const sol::optional<bool> fixed = opts["fixed"]; fixed.has_value()) {
@@ -280,14 +281,14 @@ void ApplySpawnSpatialOpts(const sol::table& opts, SpawnParams& p) {
 
 void ApplySpawnOpts(const sol::table& opts, SpawnParams& p) {
   ApplySpawnSpatialOpts(opts, p);
-  if (const sol::optional<int> layer = opts["layer"]; layer.has_value()) {
+  if (const auto layer = octarine::lua_safe::ReadOptIntegral<int>(opts, "layer"); layer.has_value()) {
     p.layerOverride = *layer;
   }
   if (const sol::object tintObj = opts.get<sol::object>("tint");
       tintObj.valid() && tintObj.get_type() != sol::type::lua_nil) {
     p.tint = ParseTintObject(tintObj, p.tint);
   }
-  if (const sol::optional<int> clip = opts["clip_id"]; clip.has_value()) {
+  if (const auto clip = octarine::lua_safe::ReadOptIntegral<int>(opts, "clip_id"); clip.has_value()) {
     p.clipId = static_cast<std::uint8_t>(std::clamp(*clip, 0, 255));
   }
   if (const sol::optional<bool> fixed = opts["fixed"]; fixed.has_value()) {

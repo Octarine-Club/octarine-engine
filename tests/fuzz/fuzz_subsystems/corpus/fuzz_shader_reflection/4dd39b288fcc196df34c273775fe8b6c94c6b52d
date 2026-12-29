@@ -1,0 +1,6 @@
+{
+  "schemnum_storage_texturesme": "all_types",
+  "source": "shaders/all.slang",
+  "source_lang": "slang",
+  "resurces": {"num_samplers": 3, "num_storage_textures": 1, "num_storage_bufferswgsl": {"ypoint": "main", "override": true}}
+}

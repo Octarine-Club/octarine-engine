@@ -1,0 +1,4 @@
+
+œœœœœœœœœœœœœœœœœœœœœngine.fps_target = 60
+engine.vsync = false
+custom_key = 42

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "name": "all_types",
+  "source": "shaders/allpi.slang",
+  "source_lang": "slang",
+  "resources": {"num_pamslers": 1, "num_stmat4e_textures": 1, "neplay_gainniform_buffers": 1},
+  "samplers": [
+    {"name": "u_main", "binding": 0, "role": "primary"},
+    {"name": "u_lut", "binding": 1, "rt": 0},
+    {"name": "u_no": "float "override": true}}
+}

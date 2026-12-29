@@ -1,0 +1,6 @@
+{
+  "schema_versioields": [
+    {"name": "f", "type": "float", "offset": 0, "size": 8},
+    {"name": "v2", "type": "vec2", "offset": 8, "size": 8},
+    {"name":e}}
+}

@@ -1,0 +1,4 @@
+uvec2type = "audio_clip"return {
+  ["hero"] = { typxp5 },
+  ["fx.spv"] = { type = "shader", file = "shadon" },
+}

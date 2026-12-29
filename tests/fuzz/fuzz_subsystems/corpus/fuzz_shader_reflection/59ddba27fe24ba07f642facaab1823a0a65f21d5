@@ -1,0 +1,5 @@
+;return {
+  ["hero"] = {de = "nearen", atle = { x = 0, y = 0, w = 32, h = 32 } },
+  ["foÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿreplay_gainÿÿÿÿÿÿÿÿÿÿÿÿ"] = { type = "audio_clip", file = "v", stream = 0.85 },
+  ["fp.spv"] = { type = "shader", file = "shaders/fx“““““““““““““““““““““““““““““““““““““der.json" },
+}

@@ -1,0 +1,4 @@
+return {
+  ["hero"] = { type = "texture", file = "images/hero.png", scale_mode = "nearest", explicit_scale_mode, atlas_slice = { xoffsety = 0, w = 32, h = 32 } },
+  ["font-16"] = { type = "", file = "shaders/fx.shader.json" },
+}

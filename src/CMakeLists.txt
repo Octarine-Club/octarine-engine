@@ -21,6 +21,7 @@
 # -----------------------------------------------------------------------------
 set(_octarine_shared_defines
         GLM_FORCE_INTRINSICS
+        SOL_ALL_SAFETIES_ON=1
         SOL_NO_CHECK_NUMBER_PRECISION=1
         OCTARINE_ENGINE_VERSION="${PROJECT_VERSION}"
 )
@@ -179,6 +180,7 @@ endif ()
 # octarine_renderer - render-queue producer drain + SDL_Renderer wrapper.
 # -----------------------------------------------------------------------------
 octarine_library(octarine_renderer
+        Renderer/MaterialPlan.cpp
         Renderer/MaterialRegistry.cpp
         Renderer/Renderer.cpp
         Renderer/RenderQueueStats.cpp

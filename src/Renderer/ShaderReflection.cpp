@@ -1,9 +1,41 @@
 #include "Renderer/ShaderReflection.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 #include <nlohmann/json.hpp>
 
 namespace {
+
+// Reads an integer JSON property as uint32_t without triggering double-to-unsigned UB
+// when a malformed JSON document supplies a float, negative, out-of-range, or non-numeric value.
+// Missing keys use `fallback`; present keys with invalid types/ranges return false so the caller
+// rejects the malformed reflection document cleanly.
+bool ReadUint32Field(const nlohmann::json& obj, const char* key, const std::uint32_t fallback,
+                     std::uint32_t& out) noexcept {
+  const auto it = obj.find(key);
+  if (it == obj.end()) {
+    out = fallback;
+    return true;
+  }
+  if (it->is_number_unsigned()) {
+    const auto v = it->get<std::uint64_t>();
+    if (v <= std::numeric_limits<std::uint32_t>::max()) {
+      out = static_cast<std::uint32_t>(v);
+      return true;
+    }
+    return false;
+  }
+  if (it->is_number_integer()) {
+    const auto v = it->get<std::int64_t>();
+    if (v >= 0 && v <= static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) {
+      out = static_cast<std::uint32_t>(v);
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
 
 bool ParseUniformTypeToken(const std::string_view token, ShaderUniformType& out) noexcept {
   if (token == "float") {
@@ -49,50 +81,56 @@ bool ParseUniformTypeToken(const std::string_view token, ShaderUniformType& out)
   return false;
 }
 
-void ParseSamplersArray(const nlohmann::json& arr, ShaderReflection& out) {
+bool ParseSamplersArray(const nlohmann::json& arr, ShaderReflection& out) {
   for (const auto& item : arr) {
     if (!item.is_object()) continue;
     ShaderSamplerDesc desc{};
     desc.name = item.value("name", "");
-    desc.binding = item.value("binding", 0U);
+    if (!ReadUint32Field(item, "binding", 0U, desc.binding)) return false;
     desc.isPrimary = item.value("role", "") == "primary" || desc.binding == 0U;
-    desc.extraSlot = item.value("extra_slot", desc.isPrimary ? 0U : (desc.binding - 1U));
+    if (!ReadUint32Field(item, "extra_slot", desc.isPrimary ? 0U : (desc.binding - 1U), desc.extraSlot)) return false;
     out.samplers.push_back(std::move(desc));
   }
+  return true;
 }
 
-void ParseUniformFields(const nlohmann::json& fieldsArr, ShaderReflection& out) {
+bool ParseUniformFields(const nlohmann::json& fieldsArr, ShaderReflection& out) {
   for (const auto& f : fieldsArr) {
     if (!f.is_object()) continue;
     ShaderUniformType ut{};
     if (!ParseUniformTypeToken(f.value("type", ""), ut)) continue;
     ShaderUniformField field{};
     field.name = f.value("name", "");
-    field.offset = f.value("offset", 0U);
-    field.size = f.value("size", 0U);
+    if (!ReadUint32Field(f, "offset", 0U, field.offset)) return false;
+    if (!ReadUint32Field(f, "size", 0U, field.size)) return false;
     field.type = ut;
     if (!field.name.empty() && field.size > 0U) {
       out.fields.push_back(std::move(field));
     }
   }
+  return true;
 }
 
-void ParseUniformBuffersArray(const nlohmann::json& arr, ShaderReflection& out) {
+bool ParseUniformBuffersArray(const nlohmann::json& arr, ShaderReflection& out) {
   for (const auto& ubo : arr) {
-    if (!ubo.is_object() || ubo.value("binding", 0U) != 0U) continue;
-    out.uniformBlockSize = ubo.value("size", 0U);
+    if (!ubo.is_object()) continue;
+    std::uint32_t binding = 0U;
+    if (!ReadUint32Field(ubo, "binding", 0U, binding)) return false;
+    if (binding != 0U) continue;
+    if (!ReadUint32Field(ubo, "size", 0U, out.uniformBlockSize)) return false;
     if (ubo.contains("fields") && ubo["fields"].is_array()) {
-      ParseUniformFields(ubo["fields"], out);
+      if (!ParseUniformFields(ubo["fields"], out)) return false;
     }
     break;
   }
+  return true;
 }
 
-void ParseResourcesObject(const nlohmann::json& obj, ShaderReflection& out) {
-  out.numSamplers = obj.value("num_samplers", 1U);
-  out.numStorageTextures = obj.value("num_storage_textures", 0U);
-  out.numStorageBuffers = obj.value("num_storage_buffers", 0U);
-  out.numUniformBuffers = obj.value("num_uniform_buffers", 0U);
+bool ParseResourcesObject(const nlohmann::json& obj, ShaderReflection& out) {
+  return ReadUint32Field(obj, "num_samplers", 1U, out.numSamplers) &&
+         ReadUint32Field(obj, "num_storage_textures", 0U, out.numStorageTextures) &&
+         ReadUint32Field(obj, "num_storage_buffers", 0U, out.numStorageBuffers) &&
+         ReadUint32Field(obj, "num_uniform_buffers", 0U, out.numUniformBuffers);
 }
 
 void ParseBackendsObject(const nlohmann::json& obj, ShaderReflection& out) {
@@ -107,28 +145,40 @@ void ParseBackendsObject(const nlohmann::json& obj, ShaderReflection& out) {
   }
 }
 
+bool FailReflection(std::string* outError, const char* message) {
+  if (outError != nullptr) *outError = message;
+  return false;
+}
+
+bool ParseReflectionSections(const nlohmann::json& j, ShaderReflection& parsed, std::string* outError) {
+  if (j.contains("resources") && j["resources"].is_object() && !ParseResourcesObject(j["resources"], parsed)) {
+    return FailReflection(outError, "invalid uint32 field in resources");
+  }
+  if (j.contains("samplers") && j["samplers"].is_array() && !ParseSamplersArray(j["samplers"], parsed)) {
+    return FailReflection(outError, "invalid uint32 field in samplers");
+  }
+  if (j.contains("uniform_buffers") && j["uniform_buffers"].is_array() &&
+      !ParseUniformBuffersArray(j["uniform_buffers"], parsed)) {
+    return FailReflection(outError, "invalid uint32 field in uniform_buffers");
+  }
+  if (j.contains("backends") && j["backends"].is_object()) {
+    ParseBackendsObject(j["backends"], parsed);
+  }
+  return true;
+}
+
 bool PopulateShaderReflection(const nlohmann::json& j, ShaderReflection& out, std::string* outError) {
-  if (!j.contains("schema_version") || !j["schema_version"].is_number_integer() ||
-      j["schema_version"].get<int>() != 1) {
-    if (outError != nullptr) *outError = "unsupported schema_version (expected 1)";
-    return false;
+  const auto versionIt = j.find("schema_version");
+  if (versionIt == j.end() || !versionIt->is_number_integer() || versionIt->get<std::int64_t>() != 1) {
+    return FailReflection(outError, "unsupported schema_version (expected 1)");
   }
 
   ShaderReflection parsed{};
   parsed.name = j.value("name", "");
   parsed.sourcePath = j.value("source", "");
   parsed.sourceLang = j.value("source_lang", "");
-  if (j.contains("resources") && j["resources"].is_object()) {
-    ParseResourcesObject(j["resources"], parsed);
-  }
-  if (j.contains("samplers") && j["samplers"].is_array()) {
-    ParseSamplersArray(j["samplers"], parsed);
-  }
-  if (j.contains("uniform_buffers") && j["uniform_buffers"].is_array()) {
-    ParseUniformBuffersArray(j["uniform_buffers"], parsed);
-  }
-  if (j.contains("backends") && j["backends"].is_object()) {
-    ParseBackendsObject(j["backends"], parsed);
+  if (!ParseReflectionSections(j, parsed, outError)) {
+    return false;
   }
   out = std::move(parsed);
   return true;

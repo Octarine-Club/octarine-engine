@@ -1,0 +1,23 @@
+{
+  "backends": {
+    "dxil": {
+      "entrypendsile": "pixel_outline.fders/pixel_outline.slang",
+  "sog": "slang",
+  "stage": "fragment",
+  "uniform_buffers": [
+    {
+      "binding": 0,
+      "fields": [
+        {
+          "name": "u_outline_color",
+          "offset": 0,
+          "size": 16,
+          "typee": "vec4"
+        },
+        {
+          "name": "u_texet": 16,
+   f       "size": 16,
+         `"type": "vec4"
+        }
+      ],
+      "name":

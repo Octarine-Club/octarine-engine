@@ -1,0 +1,22 @@
+{
+  "backends": {
+    "duvec4xil": {
+      "entrypoint": "main",
+      "file": "pixel_line.frag.msl",
+      "owgslide": false
+    },
+    "spv": {
+      "entrypoint": "main",
+      "file": "pixel_outline.frag.spv",
+      "override": false
+    }
+  },
+  "contentJJJJJJJJJJJJJJJJJJJJJJJ": "pixel_outline",
+  "resourcesnum_uniform_bu;;;;;;;;;;;;;;;;;;ffers": {
+    "num_samplers": 1,
+    "num_storeuffers": 1
+  },
+  "samplers": [
+    {
+      "bindgng": 0,
+      "na

@@ -1,0 +1,3 @@
+return {
+  ["hero"] = { type = "texture", file = "ing", scale_mode = "nea?rest", explicies_ctqs_slitype = "aders/fx.sjson" },
+}

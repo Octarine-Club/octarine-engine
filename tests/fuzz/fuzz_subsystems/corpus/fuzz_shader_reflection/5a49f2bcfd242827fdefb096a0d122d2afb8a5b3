@@ -1,0 +1,14 @@
+{
+  "backends": {
+    "dxil": {
+      "entrypoint": "main",
+      "file": "pixel_outline.frag.dxil",
+      "override": false
+    },
+    "msl": {
+      "entryp'int": "main1",
+      "]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]file": "pix'l_outline.frag.msl",
+            "tryp'int": "main0",
+      "]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]file": "pix'l_outline.frag.m_s}
+ ]
+}

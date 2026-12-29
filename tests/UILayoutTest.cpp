@@ -272,6 +272,7 @@ void TestNineSliceEmission() {
 
 void TestPhase2FocusZOrderClipAndStyleStates() {
   std::cout << "[phase2] Topmost Z-order hit stop, clip-rect hit culling, focus nav, scroll wheel, and UIStyleState\n";
+  sol::state lua;
   Registry registry;
   registry.Set<GameConfig>(GameConfig{});
   registry.Set<RenderQueue>(RenderQueue(64));
@@ -286,7 +287,6 @@ void TestPhase2FocusZOrderClipAndStyleStates() {
   // Two overlapping buttons at (100, 100, 120x40): lower on layer 1, modal upper on layer 5
   int lowerClicks = 0;
   int upperClicks = 0;
-  sol::state lua;
   lua.open_libraries(sol::lib::base);
   lua["on_lower"] = [&]() { ++lowerClicks; };
   lua["on_upper"] = [&]() { ++upperClicks; };
@@ -461,6 +461,7 @@ void TestPhase3OxmlAndOssParsers() {
 void TestPhase4UnifiedSpineMountBindingsAndWidgets() {
   std::cout << "[phase4] Unified Spine: ui.mount, ui.observable, refs, if/each, RadioGroup, Toggle, Slider, and custom "
                "widgets\n";
+  sol::state lua;
   Registry registry;
   GameConfig cfg{};
   cfg.windowWidth = 1280;
@@ -468,7 +469,6 @@ void TestPhase4UnifiedSpineMountBindingsAndWidgets() {
   registry.Set<GameConfig>(cfg);
   registry.RegisterBulkSystem(UILayoutSystem());
 
-  sol::state lua;
   lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::string, sol::lib::table);
 
   UIRuntime uiRuntime(&lua, &registry, nullptr);
@@ -637,6 +637,7 @@ void TestPhase4UnifiedSpineMountBindingsAndWidgets() {
 void TestFieldReportRegressionsAndWrapping() {
   std::cout << "[phase5] Field report regressions: non-UI children, <Use> if/ref/reactive params, dynamic class/style, "
                "and Label wrapping\n";
+  sol::state lua;
   Registry registry;
   GameConfig cfg{};
   cfg.windowWidth = 800;
@@ -644,7 +645,6 @@ void TestFieldReportRegressionsAndWrapping() {
   registry.Set<GameConfig>(cfg);
   registry.RegisterBulkSystem(UILayoutSystem());
 
-  sol::state lua;
   lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::string, sol::lib::table);
 
   UIRuntime uiRuntime(&lua, &registry, nullptr);
@@ -815,6 +815,7 @@ struct AudioListener {
 
 void TestQ1DebugWireframeAndAudioHooks() {
   std::cout << "[q1] Slice 1 (ui.debug_draw wireframe overlay) and Slice 2 (sound-hover/click/focus audio hooks)\n";
+  sol::state lua;
   Registry registry;
   GameConfig cfg{};
   cfg.windowWidth = 800;
@@ -830,7 +831,6 @@ void TestQ1DebugWireframeAndAudioHooks() {
   AudioListener audioListener;
   auto sub = eventBus->SubscribeEvent<AudioListener, AudioPlayEvent>(&audioListener, &AudioListener::OnAudioPlay);
 
-  sol::state lua;
   lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::string, sol::lib::table);
   UIRuntime uiRuntime(&lua, &registry, nullptr);
   sol::table uiTbl = lua.create_table();
@@ -958,6 +958,7 @@ void TestQ1DebugWireframeAndAudioHooks() {
 
 void TestQ1GridAndFlexWrapAndSlots() {
   std::cout << "[q1] Slice 3 (<Grid columns> & flex-wrap) and Slice 4 (named <Slot> + caller scope in each)\n";
+  sol::state lua;
   Registry registry;
   GameConfig cfg{};
   cfg.windowWidth = 800;
@@ -965,7 +966,6 @@ void TestQ1GridAndFlexWrapAndSlots() {
   registry.Set<GameConfig>(cfg);
   registry.RegisterBulkSystem(UILayoutSystem());
 
-  sol::state lua;
   lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::string, sol::lib::table);
   UIRuntime uiRuntime(&lua, &registry, nullptr);
   sol::table uiTbl = lua.create_table();
@@ -1087,8 +1087,8 @@ void TestQ1GridAndFlexWrapAndSlots() {
 
 void TestSceneClearAndMenuLifecycleNoDoubleBlam() {
   Logger::Init();
-  Registry registry;
   sol::state lua;
+  Registry registry;
   lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::string, sol::lib::table);
 
   UIRuntime uiRuntime(&lua, &registry, nullptr);
@@ -1205,12 +1205,12 @@ void TestTextOutlineAndShadowRenderQueueEmission() {
 
 void TestTextOutlineAndShadowOxmlAndLuaBindings() {
   std::cout << "[text-fx] OXML/OSS shadow & outline, dynamic bindings, ref:set_outline, and LuaBinding\n";
+  sol::state lua;
   Registry registry;
   registry.Set<GameConfig>(GameConfig{});
   registry.Set<RenderQueue>(RenderQueue(64));
   registry.RegisterBulkSystem(UILayoutSystem());
 
-  sol::state lua;
   lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::string, sol::lib::table);
   LuaBinding<TextLabelComponent>::bindUsertype(lua);
 
@@ -1278,6 +1278,7 @@ void TestTextOutlineAndShadowOxmlAndLuaBindings() {
 
 void TestPointerEventsStopBlocksHoverClickAndWheel() {
   std::cout << "[inert-pointer] pointer-events: stop blocks hover, click, and wheel on lower layers\n";
+  sol::state lua;
   Registry registry;
   registry.Set<GameConfig>(GameConfig{});
   registry.Set<RenderQueue>(RenderQueue(64));
@@ -1290,7 +1291,6 @@ void TestPointerEventsStopBlocksHoverClickAndWheel() {
   AudioListener audioListener;
   auto audioSub = eventBus->SubscribeEvent<AudioListener, AudioPlayEvent>(&audioListener, &AudioListener::OnAudioPlay);
 
-  sol::state lua;
   lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::string, sol::lib::table);
 
   UIRuntime uiRuntime(&lua, &registry, nullptr);
@@ -1374,6 +1374,7 @@ void TestPointerEventsStopBlocksHoverClickAndWheel() {
 void TestViewSetInertSuspendsInputAndPreservesVisuals() {
   std::cout << "[inert-pointer] view:set_inert(bool) & ref:set_inert(bool) suspend key/focus/nav without :disabled "
                "visuals\n";
+  sol::state lua;
   Registry registry;
   registry.Set<GameConfig>(GameConfig{});
   registry.Set<RenderQueue>(RenderQueue(64));
@@ -1386,7 +1387,6 @@ void TestViewSetInertSuspendsInputAndPreservesVisuals() {
   AudioListener audioListener;
   auto audioSub = eventBus->SubscribeEvent<AudioListener, AudioPlayEvent>(&audioListener, &AudioListener::OnAudioPlay);
 
-  sol::state lua;
   lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::string, sol::lib::table);
 
   UIRuntime uiRuntime(&lua, &registry, nullptr);
@@ -1483,6 +1483,7 @@ void TestViewSetInertSuspendsInputAndPreservesVisuals() {
 
 void TestCheckedHoverPressPseudoStatesAndControllerParenStrip() {
   std::cout << "[ui] :checked:hover / :checked:press pseudo states + controller method() stripping\n";
+  sol::state lua;
   Registry registry;
   registry.Set<GameConfig>(GameConfig{});
   registry.Set<RenderQueue>(RenderQueue(64));
@@ -1492,7 +1493,6 @@ void TestCheckedHoverPressPseudoStatesAndControllerParenStrip() {
   auto& btnSys = registry.Set<UIButtonSystem>(UIButtonSystem{});
   btnSys.Init(&registry, eventBus);
 
-  sol::state lua;
   lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::string, sol::lib::table);
 
   UIRuntime uiRuntime(&lua, &registry, nullptr);
@@ -1592,6 +1592,7 @@ void TestCheckedHoverPressPseudoStatesAndControllerParenStrip() {
 void TestGamepadAndFocusNavigationFixes() {
   std::cout << "[gamepad-focus] Spacebar non-trigger, Enter/South on bound focus, slider step, repeater focus\n";
 
+  sol::state lua;
   Registry registry;
   registry.Set<GameConfig>(GameConfig{});
   registry.Set<RenderQueue>(RenderQueue(64));
@@ -1603,7 +1604,6 @@ void TestGamepadAndFocusNavigationFixes() {
   registry.RegisterBulkSystem(UILayoutSystem());
   registry.RegisterBulkSystem(RenderUIPrimitiveSystem());
 
-  sol::state lua;
   lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::table, sol::lib::string);
   UIRuntime uiRuntime(&lua, &registry, nullptr);
   sol::table uiTbl = lua.create_table();
@@ -1702,6 +1702,7 @@ void TestGamepadAndFocusNavigationFixes() {
 void TestOxmlGamepadOnFocusBorderWidthAndHotplug() {
   std::cout << "[gamepad-focus-v2] gamepad attr, on-focus, :focus border-width, hotplug & South focus, inert scroll\n";
 
+  sol::state lua;
   Registry registry;
   GameConfig cfg{};
   cfg.windowWidth = 800;
@@ -1722,7 +1723,6 @@ void TestOxmlGamepadOnFocusBorderWidthAndHotplug() {
   registry.RegisterBulkSystem(UILayoutSystem());
   registry.RegisterBulkSystem(RenderUIPrimitiveSystem());
 
-  sol::state lua;
   lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::table, sol::lib::string);
   UIRuntime uiRuntime(&lua, &registry, nullptr);
   sol::table uiTbl = lua.create_table();
@@ -1901,9 +1901,9 @@ class TestUiBindingContext final : public LuaBindingContext {
 void TestLuaFocusApiAnalogSliderAndScrollFallback() {
   // 1. ui.focus / ui.focused fallback path (no UIButtonSystem registered in Registry)
   {
+    sol::state lua;
     Registry fallbackReg;
     TestUiBindingContext bindCtx(&fallbackReg);
-    sol::state lua;
     lua.open_libraries(sol::lib::base);
     LuaModuleBinding<UIModule>::install(lua, bindCtx);
     const auto res = lua.safe_script(R"(
@@ -1935,6 +1935,7 @@ void TestLuaFocusApiAnalogSliderAndScrollFallback() {
 
   // 2. ui.focus / ui.focused with UIButtonSystem + analog left-stick slider + right-stick scroll fallback
   auto eventBus = std::make_unique<EventBus>();
+  sol::state lua;
   Registry registry;
   GameConfig cfg;
   cfg.windowWidth = 800;
@@ -1947,7 +1948,6 @@ void TestLuaFocusApiAnalogSliderAndScrollFallback() {
   btnSys.Init(&registry, eventBus);
   registry.RegisterBulkSystem(UILayoutSystem());
 
-  sol::state lua;
   lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::table, sol::lib::string);
   TestUiBindingContext bindCtx(&registry);
   LuaModuleBinding<UIModule>::install(lua, bindCtx);
@@ -2233,6 +2233,7 @@ void TestUiScaleResolution() {
   Check(std::abs(octarine::ui::ResolveUiScale(loaded) - 2.5f) < 0.001f,
         "Loaded DefaultUIScale multiplies auto UI scale");
 
+  sol::state lua;
   Registry luaReg;
   auto& luaCfg = luaReg.Set<GameConfig>(GameConfig{});
   luaCfg.SetBaseWidth(640);
@@ -2240,7 +2241,6 @@ void TestUiScaleResolution() {
   luaCfg.windowWidth = 960;
   luaCfg.windowHeight = 540;
   TestUiBindingContext bindCtx(&luaReg);
-  sol::state lua;
   lua.open_libraries(sol::lib::base, sol::lib::math);
   LuaModuleBinding<UIModule>::install(lua, bindCtx);
   const auto res = lua.safe_script(R"(
@@ -2261,9 +2261,9 @@ void TestUiScaleResolution() {
   Check(res.valid(), "Lua ui.get_scale / ui.get_auto_scale / ui.set_scale / scale_mode work cleanly");
   luaReg.ValidateInvariants();
 
+  sol::state emptyLua;
   Registry emptyReg;
   TestUiBindingContext emptyCtx(&emptyReg);
-  sol::state emptyLua;
   emptyLua.open_libraries(sol::lib::base);
   LuaModuleBinding<UIModule>::install(emptyLua, emptyCtx);
   const auto emptyRes = emptyLua.safe_script(R"(
@@ -2898,9 +2898,9 @@ void TestUiHotReloadImportsParamsAndDiagnostics() {
   WriteTempTextFile(subOxml, R"(<Panel id="sub_box"><Label text="Sub" /></Panel>)");
   WriteTempTextFile(themeOss, R"(#lbl_title { color: #ffffff; })");
 
+  sol::state lua;
   Registry reg;
   TestUiBindingContext bindCtx(&reg);
-  sol::state lua;
   SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
   auto& rt = reg.Get<UIRuntime>();
 
@@ -3021,9 +3021,9 @@ void TestUiRuntimeAutoAssetAcquireAndRelease() {
     )");
 
     {
+      sol::state lua;
       Registry reg;
       TestUiBindingContext bindCtx(&reg);
-      sol::state lua;
       SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir, sdlRenderer);
       auto& am = reg.Get<AssetManager>();
       auto& rt = reg.Get<UIRuntime>();
@@ -3065,8 +3065,8 @@ void TestUiRuntimeAutoAssetAcquireAndRelease() {
 
 void TestStage12NestedObservableAndSetPathValue() {
   std::cout << "[Stage 1.2: Nested observable propagation & missing SetPathValue intermediates]\n";
-  Registry reg;
   sol::state lua;
+  Registry reg;
   lua.open_libraries(sol::lib::base, sol::lib::table, sol::lib::string);
   GameConfig cfg{};
   cfg.windowWidth = 640;
@@ -3120,9 +3120,9 @@ void TestUiPreviewerCatalogIsolationAndDevLua() {
     </Canvas>
   )");
 
+  sol::state lua;
   Registry reg;
   TestUiBindingContext bindCtx(&reg);
-  sol::state lua;
   SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
   auto& cfg = reg.Get<GameConfig>();
   auto& previewer = reg.Get<UIPreviewer>();
@@ -3576,9 +3576,9 @@ void TestStage12AutoSeedingAndLiveEdits() {
     </OXML>
   )");
 
+  sol::state lua;
   Registry reg;
   TestUiBindingContext bindCtx(&reg);
-  sol::state lua;
   SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
   auto& previewer = reg.Get<UIPreviewer>();
 
@@ -3653,9 +3653,9 @@ void TestStage12HotReloadPresetsAndErrorRecovery() {
     </OXML>
   )");
 
+  sol::state lua;
   Registry reg;
   TestUiBindingContext bindCtx(&reg);
-  sol::state lua;
   SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
   auto& previewer = reg.Get<UIPreviewer>();
   auto& uiRuntime = reg.Get<UIRuntime>();
@@ -3753,9 +3753,9 @@ void TestStage12NestedRepeatersDisabledAndIconHints() {
     </OXML>
   )");
 
+  sol::state lua;
   Registry reg;
   TestUiBindingContext bindCtx(&reg);
-  sol::state lua;
   SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
   auto& previewer = reg.Get<UIPreviewer>();
 
@@ -3840,9 +3840,9 @@ void TestStage12PartialMocksContractLintAndDevLua() {
     <OXML><Column width="100" height="30"><Slot name="body"><Label text="CardBody" height="20" /></Slot></Column></OXML>
   )");
 
+  sol::state lua;
   Registry reg;
   TestUiBindingContext bindCtx(&reg);
-  sol::state lua;
   SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
   auto& previewer = reg.Get<UIPreviewer>();
 
@@ -3951,9 +3951,9 @@ void TestStage13ViewportSimulatorAndFontLegibility() {
       <Canvas width="0" height="0"><Label text="Alt" /></Canvas>
     )oxml");
 
+    sol::state lua;
     Registry reg;
     TestUiBindingContext bindCtx(&reg);
-    sol::state lua;
     SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
     reg.RegisterBulkSystem(UILayoutSystem());
     auto& am = reg.Get<AssetManager>();
@@ -4042,9 +4042,9 @@ void TestStage13NamedPresetsStressAndControllerGuard() {
       </OXML>
     )oxml");
 
+    sol::state lua;
     Registry reg;
     TestUiBindingContext bindCtx(&reg);
-    sol::state lua;
     SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
     reg.RegisterBulkSystem(UILayoutSystem());
     reg.Get<AssetManager>().AddFontFromMemory("default", kMinimalTestTtf, sizeof(kMinimalTestTtf), 16.0f);
@@ -4152,9 +4152,9 @@ void TestStage13BatchMatrixAndDevLua() {
     const auto parsedRes = UIPreviewer::ParseResolutionsCsv("1920x1080, 1280x800, bad, 0x100, 800x600");
     CheckEq(parsedRes.size(), std::size_t{3}, "ParseResolutionsCsv accepts 3 valid specs and ignores malformed tokens");
 
+    sol::state lua;
     Registry reg;
     TestUiBindingContext bindCtx(&reg);
-    sol::state lua;
     SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
     auto& previewer = reg.Get<UIPreviewer>();
 
@@ -4348,9 +4348,9 @@ void TestStage13CliFlagsAndHeadlessMatrix() {
 
 void TestRepeaterPreservesSiblingOrderAcrossRebuilds() {
   std::cout << "[Repeater: preserves declared sibling order across rebuilds]\n";
+  sol::state lua;
   Registry reg;
   TestUiBindingContext bindCtx(&reg);
-  sol::state lua;
   const TempDirGuard tmp("oct_ui_repeater_order");
   SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
   reg.RegisterBulkSystem(UILayoutSystem());
@@ -4455,9 +4455,9 @@ void TestPreviewerPreservesControllerOnSidecarAndPresetSaves() {
     return make_mock()
   )");
 
+  sol::state lua;
   Registry reg;
   TestUiBindingContext bindCtx(&reg);
-  sol::state lua;
   SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
   auto& previewer = reg.Get<UIPreviewer>();
 
@@ -4496,9 +4496,9 @@ void TestPreviewerPreservesControllerOnSidecarAndPresetSaves() {
 
 void TestImageSrcAndProgressBarFillColorAliases() {
   std::cout << "[Image src & ProgressBar fill-color attribute aliases]\n";
+  sol::state lua;
   Registry reg;
   TestUiBindingContext bindCtx(&reg);
-  sol::state lua;
   const TempDirGuard tmp("oct_ui_img_src_fillcolor");
   SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
   reg.RegisterBulkSystem(UILayoutSystem());
@@ -4804,12 +4804,12 @@ void TestBatchDUIRuntimeLifecycleExprAndSelectiveRefresh() {
 
 void TestDeclarativeOxmlMaterialIdBindings() {
   std::cout << "[ui-materials] OXML/OSS declarative material-id, material, text-material-id, and reactive reset\n";
+  sol::state lua;
   Registry registry;
   registry.Set<GameConfig>(GameConfig{});
   registry.Set<RenderQueue>(RenderQueue(64));
   registry.RegisterBulkSystem(UILayoutSystem());
 
-  sol::state lua;
   lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::string, sol::lib::table);
   UIRuntime uiRuntime(&lua, &registry, nullptr);
   sol::table uiTbl = lua.create_table();
@@ -4885,9 +4885,9 @@ void TestUiPreviewerMinFontPxAndSteamDeckPreset() {
       </Canvas>
     )oxml");
 
+    sol::state lua;
     Registry reg;
     TestUiBindingContext bindCtx(&reg);
-    sol::state lua;
     SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
     reg.RegisterBulkSystem(UILayoutSystem());
     auto& am = reg.Get<AssetManager>();

@@ -1,0 +1,1 @@
+storage.write_save("s.sav", { a = 1, b = { c = "hi" } }, { compress = true, sign = true }); local d, i = storage.read_save("s.sav"); storage.remove_save("s.sav")

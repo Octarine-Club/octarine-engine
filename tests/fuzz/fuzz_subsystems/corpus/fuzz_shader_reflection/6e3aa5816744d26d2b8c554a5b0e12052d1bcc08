@@ -1,0 +1,6 @@
+return {
+  ["hero"] = { type = "texture", fi},
+  ["jump"] = { scalue, re = "tilemap" },
+  ["fx.sp"] = { type = "shaderx.spv" },
+  ["fxewgslon"] =#{ type = "shrs/fshadmerêjson" },
+}

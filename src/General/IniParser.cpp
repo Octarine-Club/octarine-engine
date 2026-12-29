@@ -251,7 +251,13 @@ std::optional<IniParser::Value> IniParser::CoerceValue(const Value& val, const V
     return static_cast<double>(std::get<int64_t>(val));
   }
   if (std::holds_alternative<int64_t>(targetType) && std::holds_alternative<double>(val)) {
-    return static_cast<int64_t>(std::get<double>(val));
+    const double d = std::get<double>(val);
+    constexpr double kMinInt64D = -9223372036854775808.0;
+    constexpr double kMaxInt64ExclusiveD = 9223372036854775808.0;
+    if (!std::isfinite(d) || d < kMinInt64D || d >= kMaxInt64ExclusiveD) {
+      return std::nullopt;
+    }
+    return static_cast<int64_t>(d);
   }
   return std::nullopt;
 }

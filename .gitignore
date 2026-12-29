@@ -1023,4 +1023,13 @@ imgui.ini
 *.gcda
 *.gcno
 
+# Raw libFuzzer scratch artifacts (never commit raw crashers; convert to regression tests)
+crash-*
+oom-*
+timeout-*
+leak-*
+slow-unit-*
+fuzz-*.log
+
+
 

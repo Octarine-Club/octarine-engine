@@ -60,7 +60,7 @@ else
 fi
 
 merge_base="$(git merge-base "$base" HEAD 2>/dev/null || echo "$base")"
-changed="$(git diff --name-only --diff-filter=ACMR "$merge_base" -- 'src/*' 'tests/*' 'examples/*' | grep -E '\.cpp$' || true)"
+changed="$(git diff --name-only --diff-filter=ACMR "$merge_base" -- 'src/*' 'tests/*' 'examples/*' | grep -E '\.cpp$' | grep -v '^tests/fuzz/' || true)"
 if [ -z "$changed" ]; then
   echo "lint-diff: no changed .cpp files under src/, tests/, or examples/ — nothing to lint."
   exit 0

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 #include "Tilemap/ChunkTemplate.h"
@@ -48,9 +49,10 @@ class TilemapStitcher {
     if (const auto* match = FindByGridCoord(project, wrappedX, wrappedY)) {
       return match;
     }
-    const auto count = static_cast<int32_t>(project.templates.size());
-    const int32_t fallbackIdx = PositiveMod(wrappedY * cols + wrappedX, count);
-    return &project.templates[static_cast<size_t>(fallbackIdx)];
+    const uint64_t linearIdx =
+        static_cast<uint64_t>(wrappedY) * static_cast<uint64_t>(cols) + static_cast<uint64_t>(wrappedX);
+    const size_t fallbackIdx = static_cast<size_t>(linearIdx % project.templates.size());
+    return &project.templates[fallbackIdx];
   }
 
   [[nodiscard]] static bool ShouldFilterConstrainedSockets(const TilemapData& project) noexcept {
@@ -71,31 +73,35 @@ class TilemapStitcher {
                                                                  const int32_t chunkX, const int32_t chunkY) noexcept {
     const bool filterConstrained = ShouldFilterConstrainedSockets(project);
 
-    float totalWeight = 0.0f;
+    double totalWeight = 0.0;
     size_t candidateCount = 0;
     for (const auto& tmpl : project.templates) {
       if (filterConstrained && !tmpl.IsUnconstrainedSocketTemplate()) {
         continue;
       }
-      totalWeight += std::max(0.0f, tmpl.weight);
+      if (std::isfinite(tmpl.weight) && tmpl.weight > 0.0f) {
+        totalWeight += static_cast<double>(tmpl.weight);
+      }
       ++candidateCount;
     }
     const uint64_t h = HashChunkCoord(chunkX, chunkY, seed);
-    if (totalWeight <= 0.0001f || candidateCount == 0) {
+    if (!std::isfinite(totalWeight) || totalWeight <= 0.0001 || candidateCount == 0) {
       return &project.templates[static_cast<size_t>(h % project.templates.size())];
     }
 
     // Use 24 bits of precision for uniform [0, totalWeight) selection.
     constexpr double kInv24Bit = 1.0 / static_cast<double>(1u << 24u);
-    const float roll = static_cast<float>(static_cast<double>(h & 0xFFFFFFULL) * kInv24Bit) * totalWeight;
-    float accum = 0.0f;
+    const double roll = (static_cast<double>(h & 0xFFFFFFULL) * kInv24Bit) * totalWeight;
+    double accum = 0.0;
     const ChunkTemplate* lastCandidate = &project.templates.back();
     for (const auto& tmpl : project.templates) {
       if (filterConstrained && !tmpl.IsUnconstrainedSocketTemplate()) {
         continue;
       }
       lastCandidate = &tmpl;
-      accum += std::max(0.0f, tmpl.weight);
+      if (std::isfinite(tmpl.weight) && tmpl.weight > 0.0f) {
+        accum += static_cast<double>(tmpl.weight);
+      }
       if (roll <= accum) {
         return &tmpl;
       }

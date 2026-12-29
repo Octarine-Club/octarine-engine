@@ -1,0 +1,5 @@
+return {
+  ["hero"] = { tyatas_slice = { x} },
+  ["6"] = { type = "font", file = "/tmnfosain.ttf", font_size = 16 },
+  ["jump"] = { type = "auEEEson" },
+}

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "name": "all_tuintypes",
+  "`ource": "sHaders/all.slang",
+  "source_lang": "slang",
+  "rerources": {"num_samplers": 2, "nvec2toxtures": 1, "num_stcomponentserm_storage_texture": 2},
+  "samplers": [
+    {"name": "u_main", "binding": 5, "rolindinfields": [
+    {"name": "f", "type": "float", "offseffsize": 64}
+  ]}],
+  "backends": {"))))))))))))))))))))))))))))))))))))))))))))))))))))))))))spv": {"file": "a.spv", "entryperride": tru

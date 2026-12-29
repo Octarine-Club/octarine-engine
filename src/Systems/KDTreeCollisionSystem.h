@@ -57,28 +57,32 @@ namespace octarine::collision {
 [[nodiscard]] inline float Cross2D(const glm::vec2 u, const glm::vec2 v) { return u.x * v.y - u.y * v.x; }
 
 [[nodiscard]] inline float PointSegmentDistanceSq(const glm::vec2 p, const glm::vec2 a, const glm::vec2 b) {
-  const glm::vec2 ab = b - a;
-  const float lenSq = glm::dot(ab, ab);
-  float t = 0.0f;
-  if (lenSq > 1e-12f) {
-    t = std::clamp(glm::dot(p - a, ab) / lenSq, 0.0f, 1.0f);
+  const glm::dvec2 dp{p.x, p.y};
+  const glm::dvec2 da{a.x, a.y};
+  const glm::dvec2 db{b.x, b.y};
+  const glm::dvec2 ab = db - da;
+  const double lenSq = glm::dot(ab, ab);
+  double t = 0.0;
+  if (lenSq > 1e-12) {
+    t = std::clamp(glm::dot(dp - da, ab) / lenSq, 0.0, 1.0);
   }
-  const glm::vec2 diff = p - (a + ab * t);
-  return glm::dot(diff, diff);
+  const glm::dvec2 diff = dp - (da + ab * t);
+  return static_cast<float>(glm::dot(diff, diff));
 }
 
-[[nodiscard]] inline bool OppositeSigns(const float a, const float b) {
-  return (a > 0.0f && b < 0.0f) || (a < 0.0f && b > 0.0f);
+[[nodiscard]] inline bool OppositeSigns(const double a, const double b) {
+  return (a > 0.0 && b < 0.0) || (a < 0.0 && b > 0.0);
 }
 
 [[nodiscard]] inline bool SegmentsStrictlyCross(const glm::vec2 a1, const glm::vec2 a2, const glm::vec2 b1,
                                                 const glm::vec2 b2) {
-  const glm::vec2 da = a2 - a1;
-  const glm::vec2 db = b2 - b1;
-  const float d1 = Cross2D(db, a1 - b1);
-  const float d2 = Cross2D(db, a2 - b1);
-  const float d3 = Cross2D(da, b1 - a1);
-  const float d4 = Cross2D(da, b2 - a1);
+  const auto crossD = [](const glm::dvec2 u, const glm::dvec2 v) { return u.x * v.y - u.y * v.x; };
+  const glm::dvec2 da{static_cast<double>(a2.x) - a1.x, static_cast<double>(a2.y) - a1.y};
+  const glm::dvec2 db{static_cast<double>(b2.x) - b1.x, static_cast<double>(b2.y) - b1.y};
+  const double d1 = crossD(db, glm::dvec2{static_cast<double>(a1.x) - b1.x, static_cast<double>(a1.y) - b1.y});
+  const double d2 = crossD(db, glm::dvec2{static_cast<double>(a2.x) - b1.x, static_cast<double>(a2.y) - b1.y});
+  const double d3 = crossD(da, glm::dvec2{static_cast<double>(b1.x) - a1.x, static_cast<double>(b1.y) - a1.y});
+  const double d4 = crossD(da, glm::dvec2{static_cast<double>(b2.x) - a1.x, static_cast<double>(b2.y) - a1.y});
   return OppositeSigns(d1, d2) && OppositeSigns(d3, d4);
 }
 
@@ -108,13 +112,25 @@ namespace octarine::collision {
                    SegmentSegmentDistanceSq(p1, p2, c2, c3), SegmentSegmentDistanceSq(p1, p2, c3, c0)});
 }
 
+[[nodiscard]] inline double Cross2DDouble(const glm::dvec2 u, const glm::dvec2 v) { return u.x * v.y - u.y * v.x; }
+
+inline constexpr double kDegenerateTriAreaEps = 1e-12;
+
 [[nodiscard]] inline bool PointInTriangle(const glm::vec2 p, const glm::vec2 v0, const glm::vec2 v1,
                                           const glm::vec2 v2) {
-  const float d1 = Cross2D(v1 - v0, p - v0);
-  const float d2 = Cross2D(v2 - v1, p - v1);
-  const float d3 = Cross2D(v0 - v2, p - v2);
-  const bool hasNeg = (d1 < 0.0f) || (d2 < 0.0f) || (d3 < 0.0f);
-  const bool hasPos = (d1 > 0.0f) || (d2 > 0.0f) || (d3 > 0.0f);
+  const glm::dvec2 dp{p.x, p.y};
+  const glm::dvec2 d0{v0.x, v0.y};
+  const glm::dvec2 d1v{v1.x, v1.y};
+  const glm::dvec2 d2v{v2.x, v2.y};
+  if (std::abs(Cross2DDouble(d1v - d0, d2v - d0)) <= kDegenerateTriAreaEps) {
+    return PointSegmentDistanceSq(p, v0, v1) == 0.0f || PointSegmentDistanceSq(p, v1, v2) == 0.0f ||
+           PointSegmentDistanceSq(p, v2, v0) == 0.0f;
+  }
+  const double d1 = Cross2DDouble(d1v - d0, dp - d0);
+  const double d2 = Cross2DDouble(d2v - d1v, dp - d1v);
+  const double d3 = Cross2DDouble(d0 - d2v, dp - d2v);
+  const bool hasNeg = (d1 < 0.0) || (d2 < 0.0) || (d3 < 0.0);
+  const bool hasPos = (d1 > 0.0) || (d2 > 0.0) || (d3 > 0.0);
   return !(hasNeg && hasPos);
 }
 
@@ -127,34 +143,42 @@ namespace octarine::collision {
                    SegmentSegmentDistanceSq(p1, p2, v2, v0)});
 }
 
-[[nodiscard]] inline glm::vec2 ProjectTriangle(const glm::vec2 v0, const glm::vec2 v1, const glm::vec2 v2,
-                                               const glm::vec2 axis) {
-  const float p0 = glm::dot(v0, axis);
-  const float p1 = glm::dot(v1, axis);
-  const float p2 = glm::dot(v2, axis);
+[[nodiscard]] inline glm::dvec2 ProjectTriangle(const glm::vec2 v0, const glm::vec2 v1, const glm::vec2 v2,
+                                                const glm::dvec2 axis) {
+  const double p0 = glm::dot(glm::dvec2{v0.x, v0.y}, axis);
+  const double p1 = glm::dot(glm::dvec2{v1.x, v1.y}, axis);
+  const double p2 = glm::dot(glm::dvec2{v2.x, v2.y}, axis);
   return {std::min({p0, p1, p2}), std::max({p0, p1, p2})};
 }
 
-[[nodiscard]] inline bool IntervalsOverlap(const glm::vec2 a, const glm::vec2 b) { return a.y >= b.x && b.y >= a.x; }
+[[nodiscard]] inline bool IntervalsOverlap(const glm::dvec2 a, const glm::dvec2 b) { return a.y >= b.x && b.y >= a.x; }
 
 [[nodiscard]] inline bool SeparatedByEdge(const glm::vec2 e0, const glm::vec2 e1, const glm::vec2 a0,
                                           const glm::vec2 a1, const glm::vec2 a2, const glm::vec2 b0,
                                           const glm::vec2 b1, const glm::vec2 b2) {
-  const glm::vec2 edge = e1 - e0;
-  if (glm::dot(edge, edge) <= 1e-12f) return false;
-  const glm::vec2 axis{-edge.y, edge.x};
+  const glm::dvec2 edge{static_cast<double>(e1.x) - e0.x, static_cast<double>(e1.y) - e0.y};
+  if (glm::dot(edge, edge) <= 1e-12) return false;
+  const glm::dvec2 axis{-edge.y, edge.x};
   return !IntervalsOverlap(ProjectTriangle(a0, a1, a2, axis), ProjectTriangle(b0, b1, b2, axis));
 }
 
 [[nodiscard]] inline bool TrianglesIntersect(const glm::vec2 a0, const glm::vec2 a1, const glm::vec2 a2,
                                              const glm::vec2 b0, const glm::vec2 b1, const glm::vec2 b2) {
-  if (std::abs(Cross2D(a1 - a0, a2 - a0)) <= 1e-6f) {
+  const double areaA =
+      std::abs(Cross2DDouble(glm::dvec2{static_cast<double>(a1.x) - a0.x, static_cast<double>(a1.y) - a0.y},
+                             glm::dvec2{static_cast<double>(a2.x) - a0.x, static_cast<double>(a2.y) - a0.y}));
+  if (areaA <= kDegenerateTriAreaEps) {
     return SegmentTriangleDistanceSq(a0, a1, b0, b1, b2) == 0.0f ||
-           SegmentTriangleDistanceSq(a1, a2, b0, b1, b2) == 0.0f;
+           SegmentTriangleDistanceSq(a1, a2, b0, b1, b2) == 0.0f ||
+           SegmentTriangleDistanceSq(a2, a0, b0, b1, b2) == 0.0f;
   }
-  if (std::abs(Cross2D(b1 - b0, b2 - b0)) <= 1e-6f) {
+  const double areaB =
+      std::abs(Cross2DDouble(glm::dvec2{static_cast<double>(b1.x) - b0.x, static_cast<double>(b1.y) - b0.y},
+                             glm::dvec2{static_cast<double>(b2.x) - b0.x, static_cast<double>(b2.y) - b0.y}));
+  if (areaB <= kDegenerateTriAreaEps) {
     return SegmentTriangleDistanceSq(b0, b1, a0, a1, a2) == 0.0f ||
-           SegmentTriangleDistanceSq(b1, b2, a0, a1, a2) == 0.0f;
+           SegmentTriangleDistanceSq(b1, b2, a0, a1, a2) == 0.0f ||
+           SegmentTriangleDistanceSq(b2, b0, a0, a1, a2) == 0.0f;
   }
   return !SeparatedByEdge(a0, a1, a0, a1, a2, b0, b1, b2) && !SeparatedByEdge(a1, a2, a0, a1, a2, b0, b1, b2) &&
          !SeparatedByEdge(a2, a0, a0, a1, a2, b0, b1, b2) && !SeparatedByEdge(b0, b1, a0, a1, a2, b0, b1, b2) &&
@@ -163,10 +187,11 @@ namespace octarine::collision {
 
 [[nodiscard]] inline bool ObbTriangleSeparatedOnAxis(const glm::vec2 obbCenter, const glm::vec2 obbHalf,
                                                      const glm::vec2 ax0, const glm::vec2 ax1, const glm::vec2 v0,
-                                                     const glm::vec2 v1, const glm::vec2 v2, const glm::vec2 axis) {
-  if (glm::dot(axis, axis) <= 1e-12f) return false;
-  const float cProj = glm::dot(obbCenter, axis);
-  const float rProj = obbHalf.x * std::abs(glm::dot(ax0, axis)) + obbHalf.y * std::abs(glm::dot(ax1, axis));
+                                                     const glm::vec2 v1, const glm::vec2 v2, const glm::dvec2 axis) {
+  if (glm::dot(axis, axis) <= 1e-12) return false;
+  const double cProj = glm::dot(glm::dvec2{obbCenter.x, obbCenter.y}, axis);
+  const double rProj = static_cast<double>(obbHalf.x) * std::abs(glm::dot(glm::dvec2{ax0.x, ax0.y}, axis)) +
+                       static_cast<double>(obbHalf.y) * std::abs(glm::dot(glm::dvec2{ax1.x, ax1.y}, axis));
   return !IntervalsOverlap({cProj - rProj, cProj + rProj}, ProjectTriangle(v0, v1, v2, axis));
 }
 
@@ -175,11 +200,11 @@ namespace octarine::collision {
                                                 const glm::vec2 v1, const glm::vec2 v2) {
   const glm::vec2 ax0{obbRot.cos, obbRot.sin};
   const glm::vec2 ax1{-obbRot.sin, obbRot.cos};
-  const glm::vec2 e0 = v1 - v0;
-  const glm::vec2 e1 = v2 - v1;
-  const glm::vec2 e2 = v0 - v2;
-  return !ObbTriangleSeparatedOnAxis(obbCenter, obbHalf, ax0, ax1, v0, v1, v2, ax0) &&
-         !ObbTriangleSeparatedOnAxis(obbCenter, obbHalf, ax0, ax1, v0, v1, v2, ax1) &&
+  const glm::dvec2 e0{static_cast<double>(v1.x) - v0.x, static_cast<double>(v1.y) - v0.y};
+  const glm::dvec2 e1{static_cast<double>(v2.x) - v1.x, static_cast<double>(v2.y) - v1.y};
+  const glm::dvec2 e2{static_cast<double>(v0.x) - v2.x, static_cast<double>(v0.y) - v2.y};
+  return !ObbTriangleSeparatedOnAxis(obbCenter, obbHalf, ax0, ax1, v0, v1, v2, {ax0.x, ax0.y}) &&
+         !ObbTriangleSeparatedOnAxis(obbCenter, obbHalf, ax0, ax1, v0, v1, v2, {ax1.x, ax1.y}) &&
          !ObbTriangleSeparatedOnAxis(obbCenter, obbHalf, ax0, ax1, v0, v1, v2, {-e0.y, e0.x}) &&
          !ObbTriangleSeparatedOnAxis(obbCenter, obbHalf, ax0, ax1, v0, v1, v2, {-e1.y, e1.x}) &&
          !ObbTriangleSeparatedOnAxis(obbCenter, obbHalf, ax0, ax1, v0, v1, v2, {-e2.y, e2.x});
@@ -222,20 +247,22 @@ struct Box {
   // SAT on the 4 face normals of two OBBs. Only invoked when at least one box is rotated;
   // axis-aligned pairs short-circuit on the AABB check above.
   [[nodiscard]] bool obbIntersects(const Box& other) const {
-    const float ax0 = rot.cos, ay0 = rot.sin;
-    const float ax1 = -rot.sin, ay1 = rot.cos;
-    const float bx0 = other.rot.cos, by0 = other.rot.sin;
-    const float bx1 = -other.rot.sin, by1 = other.rot.cos;
-    const float dx = other.cx - cx;
-    const float dy = other.cy - cy;
+    const double ax0 = rot.cos, ay0 = rot.sin;
+    const double ax1 = -rot.sin, ay1 = rot.cos;
+    const double bx0 = other.rot.cos, by0 = other.rot.sin;
+    const double bx1 = -other.rot.sin, by1 = other.rot.cos;
+    const double dx = static_cast<double>(other.cx) - cx;
+    const double dy = static_cast<double>(other.cy) - cy;
 
-    const float axes[4][2] = {{ax0, ay0}, {ax1, ay1}, {bx0, by0}, {bx1, by1}};
+    const double axes[4][2] = {{ax0, ay0}, {ax1, ay1}, {bx0, by0}, {bx1, by1}};
     return std::ranges::all_of(axes, [&](const auto& axis) {
-      const float ux = axis[0];
-      const float uy = axis[1];
-      const float aProj = hx * std::abs(ax0 * ux + ay0 * uy) + hy * std::abs(ax1 * ux + ay1 * uy);
-      const float bProj = other.hx * std::abs(bx0 * ux + by0 * uy) + other.hy * std::abs(bx1 * ux + by1 * uy);
-      const float distProj = std::abs(dx * ux + dy * uy);
+      const double ux = axis[0];
+      const double uy = axis[1];
+      const double aProj = static_cast<double>(hx) * std::abs(ax0 * ux + ay0 * uy) +
+                           static_cast<double>(hy) * std::abs(ax1 * ux + ay1 * uy);
+      const double bProj = static_cast<double>(other.hx) * std::abs(bx0 * ux + by0 * uy) +
+                           static_cast<double>(other.hy) * std::abs(bx1 * ux + by1 * uy);
+      const double distProj = std::abs(dx * ux + dy * uy);
       return distProj <= aProj + bProj;
     });
   }
@@ -259,14 +286,14 @@ struct Box {
   }
 
   [[nodiscard]] static bool CapsulePairIntersects(const Box& a, const Box& b) {
-    const float rSum = a.rot.cos + b.rot.cos;
+    const double rSum = static_cast<double>(a.rot.cos) + static_cast<double>(b.rot.cos);
     if (a.shape == ColliderShape::Circle && b.shape == ColliderShape::Circle) {
-      const float dx = b.cx - a.cx;
-      const float dy = b.cy - a.cy;
+      const double dx = static_cast<double>(b.cx) - a.cx;
+      const double dy = static_cast<double>(b.cy) - a.cy;
       return (dx * dx + dy * dy) <= (rSum * rSum);
     }
-    return octarine::collision::SegmentSegmentDistanceSq({a.cx, a.cy}, {a.hx, a.hy}, {b.cx, b.cy}, {b.hx, b.hy}) <=
-           (rSum * rSum);
+    return static_cast<double>(octarine::collision::SegmentSegmentDistanceSq({a.cx, a.cy}, {a.hx, a.hy}, {b.cx, b.cy},
+                                                                             {b.hx, b.hy})) <= (rSum * rSum);
   }
 
   [[nodiscard]] static bool BoxTrianglePairIntersects(const Box& a, const Box& b) {
@@ -416,8 +443,8 @@ class KDTreeCollisionSystem {
 
   static Box BuildBox(Entity entity, const GlobalTransformComponent& transform, const BoxColliderComponent& collider,
                       const EntityMaskComponent& entityMask) {
-    const float w = static_cast<float>(collider.width) * std::abs(transform.scale.x);
-    const float h = static_cast<float>(collider.height) * std::abs(transform.scale.y);
+    const float w = static_cast<float>(std::max(0, collider.width)) * std::abs(transform.scale.x);
+    const float h = static_cast<float>(std::max(0, collider.height)) * std::abs(transform.scale.y);
     const float hx = w * 0.5f;
     const float hy = h * 0.5f;
 
@@ -606,6 +633,12 @@ class KDTreeCollisionSystem {
     ScanMaskUnions(*lineQuery_, entityUnion, collisionUnion);
   }
 
+  [[nodiscard]] static bool IsValidFiniteBox(const Box& b) noexcept {
+    return IsFiniteFloat(b.minX) && IsFiniteFloat(b.minY) && IsFiniteFloat(b.maxX) && IsFiniteFloat(b.maxY) &&
+           IsFiniteFloat(b.cx) && IsFiniteFloat(b.cy) && IsFiniteFloat(b.hx) && IsFiniteFloat(b.hy) &&
+           IsFiniteFloat(b.rot.cos) && IsFiniteFloat(b.rot.sin) && b.minX <= b.maxX && b.minY <= b.maxY;
+  }
+
   template <typename QueryT>
   static void AppendBoxesSync(QueryT& q, const uint32_t filterEntity, const uint32_t filterCollision,
                               std::vector<Box>& boxes, uint32_t& entityUnion, uint32_t& collisionUnion) {
@@ -620,8 +653,7 @@ class KDTreeCollisionSystem {
         return;
       }
       Box b = BuildBox(entity, transform, collider, entityMask);
-      if (IsFiniteFloat(b.minX) && IsFiniteFloat(b.minY) && IsFiniteFloat(b.maxX) && IsFiniteFloat(b.maxY) &&
-          IsFiniteFloat(b.cx) && IsFiniteFloat(b.cy)) {
+      if (IsValidFiniteBox(b)) {
         localEntity |= eMask;
         localCollision |= cMask;
         boxes.push_back(b);
@@ -645,8 +677,7 @@ class KDTreeCollisionSystem {
         return;
       }
       Box b = BuildBox(entity, transform, collider, entityMask);
-      if (!IsFiniteFloat(b.minX) || !IsFiniteFloat(b.minY) || !IsFiniteFloat(b.maxX) || !IsFiniteFloat(b.maxY) ||
-          !IsFiniteFloat(b.cx) || !IsFiniteFloat(b.cy)) {
+      if (!IsValidFiniteBox(b)) {
         return;
       }
       entityUnion.fetch_or(eMask, std::memory_order_relaxed);
@@ -935,17 +966,21 @@ class KDTreeCollisionSystem {
 
     // Dynamically calculate the huge box threshold to be scale-invariant.
     // Defines a "huge outlier" as a box >= 4x the average size.
+    // Compute spans in double to prevent float subtraction overflow on wide finite boxes.
     double sum = 0.0;
     for (const auto& b : boxes) {
-      sum += std::max(b.maxX - b.minX, b.maxY - b.minY);
+      const double spanX = static_cast<double>(b.maxX) - static_cast<double>(b.minX);
+      const double spanY = static_cast<double>(b.maxY) - static_cast<double>(b.minY);
+      sum += std::max(spanX, spanY);
     }
     const double mean = sum / static_cast<double>(boxes.size());
-    const auto hugeThreshold = static_cast<float>(mean * 4.0);
+    const double hugeThreshold = mean * 4.0;
     // Extract any box larger than the dynamic threshold. These are typically background bounds or map
     // triggers that cross the entire level. Putting them in the KD-Tree destroys the median
     // splits and breaks the Sweep Bipartite early-outs.
     const auto hugeBoxesBegin = std::ranges::partition(boxes, [hugeThreshold](const Box& b) {
-                                  return (b.maxX - b.minX) <= hugeThreshold && (b.maxY - b.minY) <= hugeThreshold;
+                                  return (static_cast<double>(b.maxX) - static_cast<double>(b.minX)) <= hugeThreshold &&
+                                         (static_cast<double>(b.maxY) - static_cast<double>(b.minY)) <= hugeThreshold;
                                 }).begin();
 
     const int normalCount = static_cast<int>(std::distance(boxes.begin(), hugeBoxesBegin));

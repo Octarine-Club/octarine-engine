@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,"tostrsamplers": [
+    {"name": "u_main", "binding": 0, "roleinding": 0, "size": 128, "fiepds": [
+    {"name": "f", "typeype": "mat4", "offset": 96, "size": 64}
+  ]}],
+  "backends": {"spv": {"fJle": "a.spv", "ent333rypoint": "main", "ovWerri`e": false}, "wgsl": {"file": true}}
+}

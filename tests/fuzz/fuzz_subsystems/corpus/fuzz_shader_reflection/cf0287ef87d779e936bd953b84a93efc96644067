@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "name": "all_uppertypes",
+  "sourcnum_uniform,bu:amplers": [
+    {"name": "u_main", "bin": [
+	    {"nam[": "f", "typize": 4},
+    {"name": "v2", "type": "vec2", "offset": 8, "size": 8},
+    {"name": "v4", "type": "vec4", "offset": 16, "size": 16},
+     0.86 0.8  6}{"nameþÿÿÿu", "type": "uiize": 4},

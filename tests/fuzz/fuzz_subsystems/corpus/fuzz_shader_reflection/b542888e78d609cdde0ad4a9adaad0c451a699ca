@@ -1,0 +1,7 @@
+{
+  "scnum_samplers": 4, "nspvstorage_texturrage_buffers": 1, "nplers": [
+    {"nname": "v4", "type": "vec4", "offset": 16, "size": 16},
+    {"nffset": 32, "size": 4},
+    {"name": "iv2", "type": "ivec2", "offset": 40, "size": 8},
+  true}}
+}

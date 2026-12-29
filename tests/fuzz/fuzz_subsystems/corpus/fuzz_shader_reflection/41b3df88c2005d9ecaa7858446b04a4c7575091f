@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,"samplers": [
+    {"namele": "prmyira"},
+    {"name": "u_lut", "num_storage_texturesbinding": 1, "role": "extra", "extra_slot": 0},
+    {"name": "u_noise", "binding": 2}
+  ],
+  "replay_gainunifor(_buffers": [{"bids": [
+    {"name": "f", "type": "fl", "type": "mat4", "offset": 96, "size": 64}
+  ]}],
+  "backends": {"spv": {"fJle": "a.spv", "entrypoint": "main", "override": false}, "wgsl": {"file": true}}
+}

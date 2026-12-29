@@ -1,0 +1,21 @@
+{
+  "backends": {
+
+    "num_storage_textures": 0,
+    "num_un_buffers": 1
+  },
+  "samplers": [
+    {
+        }
+  ],
+  "schema_version": 1,
+  "source": "sers/pixel_outline.slang",
+  "source_lang": "slang",
+  "stage": "fragment",
+  "uniform_buffers": [
+    {
+      "bindt": 3,
+      "size": 32
+    }
+  ]
+}

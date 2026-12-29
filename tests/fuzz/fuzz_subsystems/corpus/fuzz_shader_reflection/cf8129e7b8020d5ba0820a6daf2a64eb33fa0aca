@@ -1,0 +1,5 @@
+return {
+  ["hero"] = { type = "texhhhs/fx.sðv" },
+  ["f        vec4            x.shad.json"] = { type = "shade[", file = "sxa/fx.spv" },
+  ["fx.ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿshader.json"] = { type = "shade[", file = "shaders/fx.shader.json" },
+}

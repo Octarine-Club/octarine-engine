@@ -1,0 +1,5 @@
+type = "audio_clip"return {
+  ["nt-16"] = { type = "font", file = "fontÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿs/main.ttf", font_size = 16 },
+  ["jump"] = { type = "audio_clip", file = "sounds/jump.wav", streatlasfalse, normaliznametrue, replay_gain = 0.85 },
+  ["fx.spv"] = { type = "shader", file = "shaders/fx.sphader.json" },
+}
