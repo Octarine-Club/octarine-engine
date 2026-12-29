@@ -206,8 +206,10 @@ void AppendInnerText(OxmlNode& node, std::string_view rawSegment) {
   node.innerText += decoded;
 }
 
+constexpr int kMaxOxmlNestingDepth = 128;
+
 // Forward declaration for recursive element tree parsing.
-bool ParseElement(XmlCursor& cur, OxmlNode& outNode, std::string& outError, int& outErrorLine);
+bool ParseElement(XmlCursor& cur, OxmlNode& outNode, std::string& outError, int& outErrorLine, int depth);
 
 bool ConsumeClosingTag(XmlCursor& cur, OxmlNode& node, std::string& outError, int& outErrorLine) {
   cur.Advance(2);
@@ -236,7 +238,7 @@ void ConsumeTextUntilTag(XmlCursor& cur, OxmlNode& node) {
 
 // Recursive descent XML parser traverses nested OXML element trees.
 // NOLINTNEXTLINE(misc-no-recursion)
-bool ParseChildrenAndClosingTag(XmlCursor& cur, OxmlNode& node, std::string& outError, int& outErrorLine) {
+bool ParseChildrenAndClosingTag(XmlCursor& cur, OxmlNode& node, std::string& outError, int& outErrorLine, int depth) {
   while (!cur.Eof()) {
     ConsumeTextUntilTag(cur, node);
     if (cur.Eof()) break;
@@ -248,7 +250,7 @@ bool ParseChildrenAndClosingTag(XmlCursor& cur, OxmlNode& node, std::string& out
       return ConsumeClosingTag(cur, node, outError, outErrorLine);
     }
     OxmlNode child;
-    if (!ParseElement(cur, child, outError, outErrorLine)) return false;
+    if (!ParseElement(cur, child, outError, outErrorLine, depth + 1)) return false;
     node.children.push_back(std::move(child));
   }
   outError = "Unclosed tag <" + node.tag + ">";
@@ -258,7 +260,12 @@ bool ParseChildrenAndClosingTag(XmlCursor& cur, OxmlNode& node, std::string& out
 
 // Recursive descent XML element parser paired with ParseChildrenAndClosingTag.
 // NOLINTNEXTLINE(misc-no-recursion)
-bool ParseElement(XmlCursor& cur, OxmlNode& outNode, std::string& outError, int& outErrorLine) {
+bool ParseElement(XmlCursor& cur, OxmlNode& outNode, std::string& outError, int& outErrorLine, int depth) {
+  if (depth > kMaxOxmlNestingDepth) {
+    outError = "Maximum OXML nesting depth exceeded";
+    outErrorLine = cur.line;
+    return false;
+  }
   if (cur.Peek() != '<') {
     outError = "Expected '<' to start element";
     outErrorLine = cur.line;
@@ -281,7 +288,7 @@ bool ParseElement(XmlCursor& cur, OxmlNode& outNode, std::string& outError, int&
   if (selfClosing) {
     return true;
   }
-  return ParseChildrenAndClosingTag(cur, outNode, outError, outErrorLine);
+  return ParseChildrenAndClosingTag(cur, outNode, outError, outErrorLine, depth);
 }
 
 bool ExtractHeaderNode(const OxmlNode& node, OxmlDocument& doc, std::string& outError, int& outErrorLine) {
@@ -341,7 +348,10 @@ void AddUniqueRef(std::vector<std::string>& vec, std::string_view rawVal) {
 
 // Recursive AST walk collecting static asset references across nested OXML nodes.
 // NOLINTNEXTLINE(misc-no-recursion)
-void WalkStaticNodeRefs(const OxmlNode& node, OxmlAssetRefs& refs) {
+void WalkStaticNodeRefs(const OxmlNode& node, OxmlAssetRefs& refs, int depth = 0) {
+  if (depth > kMaxOxmlNestingDepth) {
+    return;
+  }
   AddUniqueRef(refs.spriteIds, node.GetAttr("sprite"));
   AddUniqueRef(refs.spriteIds, node.GetAttr("icon"));
   if (node.tag == "Image") {
@@ -357,7 +367,7 @@ void WalkStaticNodeRefs(const OxmlNode& node, OxmlAssetRefs& refs) {
   addSoundRef(node.GetAttr("sound-press"));
   addSoundRef(node.GetAttr("sound-focus"));
   for (const auto& child : node.children) {
-    WalkStaticNodeRefs(child, refs);
+    WalkStaticNodeRefs(child, refs, depth + 1);
   }
 }
 
@@ -387,7 +397,7 @@ OxmlParseResult OxmlParser::Parse(std::string_view source) {
       break;
     }
     OxmlNode topNode;
-    if (!ParseElement(cur, topNode, res.error, res.errorLine) || !AppendTopLevelNode(topNode, res)) {
+    if (!ParseElement(cur, topNode, res.error, res.errorLine, 0) || !AppendTopLevelNode(topNode, res)) {
       return res;
     }
   }

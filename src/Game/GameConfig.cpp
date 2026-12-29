@@ -207,9 +207,21 @@ int GameConfig::GetBaseHeight() const {
 void GameConfig::SetBaseWidth(const int baseWidth) { base_width_ = baseWidth; }
 void GameConfig::SetBaseHeight(const int baseHeight) { base_height_ = baseHeight; }
 float GameConfig::GetMinAspectRatio() const { return min_aspect_ratio_; }
-void GameConfig::SetMinAspectRatio(const float minAspect) { min_aspect_ratio_ = std::max(0.0F, minAspect); }
+void GameConfig::SetMinAspectRatio(const float minAspect) {
+  if (!std::isfinite(minAspect)) {
+    Logger::Warn("MinAspectRatio must be finite; keeping current value.");
+    return;
+  }
+  min_aspect_ratio_ = std::max(0.0F, minAspect);
+}
 float GameConfig::GetMaxAspectRatio() const { return max_aspect_ratio_; }
-void GameConfig::SetMaxAspectRatio(const float maxAspect) { max_aspect_ratio_ = std::max(0.0F, maxAspect); }
+void GameConfig::SetMaxAspectRatio(const float maxAspect) {
+  if (!std::isfinite(maxAspect)) {
+    Logger::Warn("MaxAspectRatio must be finite; keeping current value.");
+    return;
+  }
+  max_aspect_ratio_ = std::max(0.0F, maxAspect);
+}
 
 int GameConfig::GetDefaultWidth() const { return default_width_ > 0 ? default_width_ : GetBaseWidth(); }
 
@@ -397,8 +409,8 @@ void GameConfig::SetDebugOverlayToggleKey(const std::string& keyName) {
 }
 
 void GameConfig::SetHotReloadPollSeconds(const float seconds) {
-  if (seconds <= 0.0F) {
-    Logger::Warn("HotReloadPollSeconds must be > 0; keeping current value.");
+  if (!std::isfinite(seconds) || seconds <= 0.0F) {
+    Logger::Warn("HotReloadPollSeconds must be finite and > 0; keeping current value.");
     return;
   }
   engine_options_.hotReloadPollSeconds = seconds;

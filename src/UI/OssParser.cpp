@@ -593,7 +593,7 @@ bool OssParser::ParseFloat(std::string_view str, float& outVal) {
   const std::string buf(s);
   char* endPtr = nullptr;
   const float val = std::strtof(buf.c_str(), &endPtr);
-  if (endPtr == buf.c_str() || *endPtr != '\0') {
+  if (endPtr == buf.c_str() || *endPtr != '\0' || !std::isfinite(val)) {
     return false;
   }
   outVal = val;
