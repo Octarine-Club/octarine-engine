@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <locale>
 #include <lua.hpp>
 #include <new>
 #include <sstream>
@@ -17,6 +18,7 @@
 
 #include "General/EnvVar.h"
 #include "General/Logger.h"
+#include "General/Utf8Path.h"
 
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
@@ -40,6 +42,7 @@ constexpr std::size_t kMaxTrackedThreads = 128U;
 constexpr std::size_t kTopSpikeCap = octarine::FrameAllocTracker::kTopSpikeCapacity;
 constexpr double kBytesPerKiB = 1024.0;
 
+#if !defined(OCTARINE_HAS_SANITIZER)
 [[nodiscard]] std::size_t PlatformAllocSize(void* ptr) noexcept {
   if (ptr == nullptr) {
     return 0U;
@@ -72,6 +75,12 @@ constexpr double kBytesPerKiB = 1024.0;
   return 0U;
 #endif
 }
+#endif  // !defined(OCTARINE_HAS_SANITIZER)
+
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)  // Structure padded due to alignas(64) ThreadAllocSlot cache-line alignment.
+#endif
 
 // 64-byte cache-line isolated per-thread monotonic counter slot.
 // Only the owning thread writes to a claimed slot (single-writer relaxed load/store, zero CAS
@@ -97,6 +106,10 @@ struct ThreadSlotPool {
   OverflowAllocSlot overflow{};
 };
 
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+
 ThreadSlotPool& GetSlotPool() noexcept {
   static constinit ThreadSlotPool pool{};
   return pool;
@@ -107,6 +120,20 @@ std::atomic<bool>& TrackingEnabledFlag() noexcept {
   return enabled;
 }
 
+// Reentrancy guard (trivial thread_local bool: no destructor, no __cxa_thread_atexit).
+bool& InAllocRecordFlag() noexcept {
+  thread_local bool inRecord = false;
+  return inRecord;
+}
+
+#if !defined(OCTARINE_HAS_SANITIZER)
+// Trivial thread_local tombstone set by ~ThreadSlotLease() so operator delete during static or
+// earlier-constructed thread_local teardown never touches the destroyed ThreadSlotLease object.
+bool& ThreadLeaseDestroyedFlag() noexcept {
+  thread_local bool destroyed = false;
+  return destroyed;
+}
+
 struct ThreadSlotLease {
   ThreadAllocSlot* slot = nullptr;
   bool initialized = false;
@@ -114,6 +141,7 @@ struct ThreadSlotLease {
   ThreadSlotLease() noexcept = default;
 
   ~ThreadSlotLease() noexcept {
+    ThreadLeaseDestroyedFlag() = true;
     if (slot != nullptr) {
       slot->inUse.store(false, std::memory_order_release);
       slot = nullptr;
@@ -140,16 +168,15 @@ struct ThreadSlotLease {
   }
 };
 
-// Reentrancy guard (trivial thread_local bool: no destructor, no __cxa_thread_atexit).
-bool& InAllocRecordFlag() noexcept {
-  thread_local bool inRecord = false;
-  return inRecord;
-}
-
 ThreadSlotLease& CurrentThreadLease() noexcept {
   thread_local ThreadSlotLease lease{};
   return lease;
 }
+
+[[nodiscard]] bool ShouldRecordCppAlloc() noexcept {
+  return TrackingEnabledFlag().load(std::memory_order_relaxed) && !InAllocRecordFlag();
+}
+#endif  // !defined(OCTARINE_HAS_SANITIZER)
 
 struct PauseTrackingGuard {
   bool prev = false;
@@ -161,18 +188,23 @@ struct PauseTrackingGuard {
   PauseTrackingGuard& operator=(PauseTrackingGuard&&) = delete;
 };
 
+#if !defined(OCTARINE_HAS_SANITIZER)
 void RecordCppAlloc(const std::size_t reportedBytes) noexcept {
-  if (!TrackingEnabledFlag().load(std::memory_order_relaxed) || InAllocRecordFlag()) {
+  if (!ShouldRecordCppAlloc()) {
     return;
   }
   InAllocRecordFlag() = true;
-  auto& lease = CurrentThreadLease();
-  lease.EnsureClaimed();
-  if (lease.slot != nullptr) {
-    const auto prevCount = lease.slot->allocCount.load(std::memory_order_relaxed);
-    lease.slot->allocCount.store(prevCount + 1U, std::memory_order_relaxed);
-    const auto prevBytes = lease.slot->allocBytes.load(std::memory_order_relaxed);
-    lease.slot->allocBytes.store(prevBytes + static_cast<std::uint64_t>(reportedBytes), std::memory_order_relaxed);
+  ThreadAllocSlot* slot = nullptr;
+  if (!ThreadLeaseDestroyedFlag()) {
+    auto& lease = CurrentThreadLease();
+    lease.EnsureClaimed();
+    slot = lease.slot;
+  }
+  if (slot != nullptr) {
+    const auto prevCount = slot->allocCount.load(std::memory_order_relaxed);
+    slot->allocCount.store(prevCount + 1U, std::memory_order_relaxed);
+    const auto prevBytes = slot->allocBytes.load(std::memory_order_relaxed);
+    slot->allocBytes.store(prevBytes + static_cast<std::uint64_t>(reportedBytes), std::memory_order_relaxed);
   } else {
     auto& overflow = GetSlotPool().overflow;
     overflow.allocCount.fetch_add(1U, std::memory_order_relaxed);
@@ -182,17 +214,21 @@ void RecordCppAlloc(const std::size_t reportedBytes) noexcept {
 }
 
 void RecordCppDealloc(const std::size_t reportedBytes) noexcept {
-  if (!TrackingEnabledFlag().load(std::memory_order_relaxed) || InAllocRecordFlag()) {
+  if (!ShouldRecordCppAlloc()) {
     return;
   }
   InAllocRecordFlag() = true;
-  auto& lease = CurrentThreadLease();
-  lease.EnsureClaimed();
-  if (lease.slot != nullptr) {
-    const auto prevCount = lease.slot->deallocCount.load(std::memory_order_relaxed);
-    lease.slot->deallocCount.store(prevCount + 1U, std::memory_order_relaxed);
-    const auto prevBytes = lease.slot->deallocBytes.load(std::memory_order_relaxed);
-    lease.slot->deallocBytes.store(prevBytes + static_cast<std::uint64_t>(reportedBytes), std::memory_order_relaxed);
+  ThreadAllocSlot* slot = nullptr;
+  if (!ThreadLeaseDestroyedFlag()) {
+    auto& lease = CurrentThreadLease();
+    lease.EnsureClaimed();
+    slot = lease.slot;
+  }
+  if (slot != nullptr) {
+    const auto prevCount = slot->deallocCount.load(std::memory_order_relaxed);
+    slot->deallocCount.store(prevCount + 1U, std::memory_order_relaxed);
+    const auto prevBytes = slot->deallocBytes.load(std::memory_order_relaxed);
+    slot->deallocBytes.store(prevBytes + static_cast<std::uint64_t>(reportedBytes), std::memory_order_relaxed);
   } else {
     auto& overflow = GetSlotPool().overflow;
     overflow.deallocCount.fetch_add(1U, std::memory_order_relaxed);
@@ -200,6 +236,7 @@ void RecordCppDealloc(const std::size_t reportedBytes) noexcept {
   }
   InAllocRecordFlag() = false;
 }
+#endif  // !defined(OCTARINE_HAS_SANITIZER)
 
 struct MergedCppCounters {
   std::uint64_t allocCount = 0U;
@@ -420,6 +457,9 @@ void ImplInstallLuaHook(lua_State* lua) noexcept {
     return;
   }
   auto& st = GetLuaHookState();
+  if (st.lua != nullptr && st.lua != lua) {
+    return;
+  }
   void* curUd = nullptr;
   const lua_Alloc curFn = lua_getallocf(lua, &curUd);
   if (curFn == nullptr || (curFn == &TrackingLuaAlloc && curUd == &st)) {
@@ -441,9 +481,10 @@ void ImplUninstallLuaHook(lua_State* lua) noexcept {
   }
   void* curUd = nullptr;
   const lua_Alloc curFn = lua_getallocf(lua, &curUd);
-  if (curFn == &TrackingLuaAlloc && curUd == &st) {
-    lua_setallocf(lua, st.origFn, st.origUd);
+  if (curFn != &TrackingLuaAlloc || curUd != &st) {
+    return;
   }
+  lua_setallocf(lua, st.origFn, st.origUd);
   st.lua = nullptr;
   st.origFn = nullptr;
   st.origUd = nullptr;
@@ -561,6 +602,7 @@ std::string ImplFormatSummary() {
   const auto s = ImplGetSummary();
   const auto spikes = ImplGetTopSpikeFrames();
   std::ostringstream os;
+  os.imbue(std::locale::classic());
   os << std::fixed << std::setprecision(2);
   os << "FrameAllocTracker: frames=" << s.totalFrames << " (steady=" << s.steadyFrames
      << ", warmup_skipped=" << s.warmupFramesSkipped << ")"
@@ -582,6 +624,7 @@ std::string ImplToJsonString() {
   const auto spikes = ImplGetTopSpikeFrames();
 
   std::ostringstream os;
+  os.imbue(std::locale::classic());
   os << std::fixed << std::setprecision(3);
   os << "{\n";
   os << "  \"summary\": {\n";
@@ -630,7 +673,7 @@ bool ImplDumpJson(const std::string_view path) {
     return false;
   }
   std::error_code ec;
-  const std::filesystem::path fsPath(path);
+  const std::filesystem::path fsPath = octarine::Utf8Path(path);
   if (fsPath.has_parent_path()) {
     std::filesystem::create_directories(fsPath.parent_path(), ec);
   }
@@ -696,7 +739,7 @@ const FrameAllocHooksRegistrar kFrameAllocHooksRegistrar{};
 [[nodiscard]] void* AllocUnalignedNoThrow(const std::size_t size) noexcept {
   const std::size_t allocSize = (size == 0U) ? 1U : size;
   void* ptr = std::malloc(allocSize);
-  if (ptr != nullptr) {
+  if (ptr != nullptr && ShouldRecordCppAlloc()) {
     const std::size_t actual = PlatformAllocSize(ptr);
     RecordCppAlloc(actual > 0U ? actual : allocSize);
   }
@@ -732,7 +775,7 @@ const FrameAllocHooksRegistrar kFrameAllocHooksRegistrar{};
     ptr = nullptr;
   }
 #endif
-  if (ptr != nullptr) {
+  if (ptr != nullptr && ShouldRecordCppAlloc()) {
     const std::size_t actual = PlatformAlignedAllocSize(ptr, effectiveAlign);
     RecordCppAlloc(actual > 0U ? actual : allocSize);
   }
@@ -756,8 +799,10 @@ void FreeUnaligned(void* ptr, const std::size_t hintSize) noexcept {
   if (ptr == nullptr) {
     return;
   }
-  const std::size_t actual = PlatformAllocSize(ptr);
-  RecordCppDealloc(actual > 0U ? actual : hintSize);
+  if (ShouldRecordCppAlloc()) {
+    const std::size_t actual = PlatformAllocSize(ptr);
+    RecordCppDealloc(actual > 0U ? actual : hintSize);
+  }
   std::free(ptr);
 }
 
@@ -765,10 +810,12 @@ void FreeAligned(void* ptr, const std::size_t hintSize, const std::size_t rawAli
   if (ptr == nullptr) {
     return;
   }
-  const std::size_t minAlign = std::max(rawAlign, sizeof(void*));
-  const std::size_t effectiveAlign = std::has_single_bit(minAlign) ? minAlign : std::bit_ceil(minAlign);
-  const std::size_t actual = PlatformAlignedAllocSize(ptr, effectiveAlign);
-  RecordCppDealloc(actual > 0U ? actual : hintSize);
+  if (ShouldRecordCppAlloc()) {
+    const std::size_t minAlign = std::max(rawAlign, sizeof(void*));
+    const std::size_t effectiveAlign = std::has_single_bit(minAlign) ? minAlign : std::bit_ceil(minAlign);
+    const std::size_t actual = PlatformAlignedAllocSize(ptr, effectiveAlign);
+    RecordCppDealloc(actual > 0U ? actual : hintSize);
+  }
 #if defined(_WIN32)
   _aligned_free(ptr);
 #else

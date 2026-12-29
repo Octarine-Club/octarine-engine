@@ -7,16 +7,19 @@
 #include <string>
 #include <string_view>
 
+#include "Engine/EngineRuntime.h"
 #include "Engine/GameModuleHooks.h"
 #include "Game/EngineOptions.h"
 #include "Game/Game.h"
 #include "General/Logger.h"
+#include "General/TraceRecorder.h"
 
 namespace {
 struct StartupCliArgs {
   std::string gamePath{};
   std::string startupMode{};
   std::string scriptsDir{};
+  std::string traceOutPath{};
   bool useManifest = false;
   bool headless = false;
   bool devMode = false;
@@ -95,6 +98,24 @@ bool TryConsumeValueFlag(const std::string& currentArg, const int argc, char* ar
     out.scriptsDir = argv[++idx];
     Logger::Info("Scripts override dir set to: " + out.scriptsDir);
     return true;
+  }
+  if (currentArg == "--trace-out") {
+#ifdef OCTARINE_SHIPPED
+    (void)argv;
+    (void)out;
+    Logger::Warn("--trace-out is stripped from shipped builds; ignoring.");
+    if (idx + 1 < argc) ++idx;
+    return true;
+#else
+    if (idx + 1 >= argc) {
+      Logger::Error("Error: --trace-out flag requires an output path argument.");
+      outError = true;
+      return true;
+    }
+    out.traceOutPath = argv[++idx];
+    Logger::Info("Trace output path set to: " + out.traceOutPath);
+    return true;
+#endif
   }
   return false;
 }
@@ -389,6 +410,20 @@ int RunMain(const int argc, char* argv[]) {
   }
 #endif
 
+#if defined(OCTARINE_PROFILING) && !defined(OCTARINE_SHIPPED)
+  if (cli.traceOutPath.empty()) {
+    cli.traceOutPath = ReadEnvVar("OCTARINE_TRACE_OUT");
+  }
+  if (!cli.traceOutPath.empty()) {
+    OCT_TRACE_BEGIN_SESSION();
+    OCT_TRACE_SET_THREAD_NAME("Main");
+  }
+#elif !defined(OCTARINE_SHIPPED)
+  if (!cli.traceOutPath.empty()) {
+    Logger::Warn("--trace-out requires a profiling build (OCTARINE_ENABLE_PROFILING=ON); ignoring.");
+  }
+#endif
+
   Game game{};
   ApplyCliOptionsToGame(game, cli);
 
@@ -402,6 +437,17 @@ int RunMain(const int argc, char* argv[]) {
   const std::string fatalDetail = game.FatalErrorDetail();
   const std::string logPath = Logger::GetLogFilePath();
   game.Destroy();
+
+#ifdef OCTARINE_PROFILING
+  if (!cli.traceOutPath.empty()) {
+    OCT_TRACE_END_SESSION();
+    if (OCT_TRACE_DUMP_JSON(cli.traceOutPath)) {
+      Logger::Info("TraceRecorder: wrote Chrome Trace JSON to " + cli.traceOutPath);
+    } else {
+      Logger::Warn("TraceRecorder: failed to write Chrome Trace JSON to " + cli.traceOutPath);
+    }
+  }
+#endif
 
   return FinalizeMainExit(cli, alreadyRunning, runOk, fatalTitle, fatalDetail, logPath);
 }

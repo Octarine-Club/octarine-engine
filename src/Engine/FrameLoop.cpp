@@ -34,7 +34,11 @@
 #include "Game/UserSettings.h"
 #include "General/DiagnosticBundle.h"
 #include "General/FileSandbox.h"
+#include "General/FrameAllocTracker.h"
 #include "General/Logger.h"
+#ifdef OCTARINE_PROFILING
+#include "General/LuaProfiler.h"
+#endif
 #include "General/PerfUtils.h"
 #include "General/Utf8Path.h"
 #include "Lua/HotReload/ParticleEffectHotReload.h"
@@ -106,27 +110,57 @@ void SyncLuaWindowGlobals(sol::state* lua, const int w, const int h) {
   (*lua)["game_window_height"] = h;
 }
 
+bool TryApplySimulatedViewport([[maybe_unused]] Registry* registry, [[maybe_unused]] GameConfig& gameConfig,
+                               [[maybe_unused]] int& simW, [[maybe_unused]] int& simH) {
+#ifndef OCTARINE_SHIPPED
+  if (registry == nullptr) {
+    return false;
+  }
+  const auto* previewer = registry->TryGet<UIPreviewer>();
+  if (previewer == nullptr || !previewer->HasSimulatedViewport()) {
+    return false;
+  }
+  simW = previewer->SimulatedWidth();
+  simH = previewer->SimulatedHeight();
+  gameConfig.windowWidth = simW;
+  gameConfig.windowHeight = simH;
+  return true;
+#else
+  return false;
+#endif
+}
+
+void SyncLogicalSceneSize(Renderer& renderer, GameConfig& gameConfig, sol::state* lua, const int logicalW,
+                          const int logicalH) {
+  if (logicalW == gameConfig.windowWidth && logicalH == gameConfig.windowHeight &&
+      renderer.GetLogicalWidth() == logicalW && renderer.GetLogicalHeight() == logicalH) {
+    return;
+  }
+  gameConfig.windowWidth = logicalW;
+  gameConfig.windowHeight = logicalH;
+  renderer.SetLogicalSize(logicalW, logicalH);
+  SyncLuaWindowGlobals(lua, logicalW, logicalH);
+}
+
+bool ResolveOutputPixelSize(SDL_Renderer* sdlRenderer, const int offscreenW, const int offscreenH, int& outPixelW,
+                            int& outPixelH) {
+  if (offscreenW > 0 && offscreenH > 0) {
+    outPixelW = offscreenW;
+    outPixelH = offscreenH;
+    return true;
+  }
+  return SDL_GetRenderOutputSize(sdlRenderer, &outPixelW, &outPixelH) && outPixelW > 0 && outPixelH > 0;
+}
+
 std::optional<SDL_FRect> PrepareSceneTargetForWindow(Renderer& renderer, SDL_Renderer* sdlRenderer,
                                                      GameConfig& gameConfig, sol::state* lua,
                                                      [[maybe_unused]] Registry* registry,
                                                      const bool isHeadlessOrCapture, const int offscreenW = 0,
                                                      const int offscreenH = 0) {
   if (sdlRenderer == nullptr) return std::nullopt;
-  bool hasSimViewport = false;
   int simW = 0;
   int simH = 0;
-#ifndef OCTARINE_SHIPPED
-  if (registry != nullptr) {
-    if (const auto* previewer = registry->TryGet<UIPreviewer>();
-        previewer != nullptr && previewer->HasSimulatedViewport()) {
-      hasSimViewport = true;
-      simW = previewer->SimulatedWidth();
-      simH = previewer->SimulatedHeight();
-      gameConfig.windowWidth = simW;
-      gameConfig.windowHeight = simH;
-    }
-  }
-#endif
+  const bool hasSimViewport = TryApplySimulatedViewport(registry, gameConfig, simW, simH);
 
   if (isHeadlessOrCapture) {
     const int targetW = std::max(1, gameConfig.windowWidth);
@@ -138,12 +172,10 @@ std::optional<SDL_FRect> PrepareSceneTargetForWindow(Renderer& renderer, SDL_Ren
     renderer.EnsureSceneTargetSize(sdlRenderer, targetW, targetH);
     return std::nullopt;
   }
-  int outPixelW = offscreenW;
-  int outPixelH = offscreenH;
-  if (outPixelW <= 0 || outPixelH <= 0) {
-    if (!SDL_GetRenderOutputSize(sdlRenderer, &outPixelW, &outPixelH) || outPixelW <= 0 || outPixelH <= 0) {
-      return std::nullopt;
-    }
+  int outPixelW = 0;
+  int outPixelH = 0;
+  if (!ResolveOutputPixelSize(sdlRenderer, offscreenW, offscreenH, outPixelW, outPixelH)) {
+    return std::nullopt;
   }
 
   const auto& opts = gameConfig.GetEngineOptions();
@@ -152,14 +184,7 @@ std::optional<SDL_FRect> PrepareSceneTargetForWindow(Renderer& renderer, SDL_Ren
                      : Renderer::ComputeLogicalSceneSize(
                            gameConfig.GetBaseWidth(), gameConfig.GetBaseHeight(), outPixelW, outPixelH,
                            opts.presentationMode, gameConfig.GetMinAspectRatio(), gameConfig.GetMaxAspectRatio());
-
-  if (logicalW != gameConfig.windowWidth || logicalH != gameConfig.windowHeight ||
-      renderer.GetLogicalWidth() != logicalW || renderer.GetLogicalHeight() != logicalH) {
-    gameConfig.windowWidth = logicalW;
-    gameConfig.windowHeight = logicalH;
-    renderer.SetLogicalSize(logicalW, logicalH);
-    SyncLuaWindowGlobals(lua, logicalW, logicalH);
-  }
+  SyncLogicalSceneSize(renderer, gameConfig, lua, logicalW, logicalH);
 
   const PresentationMode framingMode = ResolveFramingModeForPreview(gameConfig, registry);
   const SDL_FRect compositeRect = Renderer::ComputeCompositeRect(gameConfig.windowWidth, gameConfig.windowHeight,
@@ -419,7 +444,8 @@ void FrameLoop::SyncSceneTargetAndScale(GameConfig& config) {
 #else
   constexpr bool pendingCap = false;
 #endif
-  const bool isHeadlessOrCapture = IsHeadlessRuntime() || !capture_path_.empty() || pendingCap;
+  const bool isHeadlessOrCapture =
+      !runtime_->IsGpuOffscreen() && (IsHeadlessRuntime() || !capture_path_.empty() || pendingCap);
   PrepareSceneTargetForWindow(*renderer_, runtime_->SdlRenderer(), config, &lua_, registry_, isHeadlessOrCapture,
                               runtime_->OffscreenWidth(), runtime_->OffscreenHeight());
   if (auto* ctx = registry_->TryGet<EngineContext>()) {
@@ -453,6 +479,10 @@ void FrameLoop::Begin() {
     }
     SDL_free(gamepads);
   }
+#ifdef OCTARINE_ALLOC_TRACKING
+  octarine::FrameAllocTracker::ConfigureFromEnv();
+  octarine::FrameAllocTracker::InstallLuaHook(lua_.lua_state());
+#endif
 }
 
 #if defined(OCTARINE_WITH_IMGUI) && !defined(OCTARINE_SHIPPED)
@@ -1387,10 +1417,37 @@ void FrameLoop::FinalizeFrameInput(const EngineOptions& options, InputSystem* in
   }
 }
 
+void FrameLoop::CloseProfilingFrameIfOpen([[maybe_unused]] const float fallbackDeltaTime) {
+#ifdef OCTARINE_PROFILING
+  if (lua_profiler_frame_open_) {
+    lua_profiler_frame_open_ = false;
+    octarine::LuaProfiler::Instance().EndFrame(lua_.lua_state());
+  }
+#endif
+#ifdef OCTARINE_ALLOC_TRACKING
+  if (alloc_trace_frame_open_) {
+    alloc_trace_frame_open_ = false;
+    const Uint64 nowNs = SDL_GetTicksNS();
+    const double frameMs = (alloc_trace_start_ns_ > 0U && nowNs >= alloc_trace_start_ns_)
+                               ? (static_cast<double>(nowNs - alloc_trace_start_ns_) * 1e-6)
+                               : (static_cast<double>(fallbackDeltaTime) * 1000.0);
+    octarine::FrameAllocTracker::EndFrame(frameMs, lua_.lua_state());
+  }
+#endif
+}
+
 int FrameLoop::Update(const float deltaTime) {
+  CloseProfilingFrameIfOpen(last_frame_dt_);
+#ifdef OCTARINE_ALLOC_TRACKING
+  alloc_trace_start_ns_ = SDL_GetTicksNS();
+  alloc_trace_frame_open_ = true;
+  octarine::FrameAllocTracker::BeginFrame(alloc_trace_frame_++);
+#endif
 #ifdef OCTARINE_PROFILING
   PerfUtils::ProfilingAccumulator::Clear();
   PerfUtils::PerfCounters::ResetValues();
+  octarine::LuaProfiler::Instance().BeginFrame(lua_.lua_state());
+  lua_profiler_frame_open_ = true;
 #endif
   PROFILE_NAMED_SCOPE("Game::Update (total)");
 
@@ -1429,6 +1486,9 @@ int FrameLoop::Update(const float deltaTime) {
   PrepareFrameContext(options, clampedFrameDt);
   PollHotReload(options, clampedFrameDt);
 
+  if (registry_ != nullptr) {
+    registry_->BeginFrameSystemTimings();
+  }
   const int stepsExecuted = ExecuteSimulationSteps(clampedFrameDt, options, inputSystem);
   PublishTimingState();
   FinalizeFrameInput(options, inputSystem, stepsExecuted);
@@ -1572,13 +1632,21 @@ bool ReadBoolEnvNoexcept(const char* name) noexcept {
 }
 
 bool IsGpuSyncTimingEnabled() noexcept {
+#ifdef OCTARINE_SHIPPED
+  return false;
+#else
   static const bool kEnabled = ReadBoolEnvNoexcept("OCTARINE_GPU_SYNC_TIMING");
   return kEnabled;
+#endif
 }
 
 bool IsProfileRenderQueueEnabled() noexcept {
+#ifdef OCTARINE_SHIPPED
+  return false;
+#else
   static const bool kEnabled = ReadBoolEnvNoexcept("OCTARINE_PROFILE_RENDER_QUEUE");
   return kEnabled;
+#endif
 }
 
 void PublishRenderQueueStatsCounters(const RenderQueueStats& rqStats) {
@@ -1674,6 +1742,88 @@ void PublishRenderTimingSnapshot(Registry* registry, const bool collectTiming, c
 }
 }  // namespace
 
+void FrameLoop::RenderHeadlessFrame(RenderQueue& renderQueue, [[maybe_unused]] const float deltaTime,
+                                    const bool collectRenderTiming, const Uint64 renderStartNs) {
+  double sortMs = 0.0;
+#ifdef OCTARINE_PROFILING
+  if (IsProfileRenderQueueEnabled()) {
+    const Uint64 sortStartNs = SDL_GetTicksNS();
+    {
+      PerfUtils::ScopedTimer sortTimer("Render: Sort");
+      renderQueue.Sort();
+    }
+    sortMs = static_cast<double>(SDL_GetTicksNS() - sortStartNs) * 1e-6;
+    const auto rqStats = AnalyzeRenderQueue(renderQueue, renderer_->GetRenderScale());
+    PublishRenderQueueStatsCounters(rqStats);
+  }
+  PublishParticleCounters(registry_);
+  PublishTextTexCountersOnly(registry_);
+#endif
+  CapturePendingSafeScreenshots(false);
+  DispatchCompletedSafeScreenshots();
+  PROFILE_COUNTERS_REPORT();
+  renderQueue.Clear();
+  CheckHeadlessCapture();
+  PublishRenderTimingSnapshot(registry_, collectRenderTiming, sortMs, 0.0, renderStartNs);
+  CloseProfilingFrameIfOpen(deltaTime);
+}
+
+void FrameLoop::CompositeCurrentScene(const GameConfig& gameConfig, const std::optional<SDL_FRect>& compositeRect,
+                                      const std::string& pendingPanelCapture,
+                                      [[maybe_unused]] const bool isGpuOffscreen) {
+  PROFILE_NAMED_SCOPE("Render: Composite");
+#ifndef OCTARINE_SHIPPED
+  if (isGpuOffscreen) {
+    FinishPendingPanelCapture(renderer_, runtime_->SdlRenderer(), registry_, pendingPanelCapture);
+    CapturePendingSafeScreenshots(true);
+    static_cast<void>(renderer_->CompositeSceneOffscreen(runtime_->SdlRenderer()));
+    return;
+  }
+#endif
+  const bool clearBackbuffer = ShouldClearBackbuffer(runtime_->SdlRenderer(), gameConfig, compositeRect);
+  renderer_->EndScene(runtime_->SdlRenderer(), clearBackbuffer);
+  FinishPendingPanelCapture(renderer_, runtime_->SdlRenderer(), registry_, pendingPanelCapture);
+  CapturePendingSafeScreenshots(true);
+  UpdateViewportInfo(gameConfig.GetEngineOptions().showDebugGUI);
+  CompositeSceneToTarget(renderer_, runtime_->SdlRenderer(), registry_, compositeRect);
+}
+
+void FrameLoop::RenderScenePasses(RenderQueue& renderQueue, const GameConfig& gameConfig,
+                                  const bool collectRenderTiming, double& outSortMs, double& outDrawMs) {
+#ifdef OCTARINE_PROFILING
+  if (auto* materials = registry_->TryGet<MaterialRegistry>()) {
+    materials->ResetFrameStats();
+  }
+#endif
+  renderer_->BeginScene(runtime_->SdlRenderer());
+
+  const Uint64 sortStartNs = collectRenderTiming ? SDL_GetTicksNS() : 0U;
+  {
+    PROFILE_NAMED_SCOPE("Render: Sort");
+    renderQueue.Sort();
+  }
+  if (collectRenderTiming) {
+    outSortMs = static_cast<double>(SDL_GetTicksNS() - sortStartNs) * 1e-6;
+  }
+#ifdef OCTARINE_PROFILING
+  const auto rqStats = AnalyzeRenderQueue(renderQueue, renderer_->GetRenderScale());
+  PublishRenderQueueStatsCounters(rqStats);
+#endif
+
+  const Uint64 drawStartNs = collectRenderTiming ? SDL_GetTicksNS() : 0U;
+  {
+    PROFILE_NAMED_SCOPE("Render: Draw");
+    renderer_->DrawQueue(renderQueue, runtime_->SdlRenderer());
+  }
+  if (collectRenderTiming) {
+    outDrawMs = static_cast<double>(SDL_GetTicksNS() - drawStartNs) * 1e-6;
+  }
+
+  if (gameConfig.GetEngineOptions().drawColliders) {
+    draw_collider_system_.Draw(registry_);
+  }
+}
+
 void FrameLoop::Render(const float deltaTime) {
   PROFILE_NAMED_SCOPE("Game::Render (total)");
 #ifdef OCTARINE_PROFILING
@@ -1702,90 +1852,21 @@ void FrameLoop::Render(const float deltaTime) {
   const bool isGpuOffscreen = (runtime_ != nullptr && runtime_->IsGpuOffscreen());
   const bool isHeadless = !isGpuOffscreen && (game_->IsHeadless() || gameConfig.GetEngineOptions().headless);
   if (isHeadless && !captureRequested) {
-#ifdef OCTARINE_PROFILING
-    if (IsProfileRenderQueueEnabled()) {
-      const Uint64 sortStartNs = SDL_GetTicksNS();
-      {
-        PerfUtils::ScopedTimer sortTimer("Render: Sort");
-        renderQueue.Sort();
-      }
-      sortMs = static_cast<double>(SDL_GetTicksNS() - sortStartNs) * 1e-6;
-      const auto rqStats = AnalyzeRenderQueue(renderQueue, renderer_->GetRenderScale());
-      PublishRenderQueueStatsCounters(rqStats);
-    }
-    PublishParticleCounters(registry_);
-    PublishTextTexCountersOnly(registry_);
-#endif
-    CapturePendingSafeScreenshots(false);
-    DispatchCompletedSafeScreenshots();
-    PROFILE_COUNTERS_REPORT();
-    renderQueue.Clear();
-    CheckHeadlessCapture();
-    PublishRenderTimingSnapshot(registry_, collectRenderTiming, sortMs, drawMs, renderStartNs);
+    RenderHeadlessFrame(renderQueue, deltaTime, collectRenderTiming, renderStartNs);
     return;
   }
 
-  const auto compositeRect = PrepareSceneTargetForWindow(
-      *renderer_, runtime_->SdlRenderer(), gameConfig, &lua_, registry_,
-      !isGpuOffscreen && (isHeadless || !capture_path_.empty() || !pendingPanelCapture.empty() || forceCaptureRender),
-      runtime_->OffscreenWidth(), runtime_->OffscreenHeight());
+  const auto compositeRect = PrepareSceneTargetForWindow(*renderer_, runtime_->SdlRenderer(), gameConfig, &lua_,
+                                                         registry_, !isGpuOffscreen && (isHeadless || captureRequested),
+                                                         runtime_->OffscreenWidth(), runtime_->OffscreenHeight());
   if (auto* ctx = registry_->TryGet<EngineContext>()) {
     ctx->sceneRenderScale = renderer_->GetRenderScale();
     ctx->sceneRenderScaleX = renderer_->GetRenderScaleX();
     ctx->sceneRenderScaleY = renderer_->GetRenderScaleY();
   }
 
-#ifdef OCTARINE_PROFILING
-  if (auto* materials = registry_->TryGet<MaterialRegistry>()) {
-    materials->ResetFrameStats();
-  }
-#endif
-  renderer_->BeginScene(runtime_->SdlRenderer());
-
-  const Uint64 sortStartNs = collectRenderTiming ? SDL_GetTicksNS() : 0U;
-  {
-    PROFILE_NAMED_SCOPE("Render: Sort");
-    renderQueue.Sort();
-  }
-  if (collectRenderTiming) {
-    sortMs = static_cast<double>(SDL_GetTicksNS() - sortStartNs) * 1e-6;
-  }
-#ifdef OCTARINE_PROFILING
-  const auto rqStats = AnalyzeRenderQueue(renderQueue, renderer_->GetRenderScale());
-  PublishRenderQueueStatsCounters(rqStats);
-#endif
-
-  const Uint64 drawStartNs = collectRenderTiming ? SDL_GetTicksNS() : 0U;
-  {
-    PROFILE_NAMED_SCOPE("Render: Draw");
-    renderer_->DrawQueue(renderQueue, runtime_->SdlRenderer());
-  }
-  if (collectRenderTiming) {
-    drawMs = static_cast<double>(SDL_GetTicksNS() - drawStartNs) * 1e-6;
-  }
-
-  if (gameConfig.GetEngineOptions().drawColliders) {
-    draw_collider_system_.Draw(registry_);
-  }
-
-  {
-    PROFILE_NAMED_SCOPE("Render: Composite");
-#ifndef OCTARINE_SHIPPED
-    if (isGpuOffscreen) {
-      FinishPendingPanelCapture(renderer_, runtime_->SdlRenderer(), registry_, pendingPanelCapture);
-      CapturePendingSafeScreenshots(true);
-      static_cast<void>(renderer_->CompositeSceneOffscreen(runtime_->SdlRenderer()));
-    } else
-#endif
-    {
-      const bool clearBackbuffer = ShouldClearBackbuffer(runtime_->SdlRenderer(), gameConfig, compositeRect);
-      renderer_->EndScene(runtime_->SdlRenderer(), clearBackbuffer);
-      FinishPendingPanelCapture(renderer_, runtime_->SdlRenderer(), registry_, pendingPanelCapture);
-      CapturePendingSafeScreenshots(true);
-      UpdateViewportInfo(gameConfig.GetEngineOptions().showDebugGUI);
-      CompositeSceneToTarget(renderer_, runtime_->SdlRenderer(), registry_, compositeRect);
-    }
-  }
+  RenderScenePasses(renderQueue, gameConfig, collectRenderTiming, sortMs, drawMs);
+  CompositeCurrentScene(gameConfig, compositeRect, pendingPanelCapture, isGpuOffscreen);
 
   if (!isGpuOffscreen && !game_->IsBenchMode()) {
 #ifdef OCTARINE_WITH_IMGUI
@@ -1810,6 +1891,7 @@ void FrameLoop::Render(const float deltaTime) {
 
   CheckHeadlessCapture();
   PublishRenderTimingSnapshot(registry_, collectRenderTiming, sortMs, drawMs, renderStartNs);
+  CloseProfilingFrameIfOpen(deltaTime);
 }
 
 float FrameLoop::WaitTime() {

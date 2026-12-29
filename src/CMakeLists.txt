@@ -103,10 +103,13 @@ set(OCTARINE_CORE_SOURCES
         General/FileSandbox.cpp
         General/FileWatcher.cpp
         General/LuaEscape.cpp
+        General/LuaProfiler.cpp
+        General/MemoryReport.cpp
         General/PerformanceTracker.cpp
         General/SaveEnvelope.cpp
         General/SaveStore.cpp
         General/SystemMemory.cpp
+        General/TraceRecorder.cpp
         Debug/DebugMenuRegistry.cpp
         Debug/DebugShortcut.cpp
         Debug/SystemProfilerTracker.cpp
@@ -125,6 +128,7 @@ endif ()
 octarine_library(octarine_core ${OCTARINE_CORE_SOURCES})
 target_link_libraries(octarine_core PUBLIC
         glm::glm
+        nlohmann_json::nlohmann_json
         SDL3::SDL3
         sol2::sol2
         ${LUA_LIBRARIES}

@@ -194,6 +194,9 @@ class Game : public LuaBindingContext {
   // Size + create the window and the off-screen scene target. Returns false (→ Initialize aborts)
   // on window or render-target creation failure.
   [[nodiscard]] bool CreateWindowAndScene(bool projectLoaded);
+#ifndef OCTARINE_SHIPPED
+  [[nodiscard]] bool CreateOffscreenGpuScene(bool projectLoaded, GameConfig& gameConfig);
+#endif
   void InstallDiagnosticsForSession(const std::string& saveDataPath, const GameConfig& gameConfig);
   void ApplyRuntimeOverrides(GameConfig& gameConfig) const;
   void ReleaseRendererAndRegistryResources();

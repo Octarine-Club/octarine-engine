@@ -49,7 +49,12 @@
 #include "Game/GameConfig.h"
 #include "Game/UserSettings.h"
 #include "General/CrashHandler.h"
+#include "General/FrameAllocTracker.h"
 #include "General/Logger.h"
+#include "General/LuaGcConfig.h"
+#ifdef OCTARINE_PROFILING
+#include "General/LuaProfiler.h"
+#endif
 #include "General/PerfUtils.h"
 #include "General/Rect.h"
 #include "General/SaveStore.h"
@@ -173,7 +178,7 @@ Game::Game() {
   // Generational GC collects the short-lived objects that dominate game-loop Lua allocations
   // (per-frame script tables, vectors, closures) cheaply in minor cycles, reserving full sweeps
   // for objects that actually survive. This reduces the p99 frame spikes caused by GC pauses.
-  lua_gc(lua.lua_state(), LUA_GCGEN);
+  octarine::ConfigureLuaGcFromEnv(lua.lua_state());
   Logger::Info("Game Constructor called.");
 }
 
@@ -765,41 +770,47 @@ void ApplyPostWindowCreationSettings(Registry& registry, const GameConfig& gameC
 }
 }  // namespace
 
+#ifndef OCTARINE_SHIPPED
+bool Game::CreateOffscreenGpuScene(const bool projectLoaded, GameConfig& gameConfig) {
+  const int targetW = (gpu_offscreen_width_ > 0)
+                          ? gpu_offscreen_width_
+                          : (projectLoaded ? gameConfig.GetDefaultWidth() : Constants::kDefaultWindowWidth);
+  const int targetH = (gpu_offscreen_height_ > 0)
+                          ? gpu_offscreen_height_
+                          : (projectLoaded ? gameConfig.GetDefaultHeight() : Constants::kDefaultWindowHeight);
+  if (!runtime_.CreateOffscreenGpuRenderer(targetW, targetH)) {
+    SetFatalErrorMessage("Graphics Initialization Error",
+                         "Failed to create the offscreen SDL_GPU device or renderer. Please check your graphics "
+                         "drivers.");
+    return false;
+  }
+  const auto& opts = gameConfig.GetEngineOptions();
+  const auto [logicalW, logicalH] = Renderer::ComputeLogicalSceneSize(
+      gameConfig.windowWidth, gameConfig.windowHeight, targetW, targetH, opts.presentationMode,
+      gameConfig.GetMinAspectRatio(), gameConfig.GetMaxAspectRatio());
+  gameConfig.windowWidth = logicalW;
+  gameConfig.windowHeight = logicalH;
+  const SDL_FRect compositeRect =
+      Renderer::ComputeCompositeRect(logicalW, logicalH, targetW, targetH, opts.presentationMode);
+  const int scenePixelW = std::max(1, static_cast<int>(std::lround(compositeRect.w)));
+  const int scenePixelH = std::max(1, static_cast<int>(std::lround(compositeRect.h)));
+  if (!renderer_->CreateScene(runtime_.SdlRenderer(), logicalW, logicalH) ||
+      !renderer_->EnsureSceneTargetSize(runtime_.SdlRenderer(), scenePixelW, scenePixelH)) {
+    SetFatalErrorMessage("Graphics Initialization Error",
+                         "Failed to allocate the off-screen scene render target. Your GPU may be out of memory.");
+    return false;
+  }
+  return true;
+}
+#endif
+
 bool Game::CreateWindowAndScene(bool projectLoaded) {
   auto& gameConfig = registry_->Get<GameConfig>();
   gameConfig.windowWidth = projectLoaded ? gameConfig.GetBaseWidth() : Constants::kDefaultWindowWidth;
   gameConfig.windowHeight = projectLoaded ? gameConfig.GetBaseHeight() : Constants::kDefaultWindowHeight;
 #ifndef OCTARINE_SHIPPED
   if (gpu_offscreen_) {
-    const int targetW = (gpu_offscreen_width_ > 0)
-                            ? gpu_offscreen_width_
-                            : (projectLoaded ? gameConfig.GetDefaultWidth() : Constants::kDefaultWindowWidth);
-    const int targetH = (gpu_offscreen_height_ > 0)
-                            ? gpu_offscreen_height_
-                            : (projectLoaded ? gameConfig.GetDefaultHeight() : Constants::kDefaultWindowHeight);
-    if (!runtime_.CreateOffscreenGpuRenderer(targetW, targetH)) {
-      SetFatalErrorMessage("Graphics Initialization Error",
-                           "Failed to create the offscreen SDL_GPU device or renderer. Please check your graphics "
-                           "drivers.");
-      return false;
-    }
-    const auto& opts = gameConfig.GetEngineOptions();
-    const auto [logicalW, logicalH] = Renderer::ComputeLogicalSceneSize(
-        gameConfig.windowWidth, gameConfig.windowHeight, targetW, targetH, opts.presentationMode,
-        gameConfig.GetMinAspectRatio(), gameConfig.GetMaxAspectRatio());
-    gameConfig.windowWidth = logicalW;
-    gameConfig.windowHeight = logicalH;
-    const SDL_FRect compositeRect =
-        Renderer::ComputeCompositeRect(logicalW, logicalH, targetW, targetH, opts.presentationMode);
-    const int scenePixelW = std::max(1, static_cast<int>(std::lround(compositeRect.w)));
-    const int scenePixelH = std::max(1, static_cast<int>(std::lround(compositeRect.h)));
-    if (!renderer_->CreateScene(runtime_.SdlRenderer(), logicalW, logicalH) ||
-        !renderer_->EnsureSceneTargetSize(runtime_.SdlRenderer(), scenePixelW, scenePixelH)) {
-      SetFatalErrorMessage("Graphics Initialization Error",
-                           "Failed to allocate the off-screen scene render target. Your GPU may be out of memory.");
-      return false;
-    }
-    return true;
+    return CreateOffscreenGpuScene(projectLoaded, gameConfig);
   }
 #endif
   const std::string title = projectLoaded ? gameConfig.GetGameTitle() : kDefaultWindowTitle;
@@ -1015,6 +1026,22 @@ void Game::Destroy() {
   }
   is_destroyed_ = true;
 
+  if (is_setup_) {
+    if (frame_loop_) {
+      frame_loop_->CloseProfilingFrameIfOpen();
+    }
+#ifdef OCTARINE_PROFILING
+    octarine::LuaProfiler::Instance().DumpOnShutdown();
+#endif
+#ifdef OCTARINE_ALLOC_TRACKING
+    octarine::FrameAllocTracker::DumpOnShutdown();
+    octarine::FrameAllocTracker::Enable(false);
+#endif
+  }
+#ifdef OCTARINE_ALLOC_TRACKING
+  octarine::FrameAllocTracker::UninstallLuaHook(lua.lua_state());
+#endif
+
   if (registry_) {
 #ifndef OCTARINE_SHIPPED
     const bool hasOneShotPreviewExport =
@@ -1082,6 +1109,7 @@ void Game::Run() {
     // and paused frames are accounted exactly.
     current_tick_ += static_cast<uint64_t>(frame_loop_->Update(deltaTime));
     if (has_fatal_error_ || ShouldAbortAfterTick(quit_on_error_, headless_, initial_error_seq_, scene_loader_.get())) {
+      frame_loop_->CloseProfilingFrameIfOpen(deltaTime);
       has_fatal_error_ = true;
       s_is_running_ = false;
       break;
@@ -1119,6 +1147,8 @@ void Game::StepTicks(const uint32_t count, const float deltaTime) {
     }
     if (i + 1 == count || !s_is_running_) {
       frame_loop_->Render(deltaTime);
+    } else {
+      frame_loop_->CloseProfilingFrameIfOpen(deltaTime);
     }
   }
 }

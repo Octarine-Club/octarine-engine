@@ -322,19 +322,11 @@ octarine_add_test(OctarineLuaProfilerStubTest LuaProfilerStubTest
 )
 
 # Standalone memory & frame-allocation tracker test compiling FrameAllocTracker.cpp directly
-# (keeping global operator new/delete isolated from other tests). Auto-detects whether
-# MemoryReport.cpp is already compiled into octarine_core to avoid duplicate symbols once
-# wired into src/CMakeLists.txt.
-set(_octarine_mem_alloc_test_sources
-        MemoryAndAllocTest.cpp
-        "${PROJECT_SOURCE_DIR}/src/General/FrameAllocTracker.cpp"
-)
-get_target_property(_octarine_core_sources_for_mem_test octarine_core SOURCES)
-if (NOT _octarine_core_sources_for_mem_test MATCHES "General/MemoryReport\\.cpp")
-    list(APPEND _octarine_mem_alloc_test_sources "${PROJECT_SOURCE_DIR}/src/General/MemoryReport.cpp")
-endif ()
+# (keeping global operator new/delete isolated from other tests).
 octarine_add_test(OctarineMemoryAndAllocTest MemoryAndAllocTest
-        SOURCES ${_octarine_mem_alloc_test_sources}
+        SOURCES
+            MemoryAndAllocTest.cpp
+            "${PROJECT_SOURCE_DIR}/src/General/FrameAllocTracker.cpp"
         INCLUDES
             "${PROJECT_SOURCE_DIR}/tests"
             "${CMAKE_CURRENT_BINARY_DIR}"

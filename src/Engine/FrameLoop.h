@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <sol/sol.hpp>
 #include <string>
 #include <vector>
@@ -19,6 +20,7 @@ class Game;
 class GameConfig;
 class Registry;
 class Renderer;
+class RenderQueue;
 class EngineRuntime;
 struct EngineOptions;
 class InputSystem;
@@ -55,6 +57,9 @@ class FrameLoop {
   // Returns the number of simulation steps actually executed (0 when paused).
   int Update(float deltaTime);
   void Render(float deltaTime);
+  // Closes any open LuaProfiler / FrameAllocTracker frame window (used when Render is skipped
+  // during multi-tick StepTicks or early abort).
+  void CloseProfilingFrameIfOpen(float fallbackDeltaTime = 0.0F);
   [[nodiscard]] float WaitTime();
 
   void SetExternalOverlayActive(bool active);
@@ -154,6 +159,11 @@ class FrameLoop {
   int RunFixedTimestepSteps(float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem);
   int RunVariableStep(float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem);
   int ExecuteSimulationSteps(float clampedFrameDt, EngineOptions& options, InputSystem* inputSystem);
+  void RenderHeadlessFrame(RenderQueue& renderQueue, float deltaTime, bool collectRenderTiming, Uint64 renderStartNs);
+  void RenderScenePasses(RenderQueue& renderQueue, const GameConfig& gameConfig, bool collectRenderTiming,
+                         double& outSortMs, double& outDrawMs);
+  void CompositeCurrentScene(const GameConfig& gameConfig, const std::optional<SDL_FRect>& compositeRect,
+                             const std::string& pendingPanelCapture, bool isGpuOffscreen);
 
   Game* game_;
   Registry* registry_;
@@ -197,6 +207,14 @@ class FrameLoop {
   float last_sim_alpha_ = 0.0F;
   float last_sim_clock_dt_ = 0.0F;
   uint64_t last_clear_generation_ = 0;
+#ifdef OCTARINE_PROFILING
+  bool lua_profiler_frame_open_ = false;
+#endif
+#ifdef OCTARINE_ALLOC_TRACKING
+  uint64_t alloc_trace_frame_ = 0;
+  Uint64 alloc_trace_start_ns_ = 0;
+  bool alloc_trace_frame_open_ = false;
+#endif
   std::vector<PendingSafeScreenshot> pending_safe_screenshots_{};
   std::vector<CompletedSafeScreenshot> completed_safe_screenshots_{};
 };

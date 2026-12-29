@@ -122,7 +122,7 @@ def check_cmake_parity() -> list[str]:
     src_cmake_text = (SRC_DIR / "CMakeLists.txt").read_text(encoding="utf-8")
 
     # Platform-specific or standalone executable files not registered in static libs
-    ignored_src_cpp = {"General/SDL3_Linux_Stubs.cpp", "Main.cpp"}
+    ignored_src_cpp = {"General/SDL3_Linux_Stubs.cpp", "General/FrameAllocTracker.cpp", "Main.cpp"}
 
     for cpp_file in sorted(SRC_DIR.rglob("*.cpp")):
         rel = cpp_file.relative_to(SRC_DIR).as_posix()

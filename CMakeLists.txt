@@ -30,6 +30,8 @@ option(OCTARINE_WITH_IMGUI "Build with Dear ImGui debug tools" ON)
 option(OCTARINE_ENABLE_PROFILING "Enable per-system performance instrumentation" OFF)
 option(OCTARINE_FRAME_POINTERS "Emit frame pointers for profiling" OFF)
 option(OCTARINE_ENABLE_ALLOC_TRACKING "Enable opt-in per-frame C++/Lua alloc tracking" OFF)
+option(OCTARINE_DISALLOW_ALLOC_TRACKING "Disallow enabling alloc tracking in release presets" OFF)
+mark_as_advanced(OCTARINE_DISALLOW_ALLOC_TRACKING)
 option(OCTARINE_SHIPPED "Build a shipping artifact (loads baked asset manifest, skips filesystem scan)" OFF)
 set(_octarine_default_generate_symbols OFF)
 if (OCTARINE_SHIPPED)
@@ -251,7 +253,11 @@ if (OCTARINE_ENABLE_COVERAGE)
     message(STATUS "Octarine: code coverage ENABLED")
 endif ()
 
-# Force OCTARINE_ENABLE_ALLOC_TRACKING OFF in shipped, release-preset, sanitizer, and fuzzer builds.
+# Force OCTARINE_ENABLE_PROFILING and OCTARINE_ENABLE_ALLOC_TRACKING OFF in shipped/release/sanitizer builds.
+if (OCTARINE_ENABLE_PROFILING AND OCTARINE_SHIPPED)
+    message(WARNING "Octarine: forcing OCTARINE_ENABLE_PROFILING=OFF in shipped builds.")
+    set(OCTARINE_ENABLE_PROFILING OFF CACHE BOOL "Forced OFF in shipped builds" FORCE)
+endif ()
 get_filename_component(_octarine_binary_dir_name "${CMAKE_BINARY_DIR}" NAME)
 if (OCTARINE_ENABLE_ALLOC_TRACKING)
     if (OCTARINE_SHIPPED)
@@ -626,6 +632,7 @@ if (OCTARINE_ENABLE_BENCHMARKS)
     find_package(benchmark CONFIG REQUIRED)
 
     add_executable(OctarineBenchmarks
+            tests/benchmarks/AssetPakBenchmark.cpp
             tests/benchmarks/BenchMain.cpp
             tests/benchmarks/BenchAllocTracker.cpp
             tests/benchmarks/BenchHwCounters.cpp
@@ -633,6 +640,7 @@ if (OCTARINE_ENABLE_BENCHMARKS)
             tests/benchmarks/EcsCoreBenchmark.cpp
             tests/benchmarks/EntityPoolBenchmark.cpp
             tests/benchmarks/KDTreeCollisionSystemBenchmark.cpp
+            tests/benchmarks/LuaBridgeBenchmark.cpp
             tests/benchmarks/ParticleSystemBenchmark.cpp
             tests/benchmarks/RenderBatchBenchmark.cpp
             tests/benchmarks/SpatialAudioBenchmark.cpp
