@@ -555,9 +555,13 @@ void LuaSetBloom(LuaBindingContext& ctx, const sol::object& optsObj) {
   cfg.blurVMat = ClampMaterialId(ReadIntegralOr<int>(t, "blur_v", 0));
   cfg.compositeMat = ClampMaterialId(ReadIntegralOr<int>(t, "composite", 0));
   cfg.maxWorldLayer = static_cast<unsigned int>(std::max(0, ReadIntegralOr<int>(t, "max_layer", 97)));
-  const float rawScale = t.get_or("scale", 0.5F);
-  cfg.resolutionScale = std::isfinite(rawScale) ? std::clamp(rawScale, 0.125F, 1.0F) : 0.5F;
+  const float rawScale = t.get_or("scale", MaterialRegistry::kDefaultBloomResolutionScale);
+  cfg.resolutionScale = MaterialRegistry::SanitizeBloomScale(rawScale);
   cfg.enabled = t.get_or("enabled", true);
+  cfg.fuseWithWorldPost = t.get_or("fuse_with_world_post", false);
+  const int rawBloomSlot = ReadIntegralOr<int>(t, "world_post_bloom_slot", 0);
+  cfg.worldPostBloomSlot = static_cast<std::uint8_t>(
+      std::clamp(rawBloomSlot, 0, static_cast<int>(MaterialRegistry::kMaxExtraSamplers - 1U)));
   matReg->SetBloomConfig(cfg);
 }
 

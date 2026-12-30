@@ -385,6 +385,222 @@ void TestRenderFrameStatsAndRenderQueueStatsAggregation() {
 }
 
 #ifndef OCTARINE_SHIPPED
+struct RgbaPixel {
+  Uint8 r = 0;
+  Uint8 g = 0;
+  Uint8 b = 0;
+  Uint8 a = 0;
+};
+
+bool ReadScenePixelAt(SDL_Renderer* sdlRen, SDL_Texture* sceneTex, const int x, const int y, RgbaPixel& out) {
+  SDL_SetRenderTarget(sdlRen, sceneTex);
+  SDL_Surface* surf = SDL_RenderReadPixels(sdlRen, nullptr);
+  if (surf == nullptr) return false;
+  const bool ok = SDL_ReadSurfacePixel(surf, x, y, &out.r, &out.g, &out.b, &out.a);
+  SDL_DestroySurface(surf);
+  return ok;
+}
+
+RenderQueue BuildWorldHudSplitQueue(const SDL_Color worldColor, const SDL_Color hudColor) {
+  RenderQueue rq(16);
+  auto& worldSq = rq.EmplaceSquare(10, 0.0F);
+  worldSq.destRect = {32.0F, 32.0F, 64.0F, 64.0F};
+  worldSq.color = worldColor;
+  auto& hudSq = rq.EmplaceSquare(100, 0.0F);
+  hudSq.destRect = {160.0F, 32.0F, 48.0F, 48.0F};
+  hudSq.color = hudColor;
+  rq.Sort();
+  return rq;
+}
+
+void VerifyFusedBloomAblationsAndFallback(EngineRuntime& runtime, Renderer& renderer, MaterialRegistry& matReg,
+                                          const MaterialRegistry::MaterialId tintMat,
+                                          const MaterialRegistry::MaterialId compMat,
+                                          const MaterialRegistry::MaterialId fusedWorldMat,
+                                          const RenderQueue& splitRq) {
+  auto* sdlRen = runtime.SdlRenderer();
+
+  // 1. OCTARINE_DISABLE_BLOOM=1 must bind 1x1 opaque black fallback at extra slot 0 without GPU errors.
+  Renderer::PostProcessAblationFlags ablateBloom{};
+  ablateBloom.disableBloom = true;
+  Renderer::SetPostProcessAblationsOverrideForTest(ablateBloom);
+  renderer.BeginScene(sdlRen);
+  renderer.DrawQueue(splitRq, sdlRen);
+  Check(renderer.CompositeSceneOffscreen(sdlRen), "CompositeSceneOffscreen succeeds with fused disableBloom ablation");
+#ifdef OCTARINE_PROFILING
+  CheckEq(renderer.GetFrameStats().rtSwitches, std::uint64_t{3},
+          "Fused disableBloom skips bloom passes (3 RT switches: scene + world_post + access_post)");
+  CheckEq(renderer.GetFrameStats().fullscreenPasses, std::uint64_t{2},
+          "Fused disableBloom skips bloom passes (2 fullscreen passes: world_post + access_post)");
+#endif
+  RgbaPixel wp{};
+  Check(ReadScenePixelAt(sdlRen, renderer.GetSceneTexture(), 64, 64, wp),
+        "Readback succeeds after fused disableBloom ablation");
+  Check(wp.r <= 10 && wp.g >= 230 && wp.b >= 250,
+        "Fused disableBloom binds opaque black fallback (no bloom R boost, world_post B=255 active)");
+  Renderer::SetPostProcessAblationsOverrideForTest(std::nullopt);
+
+  // 2. Config-disabled bloom (SetBloomEnabled(false)) also safely binds 1x1 black fallback.
+  matReg.SetBloomEnabled(false);
+  renderer.BeginScene(sdlRen);
+  renderer.DrawQueue(splitRq, sdlRen);
+  Check(renderer.CompositeSceneOffscreen(sdlRen), "CompositeSceneOffscreen succeeds when fused bloom enabled=false");
+#ifdef OCTARINE_PROFILING
+  CheckEq(renderer.GetFrameStats().rtSwitches, std::uint64_t{3},
+          "Fused bloom enabled=false skips bloom passes (3 RT switches)");
+  CheckEq(renderer.GetFrameStats().fullscreenPasses, std::uint64_t{2},
+          "Fused bloom enabled=false skips bloom passes (2 fullscreen passes)");
+#endif
+  Check(ReadScenePixelAt(sdlRen, renderer.GetSceneTexture(), 64, 64, wp),
+        "Readback succeeds after fused bloom enabled=false");
+  Check(wp.r <= 10 && wp.g >= 230 && wp.b >= 250,
+        "Fused bloom enabled=false binds opaque black fallback cleanly without shader errors");
+
+  // 3. OCTARINE_DISABLE_WORLD_POST=1 skips both when compositeMat==0, and falls back to standalone when composite!=0.
+  matReg.SetBloomEnabled(true);
+  Renderer::PostProcessAblationFlags ablateWorld{};
+  ablateWorld.disableWorldPost = true;
+  Renderer::SetPostProcessAblationsOverrideForTest(ablateWorld);
+  renderer.BeginScene(sdlRen);
+  renderer.DrawQueue(splitRq, sdlRen);
+  Check(renderer.CompositeSceneOffscreen(sdlRen),
+        "CompositeSceneOffscreen succeeds when disableWorldPost skips fused bloom without standalone composite");
+#ifdef OCTARINE_PROFILING
+  CheckEq(renderer.GetFrameStats().rtSwitches, std::uint64_t{2},
+          "disableWorldPost with fused-only bloom skips bloom + world_post (2 RT switches)");
+  CheckEq(renderer.GetFrameStats().fullscreenPasses, std::uint64_t{1},
+          "disableWorldPost with fused-only bloom runs only access_post (1 fullscreen pass)");
+#endif
+  Check(ReadScenePixelAt(sdlRen, renderer.GetSceneTexture(), 64, 64, wp),
+        "Readback succeeds after disableWorldPost ablation");
+  Check(wp.r <= 10 && wp.g >= 230 && wp.b <= 10, "disableWorldPost leaves world quad untouched green");
+
+  MaterialRegistry::BloomConfig fallbackCfg{tintMat, tintMat, tintMat, compMat, 50U, 0.25F, true, true, 0U};
+  matReg.SetBloomConfig(fallbackCfg);
+  renderer.BeginScene(sdlRen);
+  renderer.DrawQueue(splitRq, sdlRen);
+  Check(renderer.CompositeSceneOffscreen(sdlRen),
+        "CompositeSceneOffscreen succeeds when disableWorldPost falls back to standalone compositeMat");
+#ifdef OCTARINE_PROFILING
+  CheckEq(renderer.GetFrameStats().rtSwitches, std::uint64_t{6},
+          "disableWorldPost with fallback compositeMat runs standalone bloom (6 RT switches)");
+  CheckEq(renderer.GetFrameStats().fullscreenPasses, std::uint64_t{5},
+          "disableWorldPost with fallback compositeMat runs standalone bloom (5 fullscreen passes)");
+#endif
+  Renderer::SetPostProcessAblationsOverrideForTest(std::nullopt);
+  matReg.SetWorldPostProcess(fusedWorldMat, 50U);
+}
+
+void VerifyOffscreenGpuFusedAndQuarterResBloom(EngineRuntime& runtime, Renderer& renderer, MaterialRegistry& matReg,
+                                               const MaterialRegistry::MaterialId tintMat,
+                                               const MaterialRegistry::MaterialId compMat,
+                                               const std::filesystem::path& tempDir
+#ifdef OCTARINE_PROFILING
+                                               ,
+                                               const double unfusedCoveredPixels
+#endif
+) {
+  auto* sdlRen = runtime.SdlRenderer();
+  const auto fusedPath = tempDir / "fused_world_post.frag.msl";
+  {
+    std::ofstream out(fusedPath, std::ios::binary);
+    out << "#include <metal_stdlib>\nusing namespace metal;\n"
+        << "struct main0_out { float4 color [[color(0)]]; };\n"
+        << "struct main0_in { float4 c [[user(locn0)]]; float2 uv [[user(locn1)]]; };\n"
+        << "fragment main0_out main0(main0_in in [[stage_in]], texture2d<float> t0 [[texture(0)]], "
+        << "sampler s0 [[sampler(0)]], texture2d<float> t1 [[texture(1)]], sampler s1 [[sampler(1)]]) {\n"
+        << "  float4 scene = t0.sample(s0, in.uv); float4 bloom = t1.sample(s1, in.uv);\n"
+        << "  float errRed = (bloom.a < 0.5) ? 1.0 : 0.0;\n"
+        << "  float r = max(max(scene.r, bloom.g * 0.75), errRed);\n"
+        << "  main0_out o = {}; o.color = float4(r, scene.g, 1.0, 1.0); return o;\n}\n";
+  }
+  ShaderLoadOptions fusedOpts;
+  fusedOpts.path = fusedPath.string();
+  fusedOpts.numSamplers = 2;
+  fusedOpts.numUniformBuffers = 0;
+  const auto fusedSh = matReg.LoadShader("fused_world_post", fusedOpts);
+  const auto fusedWorldMat = matReg.CreateMaterial(fusedSh);
+  Check(fusedSh != 0U && fusedWorldMat != 0U, "Loaded 2-sampler fused world-post MSL shader");
+
+  // Configure 1/4-res fused bloom (compositeMat == 0, fuseWithWorldPost == true, slot == 0).
+  const MaterialRegistry::BloomConfig fusedCfg{tintMat, tintMat, tintMat, 0U, 50U, 0.25F, true, true, 0U};
+  matReg.SetBloomConfig(fusedCfg);
+  matReg.SetWorldPostProcess(fusedWorldMat, 50U);
+  Check(matReg.IsBloomFusedWithWorldPost(), "IsBloomFusedWithWorldPost true when fused + world_post active");
+  Check(matReg.IsBloomConfigured(), "IsBloomConfigured true for fused bloom even with compositeMat == 0");
+
+  const RenderQueue splitRq = BuildWorldHudSplitQueue(SDL_Color{0, 240, 0, 255}, SDL_Color{240, 220, 20, 255});
+  renderer.BeginScene(sdlRen);
+  renderer.DrawQueue(splitRq, sdlRen);
+  Check(renderer.CompositeSceneOffscreen(sdlRen), "CompositeSceneOffscreen runs after 1/4-res fused bloom");
+
+#ifdef OCTARINE_PROFILING
+  const RenderFrameStats& fusedStats = renderer.GetFrameStats();
+  CheckEq(fusedStats.rtSwitches, std::uint64_t{6},
+          "Fused bloom + world_post + access_post uses 6 RT switches (1 fewer than unfused 7)");
+  CheckEq(fusedStats.rtClears, std::uint64_t{6},
+          "Fused bloom + world_post + access_post uses 6 RT clears (1 fewer than unfused 7)");
+  CheckEq(fusedStats.fullscreenPasses, std::uint64_t{5},
+          "Fused bloom + world_post + access_post uses 5 fullscreen passes (1 fewer than unfused 6)");
+  Check(fusedStats.coveredPixels < unfusedCoveredPixels,
+        "1/4-res fused bloom covers strictly fewer pixels than 1/2-res unfused bloom");
+#endif
+
+  constexpr std::uint64_t kGpuSceneBytes = 320ULL * 180ULL * 4ULL;
+  constexpr std::uint64_t kQuarterBloomBytes = 80ULL * 45ULL * 4ULL;
+  CheckEq(renderer.GetBloomWidth(), 80, "1/4-res bloom allocates width 80 for 320x180 scene");
+  CheckEq(renderer.GetBloomHeight(), 45, "1/4-res bloom allocates height 45 for 320x180 scene");
+  CheckEq(renderer.GetEstimatedRenderTargetBytes(), (kGpuSceneBytes * 2ULL) + (kQuarterBloomBytes * 2ULL),
+          "1/4-res bloom reallocates targets cleanly and updates GetEstimatedRenderTargetBytes()");
+
+  RgbaPixel wp{};
+  RgbaPixel hp{};
+  Check(ReadScenePixelAt(sdlRen, renderer.GetSceneTexture(), 64, 64, wp), "Readback fused world pixel succeeded");
+  Check(ReadScenePixelAt(sdlRen, renderer.GetSceneTexture(), 184, 56, hp), "Readback fused HUD pixel succeeded");
+  Check(wp.r >= 160 && wp.g >= 230 && wp.b >= 250,
+        "Fused world pass composited bloom texture (R boost) and world tint (B=255) in one pass");
+  Check(hp.r >= 230 && hp.g >= 210 && hp.b <= 30, "HUD quad stayed isolated above fused world post layer");
+
+  VerifyFusedBloomAblationsAndFallback(runtime, renderer, matReg, tintMat, compMat, fusedWorldMat, splitRq);
+
+  // Runtime scale change to 0.125 and 1x1 minimum clamp on tiny scene target.
+  matReg.SetBloomConfig(MaterialRegistry::BloomConfig{tintMat, tintMat, tintMat, 0U, 50U, 0.125F, true, true, 0U});
+  renderer.BeginScene(sdlRen);
+  renderer.DrawQueue(splitRq, sdlRen);
+  CheckEq(renderer.GetBloomWidth(), 40, "Runtime scale 0.125 reallocates bloom width to 40");
+  CheckEq(renderer.GetBloomHeight(), 23, "Runtime scale 0.125 reallocates bloom height to 23");
+  constexpr std::uint64_t kEighthBloomBytes = 40ULL * 23ULL * 4ULL;
+  CheckEq(renderer.GetEstimatedRenderTargetBytes(), (kGpuSceneBytes * 2ULL) + (kEighthBloomBytes * 2ULL),
+          "Runtime scale 0.125 updates GetEstimatedRenderTargetBytes() accurately");
+
+  Check(renderer.EnsureSceneTargetSize(sdlRen, 2, 2), "Resize scene target to 2x2 for 1x1 bloom clamp check");
+  renderer.BeginScene(sdlRen);
+  renderer.DrawQueue(splitRq, sdlRen);
+  CheckEq(renderer.GetBloomWidth(), 1, "Tiny 2x2 scene at scale 0.125 clamps bloom width >= 1");
+  CheckEq(renderer.GetBloomHeight(), 1, "Tiny 2x2 scene at scale 0.125 clamps bloom height >= 1");
+  constexpr std::uint64_t kTinySceneBytes = 2ULL * 2ULL * 4ULL;
+  constexpr std::uint64_t kTinyBloomBytes = 1ULL * 1ULL * 4ULL;
+  CheckEq(renderer.GetEstimatedRenderTargetBytes(), (kTinySceneBytes * 2ULL) + (kTinyBloomBytes * 2ULL),
+          "Tiny 2x2 scene with 1x1 bloom targets updates GetEstimatedRenderTargetBytes() accurately");
+  Check(renderer.EnsureSceneTargetSize(sdlRen, 320, 180), "Restore scene target to 320x180");
+
+  // Backward compatibility: switching back to standalone unfused bloom_composite works unchanged.
+  matReg.SetBloomConfig(MaterialRegistry::BloomConfig{tintMat, tintMat, tintMat, compMat, 50U, 0.5F, true});
+  matReg.SetWorldPostProcess(tintMat, 50U);
+  Check(!matReg.IsBloomFusedWithWorldPost(), "Switching back to standalone disables IsBloomFusedWithWorldPost");
+  renderer.BeginScene(sdlRen);
+  renderer.DrawQueue(splitRq, sdlRen);
+  Check(renderer.CompositeSceneOffscreen(sdlRen), "Standalone unfused bloom still works after fused mode");
+#ifdef OCTARINE_PROFILING
+  CheckEq(renderer.GetFrameStats().rtSwitches, std::uint64_t{7},
+          "Restored standalone bloom + world_post uses 7 RT switches");
+  CheckEq(renderer.GetFrameStats().fullscreenPasses, std::uint64_t{6},
+          "Restored standalone bloom + world_post uses 6 fullscreen passes");
+#endif
+  CheckEq(renderer.GetBloomWidth(), 160, "Restored 0.5-scale standalone bloom width == 160");
+  CheckEq(renderer.GetBloomHeight(), 90, "Restored 0.5-scale standalone bloom height == 90");
+}
+
 void VerifyOffscreenGpuBloomAndPost(EngineRuntime& runtime, Renderer& renderer, MaterialRegistry& matReg,
                                     const MaterialRegistry::MaterialId tintMat, const std::filesystem::path& tempDir) {
   const auto compPath = tempDir / "bloom_comp.frag.msl";
@@ -412,14 +628,7 @@ void VerifyOffscreenGpuBloomAndPost(EngineRuntime& runtime, Renderer& renderer, 
 
   matReg.SetBloomConfig(MaterialRegistry::BloomConfig{tintMat, tintMat, tintMat, compMat, 50U, 0.5F, true});
   matReg.SetWorldPostProcess(tintMat, 50U);
-  RenderQueue splitRq(16);
-  auto& worldSq = splitRq.EmplaceSquare(10, 0.0F);
-  worldSq.destRect = {32.0F, 32.0F, 64.0F, 64.0F};
-  worldSq.color = {240, 80, 40, 255};
-  auto& hudSq = splitRq.EmplaceSquare(100, 0.0F);
-  hudSq.destRect = {160.0F, 32.0F, 48.0F, 48.0F};
-  hudSq.color = {40, 220, 120, 255};
-  splitRq.Sort();
+  const RenderQueue splitRq = BuildWorldHudSplitQueue(SDL_Color{240, 80, 40, 255}, SDL_Color{40, 220, 120, 255});
 
   renderer.BeginScene(runtime.SdlRenderer());
   renderer.DrawQueue(splitRq, runtime.SdlRenderer());
@@ -427,6 +636,7 @@ void VerifyOffscreenGpuBloomAndPost(EngineRuntime& runtime, Renderer& renderer, 
         "CompositeSceneOffscreen runs after bloom + world post ping-pong");
 #ifdef OCTARINE_PROFILING
   const RenderFrameStats& splitStats = renderer.GetFrameStats();
+  const double unfusedCoveredPixels = splitStats.coveredPixels;
   CheckEq(splitStats.rtSwitches, std::uint64_t{7},
           "Ping-pong bloom + world_post + access_post uses 7 RT switches (down from 11)");
   CheckEq(splitStats.fullscreenPasses, std::uint64_t{6},
@@ -435,6 +645,13 @@ void VerifyOffscreenGpuBloomAndPost(EngineRuntime& runtime, Renderer& renderer, 
   constexpr std::uint64_t kGpuBloomBytes = 160ULL * 90ULL * 4ULL;
   CheckEq(renderer.GetEstimatedRenderTargetBytes(), (kGpuSceneBytes * 2ULL) + (kGpuBloomBytes * 2ULL),
           "Offscreen GPU Renderer includes bloom_tex_a_ + bloom_tex_b_ in RT bytes");
+
+  VerifyOffscreenGpuFusedAndQuarterResBloom(runtime, renderer, matReg, tintMat, compMat, tempDir
+#ifdef OCTARINE_PROFILING
+                                            ,
+                                            unfusedCoveredPixels
+#endif
+  );
 
   matReg.SetBloomEnabled(false);
   matReg.SetWorldPostProcess(0U, 50U);

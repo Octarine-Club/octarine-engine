@@ -4,14 +4,18 @@
 #include <SDL3_ttf/SDL_ttf.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <filesystem>
+#include <iterator>
 #include <sstream>
 #include <unordered_set>
 #include <utility>
 
 #include "AssetManager/AssetManager.h"
+#include "AssetManager/AssetPak.h"
 #include "Components/CapsulePrimitiveComponent.h"
 #include "Components/NameComponent.h"
 #include "Components/SpriteComponent.h"
@@ -38,6 +42,7 @@
 #include "Game/EngineContext.h"
 #include "Game/GameConfig.h"
 #include "General/Logger.h"
+#include "General/Utf8Path.h"
 #include "Lua/Bindings/TextLabelComponentLuaBinding.h"
 #include "Lua/LuaSchemaRegistry.h"
 #include "Renderer/SpriteRenderCache.h"
@@ -83,7 +88,8 @@ sol::object GetPathValue(const sol::table& root, std::string_view path) {
   std::size_t start = 0;
   while (start <= path.size() && current.is<sol::table>()) {
     const std::size_t dot = path.find('.', start);
-    const std::string key(path.substr(start, dot == std::string_view::npos ? std::string_view::npos : dot - start));
+    const std::string_view key =
+        path.substr(start, dot == std::string_view::npos ? std::string_view::npos : dot - start);
     sol::table tbl = current.as<sol::table>();
     current = tbl.get<sol::object>(key);
     if (dot == std::string_view::npos) break;
@@ -257,6 +263,12 @@ sol::table GetOrInitUiExprState(sol::state& lua) {
 
 sol::object CompileOrGetCachedUiExpr(sol::state& lua, sol::table& state, std::string_view trimmed) {
   sol::table cache = state.raw_get<sol::table>("cache");
+  if (trimmed.find_first_of("!&|") == std::string_view::npos) {
+    sol::object fastCached = cache.raw_get<sol::object>(trimmed);
+    if (fastCached.valid() && fastCached != sol::lua_nil) {
+      return fastCached;
+    }
+  }
   const std::string normExpr = NormalizeLuaExpr(trimmed);
   sol::object cached = cache.raw_get<sol::object>(normExpr);
   if (cached.valid() && cached != sol::lua_nil) {
@@ -316,20 +328,37 @@ sol::object EvalBindingExpr(sol::state& lua, std::string_view rawExpr, const sol
   return res.get<sol::object>();
 }
 
-std::string ObjectToString(const sol::object& obj) {
-  if (!obj.valid() || obj == sol::lua_nil) return "";
-  if (obj.is<std::string>()) return obj.as<std::string>();
-  if (obj.is<bool>()) return obj.as<bool>() ? "true" : "false";
+void AppendObjectAsString(const sol::object& obj, std::string& out) {
+  if (!obj.valid() || obj == sol::lua_nil) return;
+  if (obj.is<std::string>()) {
+    out.append(obj.as<std::string_view>());
+    return;
+  }
+  if (obj.is<bool>()) {
+    out.append(obj.as<bool>() ? "true" : "false");
+    return;
+  }
   if (obj.is<double>()) {
     const double d = obj.as<double>();
     if (std::floor(d) == d && std::abs(d) < 1e12) {
-      return std::to_string(static_cast<long long>(d));
+      std::array<char, 32> buf{};
+      const auto intVal = static_cast<long long>(d);
+      const auto [ptr, ec] = std::to_chars(buf.data(), buf.data() + buf.size(), intVal);
+      if (ec == std::errc{}) {
+        out.append(buf.data(), static_cast<std::size_t>(ptr - buf.data()));
+        return;
+      }
     }
     std::ostringstream oss;
     oss << d;
-    return oss.str();
+    out.append(oss.str());
   }
-  return "";
+}
+
+std::string ObjectToString(const sol::object& obj) {
+  std::string out;
+  AppendObjectAsString(obj, out);
+  return out;
 }
 
 bool ObjectToBool(const sol::object& obj) {
@@ -337,7 +366,7 @@ bool ObjectToBool(const sol::object& obj) {
   if (obj.is<bool>()) return obj.as<bool>();
   if (obj.is<double>()) return obj.as<double>() != 0.0;
   if (obj.is<std::string>()) {
-    const std::string s = obj.as<std::string>();
+    const std::string_view s = obj.as<std::string_view>();
     return !s.empty() && s != "false" && s != "0";
   }
   return true;
@@ -348,15 +377,17 @@ float ObjectToFloat(const sol::object& obj, float fallback = 0.0f) {
   if (obj.is<double>()) return static_cast<float>(obj.as<double>());
   if (obj.is<std::string>()) {
     float v = fallback;
-    OssParser::ParseFloat(obj.as<std::string>(), v);
+    OssParser::ParseFloat(obj.as<std::string_view>(), v);
     return v;
   }
   return fallback;
 }
 
-std::string EvalInterpolatedString(sol::state& lua, std::string_view raw, const sol::table& scope) {
-  std::string out;
-  out.reserve(raw.size());
+void EvalInterpolatedStringInto(sol::state& lua, std::string_view raw, const sol::table& scope, std::string& out) {
+  out.clear();
+  if (out.capacity() < raw.size()) {
+    out.reserve(raw.size());
+  }
   std::size_t i = 0;
   while (i < raw.size()) {
     const std::size_t open = raw.find('{', i);
@@ -371,9 +402,14 @@ std::string EvalInterpolatedString(sol::state& lua, std::string_view raw, const 
     }
     out.append(raw.substr(i, open - i));
     const std::string_view expr = raw.substr(open + 1, close - open - 1);
-    out += ObjectToString(EvalBindingExpr(lua, expr, scope));
+    AppendObjectAsString(EvalBindingExpr(lua, expr, scope), out);
     i = close + 1;
   }
+}
+
+std::string EvalInterpolatedString(sol::state& lua, std::string_view raw, const sol::table& scope) {
+  std::string out;
+  EvalInterpolatedStringInto(lua, raw, scope, out);
   return out;
 }
 
@@ -640,32 +676,187 @@ struct SliderState {
   std::vector<sol::protected_function> changeListeners{};
 };
 
-struct RefreshEntry {
-  std::unordered_set<std::string> deps{};
-  std::string producesKey{};
-  std::function<void(std::unordered_set<std::string>*)> fn{};
+struct TransparentStringHash {
+  using is_transparent = void;
+  std::size_t operator()(const std::string_view sv) const noexcept { return std::hash<std::string_view>{}(sv); }
 };
 
-bool MatchesAnyDep(const std::unordered_set<std::string>& deps, const std::unordered_set<std::string>& dirtyKeys) {
-  return std::ranges::any_of(dirtyKeys, [&deps](const std::string& k) { return deps.contains(k); });
+struct DirtyKeyBuffer {
+  std::vector<std::string> storage{};
+  std::size_t count = 0;
+
+  void Reset() noexcept { count = 0; }
+  [[nodiscard]] bool Empty() const noexcept { return count == 0; }
+  [[nodiscard]] std::size_t Size() const noexcept { return count; }
+  [[nodiscard]] std::string_view At(const std::size_t i) const noexcept { return storage[i]; }
+
+  [[nodiscard]] bool Contains(const std::string_view key) const noexcept {
+    for (std::size_t i = 0; i < count; ++i) {
+      if (storage[i] == key) return true;
+    }
+    return false;
+  }
+
+  bool Add(const std::string_view key) {
+    if (key.empty() || Contains(key)) return false;
+    if (count < storage.size()) {
+      storage[count].assign(key);
+    } else {
+      storage.emplace_back(key);
+    }
+    ++count;
+    return true;
+  }
+
+  void ReleaseStorage() {
+    storage.clear();
+    storage.shrink_to_fit();
+    count = 0;
+  }
+};
+
+struct RefreshEntry {
+  std::unordered_set<std::string> pendingDeps{};
+  std::string producesKey{};
+  std::function<void()> simpleFn{};
+  std::function<void(DirtyKeyBuffer*)> dirtyFn{};
+};
+
+struct RefreshEntryList {
+  std::vector<RefreshEntry> entries{};
+  std::unordered_map<std::string, std::vector<std::size_t>, TransparentStringHash, std::equal_to<>> depIndex{};
+  std::vector<std::size_t> wildcardIndices{};
+  std::vector<RefreshEntry> pendingAdded{};
+  std::vector<std::vector<RefreshEntry>> retiredBatches{};
+  std::vector<std::size_t> candidateScratch{};
+  std::vector<std::uint64_t> runStampScratch{};
+  std::uint64_t mutationGeneration = 0;
+  std::uint64_t currentRunStamp = 0;
+  std::uint32_t dispatchDepth = 0;
+
+  void Add(RefreshEntry entry) {
+    if (dispatchDepth > 0) {
+      pendingAdded.push_back(std::move(entry));
+      ++mutationGeneration;
+      return;
+    }
+    IndexAndAppend(std::move(entry));
+    ++mutationGeneration;
+  }
+
+  void Clear() {
+    if (dispatchDepth > 0) {
+      if (!entries.empty()) {
+        retiredBatches.push_back(std::move(entries));
+      }
+      entries.clear();
+      pendingAdded.clear();
+    } else {
+      entries.clear();
+      pendingAdded.clear();
+      retiredBatches.clear();
+    }
+    depIndex.clear();
+    wildcardIndices.clear();
+    ++mutationGeneration;
+  }
+
+  void EndDispatchScopeNoThrow() noexcept {
+    if (dispatchDepth == 0) return;
+    --dispatchDepth;
+    if (dispatchDepth == 0) {
+      retiredBatches.clear();
+    }
+  }
+
+  void FlushPendingAdded() {
+    if (dispatchDepth > 0 || pendingAdded.empty()) return;
+    auto added = std::move(pendingAdded);
+    pendingAdded.clear();
+    for (auto& e : added) {
+      IndexAndAppend(std::move(e));
+    }
+    ++mutationGeneration;
+  }
+
+  void ClearImmediateNoThrow() noexcept {
+    entries.clear();
+    pendingAdded.clear();
+    retiredBatches.clear();
+    depIndex.clear();
+    wildcardIndices.clear();
+    candidateScratch.clear();
+    runStampScratch.clear();
+    ++mutationGeneration;
+  }
+
+  void ResetAllAndReleaseScratch() {
+    Clear();
+    candidateScratch.clear();
+    runStampScratch.clear();
+  }
+
+ private:
+  void IndexAndAppend(RefreshEntry entry) {
+    const std::size_t idx = entries.size();
+    if (entry.pendingDeps.empty()) {
+      wildcardIndices.push_back(idx);
+    } else {
+      for (const std::string& dep : entry.pendingDeps) {
+        depIndex[dep].push_back(idx);
+      }
+      entry.pendingDeps.clear();
+    }
+    entries.push_back(std::move(entry));
+  }
+};
+
+struct RefreshDispatchGuard {
+  RefreshEntryList& list;
+  explicit RefreshDispatchGuard(RefreshEntryList& l) noexcept : list(l) { ++list.dispatchDepth; }
+  ~RefreshDispatchGuard() noexcept { list.EndDispatchScopeNoThrow(); }
+  RefreshDispatchGuard(const RefreshDispatchGuard&) = delete;
+  RefreshDispatchGuard& operator=(const RefreshDispatchGuard&) = delete;
+  RefreshDispatchGuard(RefreshDispatchGuard&&) = delete;
+  RefreshDispatchGuard& operator=(RefreshDispatchGuard&&) = delete;
+};
+
+bool MatchesAnyDirtyKey(const std::vector<std::string>& deps, const DirtyKeyBuffer& dirtyKeys) {
+  for (std::size_t i = 0; i < dirtyKeys.Size(); ++i) {
+    const std::string_view key = dirtyKeys.At(i);
+    for (const std::string& dep : deps) {
+      if (dep == key) return true;
+    }
+  }
+  return false;
+}
+
+const std::shared_ptr<const OssStylesheet>& EmptyStylesheet() {
+  static const auto kEmpty = std::make_shared<const OssStylesheet>();
+  return kEmpty;
+}
+
+const std::shared_ptr<const std::vector<std::string>>& EmptyAssetIdList() {
+  static const auto kEmpty = std::make_shared<const std::vector<std::string>>();
+  return kEmpty;
 }
 
 struct RepeaterRecord {
   Entity parentEntity{};
   OxmlNode itemTemplate{};
   OxmlEachClause clause{};
-  std::unordered_set<std::string> listDeps{};
+  std::vector<std::string> listDeps{};
   std::vector<Entity> spawnedEntities{};
-  std::vector<RefreshEntry> itemRefreshEntries{};
+  RefreshEntryList itemRefreshList{};
 };
 
 struct ChildOrderSlot {
-  bool isRepeater{false};
-  Entity staticChild{};
   std::weak_ptr<RepeaterRecord> repeater{};
+  Entity staticChild{};
+  bool isRepeater{false};
 };
 
-sol::object LookupKeyInTable(const sol::table& tbl, const std::string& key) {
+sol::object LookupKeyInTable(const sol::table& tbl, const std::string_view key) {
   if (!tbl.valid()) return sol::lua_nil;
   sol::object v = tbl.get<sol::object>(key);
   return (v.valid() && v != sol::lua_nil) ? v : sol::object(sol::lua_nil);
@@ -680,13 +871,15 @@ void LogIfLuaError(const sol::protected_function_result& res, const char* contex
   }
 }
 
-void RunRefreshEntries(const UIViewInstance& view, const std::vector<RefreshEntry>& entries,
-                       std::unordered_set<std::string>* dirtyKeys);
+std::uint64_t RunFullRefreshEntries(const UIViewInstance& view, RefreshEntryList& list);
+std::uint64_t RunIndexedRefreshEntries(const UIViewInstance& view, RefreshEntryList& list, DirtyKeyBuffer* dirtyKeys);
 
 void PinMountedView(sol::state* lua, uint64_t viewId, const std::shared_ptr<UIViewInstance>& view);
 void UnpinMountedView(sol::state* lua, uint64_t viewId);
 
 struct UIViewInstance : std::enable_shared_from_this<UIViewInstance> {
+  static constexpr std::uint32_t kMaxReentrantRefreshPasses = 16;
+
   UIRuntime* runtime{nullptr};
   uint64_t viewId{0};
   Entity rootEntity{};
@@ -696,14 +889,17 @@ struct UIViewInstance : std::enable_shared_from_this<UIViewInstance> {
   sol::table refsTable{};
   sol::table viewTable{};
   sol::table paramOverrides{};
-  OssStylesheet stylesheet{};
+  std::shared_ptr<const OssStylesheet> stylesheet{EmptyStylesheet()};
   std::vector<std::string> extraStyleSources{};
-  std::unordered_map<std::string, OxmlDocument> importedUses{};
+  std::unordered_map<std::string, std::shared_ptr<const OxmlDocument>> importedUses{};
 #ifndef OCTARINE_SHIPPED
-  OxmlDocument document{};
+  std::shared_ptr<const OxmlDocument> document{};
 #endif
-  std::vector<RefreshEntry> refreshEntries{};
-  std::vector<RefreshEntry>* activeRefreshSink{nullptr};
+  RefreshEntryList refreshList_{};
+  RefreshEntryList* activeRefreshSink{nullptr};
+  DirtyKeyBuffer dirtyKeyScratch_{};
+  std::vector<std::string> pendingReentrantKeys_{};
+  std::string evalTextScratch_{};
   std::vector<std::function<void()>> unmountFns{};
   std::unordered_map<EntityID, std::shared_ptr<SliderState>> sliders{};
   std::unordered_map<EntityID, std::vector<sol::protected_function>> changeCallbacks{};
@@ -714,6 +910,7 @@ struct UIViewInstance : std::enable_shared_from_this<UIViewInstance> {
   bool isMounted = true;
   bool isBuildingTree = false;
   bool isRefreshing = false;
+  bool pendingFullRefresh = false;
   bool isInert = false;
 
   [[nodiscard]] bool IsActiveOrBuilding() const { return isMounted && (isBuildingTree || IsCurrentlyMounted()); }
@@ -753,17 +950,18 @@ struct UIViewInstance : std::enable_shared_from_this<UIViewInstance> {
   }
 
   void AddRefreshFn(std::function<void()> fn, std::unordered_set<std::string> deps = {}, std::string producesKey = {}) {
-    auto& target = (activeRefreshSink != nullptr) ? *activeRefreshSink : refreshEntries;
-    target.push_back(RefreshEntry{
-        .deps = std::move(deps),
+    auto& target = (activeRefreshSink != nullptr) ? *activeRefreshSink : refreshList_;
+    target.Add(RefreshEntry{
+        .pendingDeps = std::move(deps),
         .producesKey = std::move(producesKey),
-        .fn = [cb = std::move(fn)](std::unordered_set<std::string>*) { cb(); },
+        .simpleFn = std::move(fn),
+        .dirtyFn = {},
     });
   }
 
   void AddRefreshEntry(RefreshEntry entry) {
-    auto& target = (activeRefreshSink != nullptr) ? *activeRefreshSink : refreshEntries;
-    target.push_back(std::move(entry));
+    auto& target = (activeRefreshSink != nullptr) ? *activeRefreshSink : refreshList_;
+    target.Add(std::move(entry));
   }
 
   [[nodiscard]] sol::table MakeScope(const sol::table& localVars = sol::lua_nil) const {
@@ -771,7 +969,7 @@ struct UIViewInstance : std::enable_shared_from_this<UIViewInstance> {
     sol::table scope = lua.create_table();
     sol::table meta = lua.create_table();
     const std::weak_ptr<const UIViewInstance> weakSelf = weak_from_this();
-    meta.set_function("__index", [weakSelf, localVars](const sol::table&, const std::string& key) -> sol::object {
+    meta.set_function("__index", [weakSelf, localVars](const sol::table&, const std::string_view key) -> sol::object {
       if (const sol::object v = LookupKeyInTable(localVars, key); v != sol::lua_nil) return v;
       const auto self = weakSelf.lock();
       if (!self) return sol::lua_nil;
@@ -821,21 +1019,90 @@ struct UIViewInstance : std::enable_shared_from_this<UIViewInstance> {
     }
   }
 
-  void RefreshKey(const std::string& changedKey) {
-    if (!IsCurrentlyMounted() || isRefreshing) {
-      if (!IsCurrentlyMounted()) isMounted = false;
+  void QueueReentrantRefreshKey(const std::string_view changedKey) {
+    if (changedKey.empty()) {
+      pendingFullRefresh = true;
       return;
     }
-    isRefreshing = true;
-    const auto entries = refreshEntries;
-    if (changedKey.empty()) {
-      RunRefreshEntries(*this, entries, nullptr);
+    if (pendingFullRefresh || pendingReentrantKeys_.size() >= kMaxReentrantRefreshPasses) {
+      return;
+    }
+    if (std::ranges::find(pendingReentrantKeys_, changedKey) == pendingReentrantKeys_.end()) {
+      pendingReentrantKeys_.emplace_back(changedKey);
+    }
+  }
+
+  void ExecuteSingleRefreshPass(const std::string_view changedKey) {
+    std::uint64_t evaluated = 0;
+    const bool isFull = changedKey.empty();
+    if (isFull) {
+      evaluated = RunFullRefreshEntries(*this, refreshList_);
     } else {
-      std::unordered_set<std::string> dirtyKeys{changedKey};
-      RunRefreshEntries(*this, entries, &dirtyKeys);
+      dirtyKeyScratch_.Reset();
+      dirtyKeyScratch_.Add(changedKey);
+      evaluated = RunIndexedRefreshEntries(*this, refreshList_, &dirtyKeyScratch_);
+    }
+    if (runtime != nullptr) {
+      runtime->RecordReactiveRefresh(isFull, evaluated);
+    }
+  }
+
+  void DrainPendingReentrantRefreshes() {
+    std::uint32_t passes = 0;
+    while (IsCurrentlyMounted() && passes < kMaxReentrantRefreshPasses) {
+      if (pendingFullRefresh) {
+        pendingFullRefresh = false;
+        pendingReentrantKeys_.clear();
+        ExecuteSingleRefreshPass({});
+        ++passes;
+        continue;
+      }
+      if (pendingReentrantKeys_.empty()) {
+        break;
+      }
+      std::string nextKey = std::move(pendingReentrantKeys_.front());
+      pendingReentrantKeys_.erase(pendingReentrantKeys_.begin());
+      ExecuteSingleRefreshPass(nextKey);
+      ++passes;
+    }
+    pendingFullRefresh = false;
+    pendingReentrantKeys_.clear();
+  }
+
+  void RefreshKey(const std::string_view changedKey) {
+    if (!IsCurrentlyMounted()) {
+      isMounted = false;
+      return;
+    }
+    if (isRefreshing) {
+      QueueReentrantRefreshKey(changedKey);
+      return;
+    }
+
+    const auto self = shared_from_this();
+    isRefreshing = true;
+    struct RefreshScopeGuard {
+      UIViewInstance& view;
+      explicit RefreshScopeGuard(UIViewInstance& v) noexcept : view(v) {}
+      ~RefreshScopeGuard() noexcept {
+        view.isRefreshing = false;
+        view.pendingFullRefresh = false;
+        view.pendingReentrantKeys_.clear();
+        if (!view.isMounted && view.refreshList_.dispatchDepth == 0) {
+          view.refreshList_.ClearImmediateNoThrow();
+        }
+      }
+      RefreshScopeGuard(const RefreshScopeGuard&) = delete;
+      RefreshScopeGuard& operator=(const RefreshScopeGuard&) = delete;
+      RefreshScopeGuard(RefreshScopeGuard&&) = delete;
+      RefreshScopeGuard& operator=(RefreshScopeGuard&&) = delete;
+    } guard(*this);
+
+    ExecuteSingleRefreshPass(changedKey);
+    if (pendingFullRefresh || !pendingReentrantKeys_.empty()) {
+      DrainPendingReentrantRefreshes();
     }
     SyncInertAfterRefresh();
-    isRefreshing = false;
   }
 
   void Refresh() { RefreshKey(""); }
@@ -857,7 +1124,11 @@ struct UIViewInstance : std::enable_shared_from_this<UIViewInstance> {
       fn();
     }
     unmountFns.clear();
-    refreshEntries.clear();
+    refreshList_.ResetAllAndReleaseScratch();
+    dirtyKeyScratch_.ReleaseStorage();
+    pendingReentrantKeys_.clear();
+    pendingFullRefresh = false;
+    evalTextScratch_.clear();
     sliders.clear();
     changeCallbacks.clear();
     submitCallbacks.clear();
@@ -888,20 +1159,149 @@ struct UIViewInstance : std::enable_shared_from_this<UIViewInstance> {
   }
 };
 
-void RunRefreshEntries(const UIViewInstance& view, const std::vector<RefreshEntry>& entries,
-                       std::unordered_set<std::string>* dirtyKeys) {
-  for (const auto& entry : entries) {
-    if (!view.IsActiveOrBuilding()) {
-      return;
-    }
-    if (dirtyKeys != nullptr && !entry.deps.empty() && !MatchesAnyDep(entry.deps, *dirtyKeys)) {
-      continue;
-    }
-    entry.fn(dirtyKeys);
-    if (dirtyKeys != nullptr && !entry.producesKey.empty()) {
-      dirtyKeys->insert(entry.producesKey);
+void CollectCandidatesForMultiDirtyKeys(const RefreshEntryList& list, const DirtyKeyBuffer& dirtyKeys,
+                                        std::vector<std::size_t>& outCandidates) {
+  outCandidates.assign(list.wildcardIndices.begin(), list.wildcardIndices.end());
+  for (std::size_t i = 0; i < dirtyKeys.Size(); ++i) {
+    const auto it = list.depIndex.find(dirtyKeys.At(i));
+    if (it != list.depIndex.end()) {
+      outCandidates.insert(outCandidates.end(), it->second.begin(), it->second.end());
     }
   }
+  if (outCandidates.size() > 1) {
+    std::ranges::sort(outCandidates);
+    outCandidates.erase(std::ranges::unique(outCandidates).begin(), outCandidates.end());
+  }
+}
+
+void CollectCandidatesForDirtyKeys(const RefreshEntryList& list, const DirtyKeyBuffer& dirtyKeys,
+                                   std::vector<std::size_t>& outCandidates) {
+  outCandidates.clear();
+  if (dirtyKeys.Size() == 1) {
+    const auto it = list.depIndex.find(dirtyKeys.At(0));
+    const bool hasDep = (it != list.depIndex.end() && !it->second.empty());
+    const bool hasWild = !list.wildcardIndices.empty();
+    if (!hasDep && !hasWild) return;
+    if (hasDep && !hasWild) {
+      outCandidates.assign(it->second.begin(), it->second.end());
+      return;
+    }
+    if (!hasDep) {
+      outCandidates.assign(list.wildcardIndices.begin(), list.wildcardIndices.end());
+      return;
+    }
+    outCandidates.reserve(it->second.size() + list.wildcardIndices.size());
+    std::set_union(it->second.begin(), it->second.end(), list.wildcardIndices.begin(), list.wildcardIndices.end(),
+                   std::back_inserter(outCandidates));
+    return;
+  }
+  CollectCandidatesForMultiDirtyKeys(list, dirtyKeys, outCandidates);
+}
+
+void AppendProducedKeyCandidates(const RefreshEntryList& list, const std::string_view producedKey,
+                                 const std::uint64_t stamp, std::vector<std::size_t>& candidates,
+                                 const std::size_t tailStart) {
+  const auto it = list.depIndex.find(producedKey);
+  if (it == list.depIndex.end() || it->second.empty()) return;
+  bool addedAny = false;
+  for (const std::size_t depIdx : it->second) {
+    if (depIdx < list.runStampScratch.size() && list.runStampScratch[depIdx] != stamp) {
+      candidates.push_back(depIdx);
+      addedAny = true;
+    }
+  }
+  if (addedAny && tailStart < candidates.size()) {
+    auto tailBegin = candidates.begin() + static_cast<std::ptrdiff_t>(tailStart);
+    std::sort(tailBegin, candidates.end());
+    candidates.erase(std::unique(tailBegin, candidates.end()), candidates.end());
+  }
+}
+
+void InvokeRefreshEntry(const RefreshEntry& entry, DirtyKeyBuffer* dirtyKeys) {
+  if (entry.dirtyFn) {
+    entry.dirtyFn(dirtyKeys);
+  } else if (entry.simpleFn) {
+    entry.simpleFn();
+  }
+}
+
+std::uint64_t RunFullRefreshEntries(const UIViewInstance& view, RefreshEntryList& list) {
+  list.FlushPendingAdded();
+  std::uint64_t evaluated = 0;
+  {
+    const RefreshDispatchGuard guard(list);
+    const std::uint64_t startGen = list.mutationGeneration;
+    const std::size_t count = list.entries.size();
+    for (std::size_t i = 0; i < count; ++i) {
+      if (!view.IsActiveOrBuilding() || list.mutationGeneration != startGen) {
+        break;
+      }
+      InvokeRefreshEntry(list.entries[i], nullptr);
+      ++evaluated;
+    }
+  }
+  list.FlushPendingAdded();
+  return evaluated;
+}
+
+bool CanContinueRefreshDispatch(const UIViewInstance& view, const RefreshEntryList& list,
+                                const std::uint64_t startGen) {
+  return view.IsActiveOrBuilding() && list.mutationGeneration == startGen;
+}
+
+std::uint64_t ExecuteCandidateBatch(const UIViewInstance& view, RefreshEntryList& list, DirtyKeyBuffer* dirtyKeys,
+                                    std::vector<std::size_t>& candidates) {
+  const RefreshDispatchGuard guard(list);
+  const std::uint64_t startGen = list.mutationGeneration;
+  if (list.runStampScratch.size() < list.entries.size()) {
+    list.runStampScratch.resize(list.entries.size(), 0);
+  }
+  const std::uint64_t stamp = ++list.currentRunStamp;
+
+  std::uint64_t evaluated = 0;
+  for (std::size_t pos = 0; pos < candidates.size(); ++pos) {
+    if (!CanContinueRefreshDispatch(view, list, startGen)) {
+      return evaluated;
+    }
+    const std::size_t idx = candidates[pos];
+    if (idx >= list.entries.size() || list.runStampScratch[idx] == stamp) {
+      continue;
+    }
+    list.runStampScratch[idx] = stamp;
+
+    const RefreshEntry& entry = list.entries[idx];
+    InvokeRefreshEntry(entry, dirtyKeys);
+    ++evaluated;
+
+    if (!CanContinueRefreshDispatch(view, list, startGen)) {
+      return evaluated;
+    }
+    if (!entry.producesKey.empty() && dirtyKeys->Add(entry.producesKey)) {
+      AppendProducedKeyCandidates(list, entry.producesKey, stamp, candidates, pos + 1);
+    }
+  }
+  return evaluated;
+}
+
+std::uint64_t RunIndexedRefreshEntries(const UIViewInstance& view, RefreshEntryList& list, DirtyKeyBuffer* dirtyKeys) {
+  if (dirtyKeys == nullptr) {
+    return RunFullRefreshEntries(view, list);
+  }
+  list.FlushPendingAdded();
+  if (list.entries.empty()) {
+    return 0;
+  }
+
+  std::vector<std::size_t> localCandidates;
+  std::vector<std::size_t>& candidates = (list.dispatchDepth == 0) ? list.candidateScratch : localCandidates;
+  CollectCandidatesForDirtyKeys(list, *dirtyKeys, candidates);
+  if (candidates.empty()) {
+    return 0;
+  }
+
+  const std::uint64_t evaluated = ExecuteCandidateBatch(view, list, dirtyKeys, candidates);
+  list.FlushPendingAdded();
+  return evaluated;
 }
 
 std::shared_ptr<UIViewInstance> LockActiveView(const std::weak_ptr<UIViewInstance>& weakView) {
@@ -1906,7 +2306,7 @@ void AttachTooltipAttribute(const std::shared_ptr<UIViewInstance>& view, const E
 
   const Entity portalEnt = reg->CreateEntity();
   reg->SetParent(portalEnt, targetEntity);
-  const OssResolvedStyle tipStyle = view->stylesheet.Resolve("Tooltip", {}, "", {});
+  const OssResolvedStyle tipStyle = view->stylesheet->Resolve("Tooltip", {}, "", {});
   reg->AddComponent(portalEnt, UIRectComponent{});
   reg->AddComponent(portalEnt, UILayoutBoxComponent{});
   const OxmlNode emptyNode{};
@@ -2134,7 +2534,7 @@ void RebuildDropdownOptionEntities(const std::shared_ptr<UIViewInstance>& view, 
   dd.options.clear();
   dd.selectedIndex = -1;
 
-  const OssResolvedStyle itemStyle = view->stylesheet.Resolve("Option", {}, "", {});
+  const OssResolvedStyle itemStyle = view->stylesheet->Resolve("Option", {}, "", {});
   for (std::size_t i = 0; i < specs.size(); ++i) {
     const auto& [val, label] = specs[i];
     const int optIndex = static_cast<int>(i);
@@ -2197,7 +2597,7 @@ Entity CreateDropdownMenuPortalEntity(const std::shared_ptr<UIViewInstance>& vie
   menuBox.maxHeight = 260.0f;
   reg->AddComponent(menuEnt, menuBox);
 
-  const OssResolvedStyle menuStyle = view->stylesheet.Resolve("DropdownMenu", {}, "", {});
+  const OssResolvedStyle menuStyle = view->stylesheet->Resolve("DropdownMenu", {}, "", {});
   UIFlexComponent menuFlex = BuildFlexFromStyle(menuStyle.base, FlexDirection::Column, false);
   ApplyDefaultPadding(menuFlex, 4.0f, 4.0f);
   if (menuFlex.gap == 0.0f) menuFlex.gap = 2.0f;
@@ -2547,7 +2947,7 @@ void BindSpriteAttribute(const std::shared_ptr<UIViewInstance>& view, Entity ent
       const auto classes = ResolveNodeClasses(shallowNode, scope, *v->runtime->GetLua());
       const auto inlineProps = CollectInlineStyleProps(shallowNode, scope, *v->runtime->GetLua());
       const OssResolvedStyle resolved =
-          v->stylesheet.Resolve(shallowNode.tag, classes, shallowNode.GetAttr("id"), inlineProps);
+          v->stylesheet->Resolve(shallowNode.tag, classes, shallowNode.GetAttr("id"), inlineProps);
       ApplyResolvedMaterialId(r, entity, shallowNode, resolved);
     }
   };
@@ -2664,7 +3064,7 @@ void BindDynamicStyleAttributes(const std::shared_ptr<UIViewInstance>& view, Ent
         sol::state& l = *v->runtime->GetLua();
         const auto classes = ResolveNodeClasses(node, scope, l);
         const auto inlineProps = CollectInlineStyleProps(node, scope, l);
-        const OssResolvedStyle resolved = v->stylesheet.Resolve(node.tag, classes, node.GetAttr("id"), inlineProps);
+        const OssResolvedStyle resolved = v->stylesheet->Resolve(node.tag, classes, node.GetAttr("id"), inlineProps);
         ApplyResolvedBoxAndFlexUpdate(r, entity, node, resolved);
         ApplyResolvedVisualUpdate(r, entity, node, resolved);
       },
@@ -2686,8 +3086,12 @@ void BindTextAttribute(const std::shared_ptr<UIViewInstance>& view, Entity entit
         if (!v) return;
         Registry* r = v->runtime->GetRegistry();
         if (!r->IsAlive(entity) || !r->HasComponent<TextLabelComponent>(entity)) return;
-        r->GetComponent<TextLabelComponent>(entity).text =
-            EvalInterpolatedString(*v->runtime->GetLua(), rawText, scope);
+        EvalInterpolatedStringInto(*v->runtime->GetLua(), rawText, scope, v->evalTextScratch_);
+        if (!r->IsAlive(entity) || !r->HasComponent<TextLabelComponent>(entity)) return;
+        auto& lblText = r->GetComponent<TextLabelComponent>(entity).text;
+        if (lblText != v->evalTextScratch_) {
+          lblText.assign(v->evalTextScratch_);
+        }
       },
       std::move(deps));
 }
@@ -2943,7 +3347,7 @@ void ClearRepeaterSpawnedItems(const std::shared_ptr<UIViewInstance>& v, const s
     }
   }
   rec->spawnedEntities.clear();
-  rec->itemRefreshEntries.clear();
+  rec->itemRefreshList.Clear();
   std::erase_if(v->sliders, [r](const auto& kv) { return !r->IsAlive(kv.second->entity); });
   std::erase_if(v->changeCallbacks, [r](const auto& kv) { return !r->IsAlive(Entity(kv.first)); });
 }
@@ -2976,7 +3380,7 @@ std::optional<std::size_t> FindFocusedRepeaterIndex(Registry* r, const std::vect
 void FinalizeRepeaterItems(Registry* r, const std::shared_ptr<UIViewInstance>& v,
                            const std::shared_ptr<RepeaterRecord>& rec,
                            const std::optional<std::size_t> prevFocusedIdx) {
-  RunRefreshEntries(*v, rec->itemRefreshEntries, nullptr);
+  RunFullRefreshEntries(*v, rec->itemRefreshList);
   if (!v->IsActiveOrBuilding()) return;
   if (v->isInert || IsEntityInert(r, rec->parentEntity)) {
     for (const Entity e : rec->spawnedEntities) {
@@ -3007,7 +3411,7 @@ void RebuildRepeaterItems(const std::shared_ptr<UIViewInstance>& v, const std::s
   if (!listObj.is<sol::table>()) return;
 
   auto* prevSink = v->activeRefreshSink;
-  v->activeRefreshSink = &rec->itemRefreshEntries;
+  v->activeRefreshSink = &rec->itemRefreshList;
   const sol::table listTbl = listObj.as<sol::table>();
   const std::size_t len = listTbl.size();
   for (std::size_t idx = 1; idx <= len; ++idx) {
@@ -3048,8 +3452,10 @@ void MountRepeaterNode(const std::shared_ptr<UIViewInstance>& view, const OxmlNo
   rec->parentEntity = parentEntity;
   rec->itemTemplate = std::move(cleanTemplate);
   rec->clause = clause;
-  ExtractExprIdentifiers(clause.listExpr, rec->listDeps);
-  view->parentChildSlots[parentEntity.id].push_back(ChildOrderSlot{.isRepeater = true, .repeater = rec});
+  std::unordered_set<std::string> extractedListDeps;
+  ExtractExprIdentifiers(clause.listExpr, extractedListDeps);
+  rec->listDeps.assign(extractedListDeps.begin(), extractedListDeps.end());
+  view->parentChildSlots[parentEntity.id].push_back(ChildOrderSlot{.repeater = rec, .isRepeater = true});
 
   std::weak_ptr<UIViewInstance> weakView = view;
   std::vector<OxmlNode> savedSlots = (slotProjection != nullptr && slotProjection->nodes != nullptr)
@@ -3070,17 +3476,18 @@ void MountRepeaterNode(const std::shared_ptr<UIViewInstance>& view, const OxmlNo
 
   rebuild();
   view->AddRefreshEntry(RefreshEntry{
-      .deps = {},
+      .pendingDeps = {},
       .producesKey = {},
+      .simpleFn = {},
       // NOLINTNEXTLINE(misc-no-recursion)
-      .fn =
-          [weakView, rec, rebuild = std::move(rebuild)](std::unordered_set<std::string>* dirtyKeys) {
+      .dirtyFn =
+          [weakView, rec, rebuild = std::move(rebuild)](DirtyKeyBuffer* dirtyKeys) {
             auto v = LockActiveView(weakView);
             if (!v) return;
-            if (dirtyKeys == nullptr || rec->listDeps.empty() || MatchesAnyDep(rec->listDeps, *dirtyKeys)) {
+            if (dirtyKeys == nullptr || rec->listDeps.empty() || MatchesAnyDirtyKey(rec->listDeps, *dirtyKeys)) {
               rebuild();
             } else {
-              RunRefreshEntries(*v, rec->itemRefreshEntries, dirtyKeys);
+              RunIndexedRefreshEntries(*v, rec->itemRefreshList, dirtyKeys);
             }
           },
   });
@@ -3207,11 +3614,11 @@ Entity InstantiateCustomLuaWidget(const std::shared_ptr<UIViewInstance>& view, c
   Entity rootEnt{};
   bool createdFromTemplate = false;
   if (const sol::optional<std::string> tplStr = descriptor["template"]; tplStr && !tplStr->empty()) {
-    const OxmlParseResult parsed = OxmlParser::Parse(*tplStr);
-    if (parsed.ok && !parsed.document.roots.empty()) {
+    const auto parsed = view->runtime->LoadCachedInlineOxml(*tplStr);
+    if (parsed.ok && parsed.document && !parsed.document->roots.empty()) {
       sol::table tplScope = view->MakeScope(props);
       const SlotProjection proj{&node.children, scope};
-      rootEnt = InstantiateNode(view, parsed.document.roots.front(), parent, tplScope, &proj, activeRadioGroup);
+      rootEnt = InstantiateNode(view, parsed.document->roots.front(), parent, tplScope, &proj, activeRadioGroup);
       createdFromTemplate = true;
     }
   }
@@ -3426,8 +3833,9 @@ Entity InstantiateNode(const std::shared_ptr<UIViewInstance>& view, const OxmlNo
   Registry* reg = view->runtime->GetRegistry();
   sol::state& lua = *view->runtime->GetLua();
 
-  if (const auto useIt = view->importedUses.find(node.tag); useIt != view->importedUses.end()) {
-    return InstantiateImportedUse(view, node, useIt->second, parent, scope, activeRadioGroup);
+  if (const auto useIt = view->importedUses.find(node.tag);
+      useIt != view->importedUses.end() && useIt->second != nullptr) {
+    return InstantiateImportedUse(view, node, *useIt->second, parent, scope, activeRadioGroup);
   }
   if (const sol::table* customDesc = view->runtime->FindCustomWidget(node.tag); customDesc != nullptr) {
     return InstantiateCustomLuaWidget(view, node, *customDesc, parent, scope, activeRadioGroup);
@@ -3440,7 +3848,7 @@ Entity InstantiateNode(const std::shared_ptr<UIViewInstance>& view, const OxmlNo
 
   const auto classes = ResolveNodeClasses(node, scope, lua);
   const auto inlineProps = CollectInlineStyleProps(node, scope, lua);
-  const OssResolvedStyle resolved = view->stylesheet.Resolve(node.tag, classes, node.GetAttr("id"), inlineProps);
+  const OssResolvedStyle resolved = view->stylesheet->Resolve(node.tag, classes, node.GetAttr("id"), inlineProps);
 
   AttachCanvasIfRoot(reg, entity, node, parent.has_value());
   AttachCommonComponents(reg, entity, node, resolved);
@@ -3464,7 +3872,7 @@ Entity InstantiateNode(const std::shared_ptr<UIViewInstance>& view, const OxmlNo
 
 bool IsTableObservable(const sol::table& tbl) { return tbl.valid() && tbl.get_or("__is_observable", false); }
 
-void SubscribeObservableTable(sol::table& obsTbl, const std::function<void(const std::string&)>& fn) {
+void SubscribeObservableTable(sol::table& obsTbl, const std::function<void(std::string_view)>& fn) {
   sol::protected_function subFn = obsTbl.get<sol::protected_function>("__subscribe");
   if (subFn.valid()) {
     LogIfLuaError(subFn(obsTbl, fn), "UI observable __subscribe");
@@ -3478,13 +3886,15 @@ void AppendUniqueStr(std::vector<std::string>& out, const std::string& val) {
 }
 
 struct LoadedViewResources {
-  bool ok = true;
-  std::string errorFile{};
-  int errorLine = 0;
-  std::string error{};
-  OssStylesheet stylesheet{};
-  std::unordered_map<std::string, OxmlDocument> uses{};
+  std::shared_ptr<const OssStylesheet> stylesheet{EmptyStylesheet()};
+  std::shared_ptr<const std::vector<std::string>> styleStaticAssetIds{EmptyAssetIdList()};
+  std::unordered_map<std::string, std::shared_ptr<const OxmlDocument>> uses{};
+  std::vector<std::shared_ptr<const std::vector<std::string>>> useStaticAssetIds{};
   std::vector<std::string> watchedPaths{};
+  std::string errorFile{};
+  std::string error{};
+  int errorLine = 0;
+  bool ok = true;
 
   void RecordError(std::string file, int line, std::string msg) {
     if (!ok) return;
@@ -3495,41 +3905,40 @@ struct LoadedViewResources {
   }
 };
 
-void LoadDeclaredStylesForView(UIRuntime* runtime, const OxmlDocument& doc, LoadedViewResources& out) {
+void LoadDeclaredStylesForView(UIRuntime* runtime, const OxmlDocument& doc,
+                               std::vector<UIRuntime::CachedOssLoadResult>& outParts, LoadedViewResources& out,
+                               const bool bypassCache) {
   for (const auto& styleImp : doc.styles) {
-    std::string styleDiskPath;
-    const auto ossText = runtime->ReadTextAsset(styleImp.src, &styleDiskPath);
-    AppendUniqueStr(out.watchedPaths, styleDiskPath);
-    if (!ossText.has_value()) {
+    auto loaded = runtime->LoadCachedOssFile(styleImp.src, bypassCache);
+    AppendUniqueStr(out.watchedPaths, loaded.resolvedPath);
+    if (loaded.missing) {
       const std::string msg = "missing stylesheet '" + styleImp.src + "'";
       Logger::Error("ui.mount: " + msg);
       out.RecordError(styleImp.src, styleImp.line, msg);
       continue;
     }
-    const OssParseResult ossRes = OssParser::Parse(*ossText);
-    if (ossRes.ok) {
-      out.stylesheet.MergeFrom(ossRes.stylesheet);
+    if (loaded.ok && loaded.stylesheet != nullptr) {
+      outParts.push_back(std::move(loaded));
     } else {
-      const std::string msg = "OSS parse error in '" + styleImp.src + "': " + ossRes.error;
+      const std::string msg = "OSS parse error in '" + styleImp.src + "': " + loaded.error;
       Logger::Error("ui.mount: " + msg);
-      out.RecordError(styleImp.src, ossRes.errorLine, ossRes.error);
+      out.RecordError(styleImp.src, loaded.errorLine, loaded.error);
     }
   }
 }
 
 void LoadExtraOptionStylesFromSources(UIRuntime* runtime, const std::vector<std::string>& extraStyles,
-                                      LoadedViewResources& out) {
+                                      std::vector<UIRuntime::CachedOssLoadResult>& outParts, LoadedViewResources& out,
+                                      const bool bypassCache) {
   for (const std::string& s : extraStyles) {
-    std::string styleDiskPath;
     const bool isInline = (s.find('{') != std::string::npos);
-    const auto text = isInline ? std::optional<std::string>(s) : runtime->ReadTextAsset(s, &styleDiskPath);
-    AppendUniqueStr(out.watchedPaths, styleDiskPath);
-    if (!text.has_value()) continue;
-    const OssParseResult ossRes = OssParser::Parse(*text);
-    if (ossRes.ok) {
-      out.stylesheet.MergeFrom(ossRes.stylesheet);
+    auto loaded = isInline ? runtime->LoadCachedInlineOss(s) : runtime->LoadCachedOssFile(s, bypassCache);
+    AppendUniqueStr(out.watchedPaths, loaded.resolvedPath);
+    if (loaded.missing) continue;
+    if (loaded.ok && loaded.stylesheet != nullptr) {
+      outParts.push_back(std::move(loaded));
     } else {
-      out.RecordError(isInline ? "<inline-oss>" : s, ossRes.errorLine, ossRes.error);
+      out.RecordError(isInline ? "<inline-oss>" : s, loaded.errorLine, loaded.error);
     }
   }
 }
@@ -3547,38 +3956,44 @@ std::vector<std::string> ExtractExtraStyleSources(const sol::optional<sol::table
   return sources;
 }
 
-void LoadUsesForView(UIRuntime* runtime, const OxmlDocument& doc, LoadedViewResources& out) {
+void LoadUsesForView(UIRuntime* runtime, const OxmlDocument& doc, LoadedViewResources& out, const bool bypassCache) {
   for (const auto& useImp : doc.uses) {
-    std::string useDiskPath;
-    const auto useText = (!useImp.src.empty() && useImp.src.front() == '<')
-                             ? std::optional<std::string>(useImp.src)
-                             : runtime->ReadTextAsset(useImp.src, &useDiskPath);
-    AppendUniqueStr(out.watchedPaths, useDiskPath);
-    if (!useText.has_value()) {
+    const bool isInline = (!useImp.src.empty() && useImp.src.front() == '<');
+    auto loaded =
+        isInline ? runtime->LoadCachedInlineOxml(useImp.src) : runtime->LoadCachedOxmlFile(useImp.src, bypassCache);
+    AppendUniqueStr(out.watchedPaths, loaded.resolvedPath);
+    if (loaded.missing) {
       const std::string msg = "missing <Use src='" + useImp.src + "'>";
       Logger::Error("ui.mount: " + msg);
       out.RecordError(useImp.src, useImp.line, msg);
       continue;
     }
-    const OxmlParseResult useParsed = OxmlParser::Parse(*useText);
-    if (useParsed.ok) {
-      out.uses[useImp.name] = useParsed.document;
+    if (loaded.ok && loaded.document != nullptr) {
+      out.uses[useImp.name] = std::move(loaded.document);
+      if (loaded.staticAssetIds != nullptr && !loaded.staticAssetIds->empty()) {
+        out.useStaticAssetIds.push_back(std::move(loaded.staticAssetIds));
+      }
     } else {
-      const std::string msg = "failed to parse <Use src='" + useImp.src + "'>: " + useParsed.error;
+      const std::string msg = "failed to parse <Use src='" + useImp.src + "'>: " + loaded.error;
       Logger::Error("ui.mount: " + msg);
-      out.RecordError(useImp.src, useParsed.errorLine, useParsed.error);
+      out.RecordError(useImp.src, loaded.errorLine, loaded.error);
     }
   }
 }
 
 LoadedViewResources LoadResourcesForDocument(UIRuntime* runtime, const OxmlDocument& doc,
                                              const std::vector<std::string>& extraStyles,
-                                             const std::string& resolvedMainPath) {
+                                             const std::string& resolvedMainPath, const bool bypassCache = false) {
   LoadedViewResources res;
   AppendUniqueStr(res.watchedPaths, resolvedMainPath);
-  LoadDeclaredStylesForView(runtime, doc, res);
-  LoadExtraOptionStylesFromSources(runtime, extraStyles, res);
-  LoadUsesForView(runtime, doc, res);
+  std::vector<UIRuntime::CachedOssLoadResult> styleParts;
+  styleParts.reserve(doc.styles.size() + extraStyles.size());
+  LoadDeclaredStylesForView(runtime, doc, styleParts, res, bypassCache);
+  LoadExtraOptionStylesFromSources(runtime, extraStyles, styleParts, res, bypassCache);
+  auto [mergedSheet, mergedAssetIds] = runtime->ResolveMergedStylesheet(styleParts);
+  res.stylesheet = std::move(mergedSheet);
+  res.styleStaticAssetIds = std::move(mergedAssetIds);
+  LoadUsesForView(runtime, doc, res, bypassCache);
   return res;
 }
 
@@ -3605,6 +4020,20 @@ void CollectStaticRefsFromStylesheet(const OssStylesheet& sheet, std::vector<std
   }
 }
 
+std::shared_ptr<const std::vector<std::string>> BuildDocStaticAssetIds(const OxmlDocument& doc) {
+  auto ids = std::make_shared<std::vector<std::string>>();
+  CollectStaticRefsFromDoc(doc, *ids);
+  if (ids->empty()) return EmptyAssetIdList();
+  return ids;
+}
+
+std::shared_ptr<const std::vector<std::string>> BuildStylesheetStaticAssetIds(const OssStylesheet& sheet) {
+  auto ids = std::make_shared<std::vector<std::string>>();
+  CollectStaticRefsFromStylesheet(sheet, *ids);
+  if (ids->empty()) return EmptyAssetIdList();
+  return ids;
+}
+
 bool CanAcquireAssetType(AssetType type, SDL_Renderer* renderer, MIX_Mixer* mixer) {
   switch (type) {
     case AssetType::Texture:
@@ -3618,19 +4047,29 @@ bool CanAcquireAssetType(AssetType type, SDL_Renderer* renderer, MIX_Mixer* mixe
   }
 }
 
-std::vector<std::string> AcquireViewCatalogAssets(UIRuntime* runtime, const OxmlDocument& doc,
-                                                  const OssStylesheet& sheet,
-                                                  const std::unordered_map<std::string, OxmlDocument>& uses) {
+void AppendUniqueAssetIds(const std::shared_ptr<const std::vector<std::string>>& ids,
+                          std::vector<std::string>& candidates) {
+  if (!ids) return;
+  for (const std::string& id : *ids) {
+    AppendUniqueStr(candidates, id);
+  }
+}
+
+std::vector<std::string> AcquireViewCatalogAssets(
+    UIRuntime* runtime, const std::shared_ptr<const std::vector<std::string>>& docAssetIds,
+    const std::shared_ptr<const std::vector<std::string>>& styleAssetIds,
+    const std::vector<std::shared_ptr<const std::vector<std::string>>>& useAssetIds) {
   std::vector<std::string> acquired;
   AssetManager* am = runtime != nullptr ? runtime->GetAssetManager() : nullptr;
   if (am == nullptr) return acquired;
 
   std::vector<std::string> candidates;
-  CollectStaticRefsFromDoc(doc, candidates);
-  for (const auto& [_, useDoc] : uses) {
-    CollectStaticRefsFromDoc(useDoc, candidates);
+  AppendUniqueAssetIds(docAssetIds, candidates);
+  for (const auto& ids : useAssetIds) {
+    AppendUniqueAssetIds(ids, candidates);
   }
-  CollectStaticRefsFromStylesheet(sheet, candidates);
+  AppendUniqueAssetIds(styleAssetIds, candidates);
+  if (candidates.empty()) return acquired;
 
   Registry* reg = runtime->GetRegistry();
   const auto* ctx = reg != nullptr ? reg->TryGet<EngineContext>() : nullptr;
@@ -3697,7 +4136,7 @@ void ApplyMountOptions(const sol::optional<sol::table>& opts, const std::shared_
 void BindViewContextObservable(const std::weak_ptr<UIViewInstance>& weakView) {
   auto v = weakView.lock();
   if (!v || !IsTableObservable(v->context)) return;
-  SubscribeObservableTable(v->context, [weakView](const std::string& changedKey) {
+  SubscribeObservableTable(v->context, [weakView](const std::string_view changedKey) {
     if (auto locked = weakView.lock()) {
       locked->RefreshKey(changedKey);
     }
@@ -3768,16 +4207,19 @@ void PopulateMountViewTable(const std::shared_ptr<UIViewInstance>& view) {
   });
 }
 
-void RebuildViewTreeForReload(UIRuntime* runtime, const std::shared_ptr<UIViewInstance>& v, const OxmlDocument& doc,
+void RebuildViewTreeForReload(UIRuntime* runtime, const std::shared_ptr<UIViewInstance>& v,
+                              const std::shared_ptr<const OxmlDocument>& doc,
+                              const std::shared_ptr<const std::vector<std::string>>& docAssetIds,
                               LoadedViewResources& resources, const std::optional<Entity>& savedParent) {
-  std::vector<std::string> newlyAcquired = AcquireViewCatalogAssets(runtime, doc, resources.stylesheet, resources.uses);
+  std::vector<std::string> newlyAcquired =
+      AcquireViewCatalogAssets(runtime, docAssetIds, resources.styleStaticAssetIds, resources.useStaticAssetIds);
   std::vector<std::string> prevAcquired = std::move(v->acquiredAssetIds);
 
   Registry* reg = runtime->GetRegistry();
   if (reg != nullptr && reg->IsAlive(v->rootEntity)) {
     reg->BlamEntity(v->rootEntity);
   }
-  v->refreshEntries.clear();
+  v->refreshList_.Clear();
   v->unmountFns.clear();
   v->sliders.clear();
   v->changeCallbacks.clear();
@@ -3793,11 +4235,11 @@ void RebuildViewTreeForReload(UIRuntime* runtime, const std::shared_ptr<UIViewIn
     am->ReleaseAll(prevAcquired);
   }
 
-  SeedParamsFromDocument(v, doc, *runtime->GetLua());
+  SeedParamsFromDocument(v, *doc, *runtime->GetLua());
   const sol::table reloadedScope = v->MakeScope();
   {
     const UIViewInstance::BuildingTreeGuard guard(*v);
-    v->rootEntity = InstantiateNode(v, doc.roots.front(), savedParent, reloadedScope, nullptr, nullptr);
+    v->rootEntity = InstantiateNode(v, doc->roots.front(), savedParent, reloadedScope, nullptr, nullptr);
   }
   v->viewTable.set("root", v->rootEntity);
   v->Refresh();
@@ -3805,26 +4247,26 @@ void RebuildViewTreeForReload(UIRuntime* runtime, const std::shared_ptr<UIViewIn
 
 bool ReloadMountedView(UIRuntime* runtime, const std::shared_ptr<UIViewInstance>& v, const std::string& sourceStr,
                        const std::optional<Entity>& savedParent, std::vector<std::string>* watchedFilesOut = nullptr,
-                       std::unordered_map<std::string, fs::file_time_type>* lastWriteTimesOut = nullptr) {
+                       std::unordered_map<std::string, fs::file_time_type>* lastWriteTimesOut = nullptr,
+                       const bool forceReload = false) {
   if (v == nullptr || !v->IsCurrentlyMounted()) return false;
-  std::string resolvedMainPath;
-  const auto loaded = runtime->ReadTextAsset(sourceStr, &resolvedMainPath);
-  if (!loaded.has_value()) {
+  const auto reParsed = runtime->LoadCachedOxmlFile(sourceStr, forceReload);
+  if (reParsed.missing) {
     const std::string err = "failed to read OXML asset '" + sourceStr + "'";
     Logger::Error("UIRuntime: hot-reload " + err);
     runtime->RecordDiagnosticsError(sourceStr, 0, err);
     return false;
   }
-  const OxmlParseResult reParsed = OxmlParser::Parse(*loaded);
-  if (!reParsed.ok || reParsed.document.roots.empty()) {
+  if (!reParsed.ok || !reParsed.document || reParsed.document->roots.empty()) {
     const std::string err = reParsed.error.empty() ? "OXML document contains no root elements" : reParsed.error;
     Logger::Error("UIRuntime: hot-reload OXML parse error: " + err);
-    runtime->RecordDiagnosticsError(resolvedMainPath.empty() ? sourceStr : resolvedMainPath, reParsed.errorLine, err);
+    runtime->RecordDiagnosticsError(reParsed.resolvedPath.empty() ? sourceStr : reParsed.resolvedPath,
+                                    reParsed.errorLine, err);
     return false;
   }
 
   LoadedViewResources resources =
-      LoadResourcesForDocument(runtime, reParsed.document, v->extraStyleSources, resolvedMainPath);
+      LoadResourcesForDocument(runtime, *reParsed.document, v->extraStyleSources, reParsed.resolvedPath, forceReload);
   if (!resources.ok) {
     if (watchedFilesOut != nullptr && lastWriteTimesOut != nullptr) {
       MergeNewWatchPaths(*watchedFilesOut, *lastWriteTimesOut, resources.watchedPaths);
@@ -3833,13 +4275,146 @@ bool ReloadMountedView(UIRuntime* runtime, const std::shared_ptr<UIViewInstance>
     return false;
   }
 
-  RebuildViewTreeForReload(runtime, v, reParsed.document, resources, savedParent);
+  RebuildViewTreeForReload(runtime, v, reParsed.document, reParsed.staticAssetIds, resources, savedParent);
 
   if (watchedFilesOut != nullptr && lastWriteTimesOut != nullptr) {
     SyncRecordWatchTimes(*watchedFilesOut, *lastWriteTimesOut, resources.watchedPaths);
   }
   runtime->RecordDiagnosticsSuccess(std::move(resources.watchedPaths), /*isReload=*/true);
   return true;
+}
+
+constexpr std::size_t kMaxFileDocumentCacheEntries = 256;
+constexpr std::size_t kMaxInlineDocumentCacheEntries = 256;
+constexpr std::size_t kMaxMergedStylesheetCacheEntries = 128;
+
+std::uint64_t Fnv1a64(const std::string_view data) noexcept {
+  std::uint64_t hash = 14695981039346656037ULL;
+  for (const char c : data) {
+    hash ^= static_cast<std::uint8_t>(c);
+    hash *= 1099511628211ULL;
+  }
+  return hash;
+}
+
+std::uint64_t HashGenerationList(const std::vector<std::uint64_t>& gens) noexcept {
+  std::uint64_t hash = 14695981039346656037ULL;
+  for (const std::uint64_t g : gens) {
+    hash ^= g;
+    hash *= 1099511628211ULL;
+  }
+  return hash;
+}
+
+template <typename MapT>
+void EvictOldestCacheEntry(MapT& cache, const std::size_t maxEntries) {
+  if (cache.size() < maxEntries || cache.empty()) return;
+  auto oldest = cache.begin();
+  for (auto it = std::next(cache.begin()); it != cache.end(); ++it) {
+    if (it->second.lastUsedTick < oldest->second.lastUsedTick) {
+      oldest = it;
+    }
+  }
+  cache.erase(oldest);
+}
+
+std::string ResolveTextAssetFullPath(const AssetManager& am, const std::string& pathOrId) {
+  if (const CatalogEntry* entry = am.GetCatalog().Find(pathOrId); entry != nullptr) {
+    return entry->fullPath;
+  }
+  const std::string filename = octarine::PathToUtf8(octarine::Utf8Path(pathOrId).filename());
+  if (const CatalogEntry* byFile = am.GetCatalog().Find(filename); byFile != nullptr) {
+    return byFile->fullPath;
+  }
+  return am.GetFullPath(pathOrId);
+}
+
+std::optional<std::string> ResolveAssetPakEntryKey(const AssetManager& am, const std::string& fullPath) {
+  const AssetPak* pak = am.GetAssetPak();
+  if (pak == nullptr || !pak->IsOpen()) return std::nullopt;
+  if (pak->Contains(fullPath)) return fullPath;
+
+  const fs::path normFullPath = octarine::Utf8Path(fullPath).lexically_normal();
+  std::string normFullStr = octarine::PathToGenericUtf8(normFullPath);
+  if (normFullStr != fullPath && pak->Contains(normFullStr)) {
+    return normFullStr;
+  }
+
+  const std::string basePathStr = am.GetBasePath();
+  if (basePathStr.empty()) return std::nullopt;
+  fs::path normBase = octarine::Utf8Path(basePathStr).lexically_normal();
+  while (normBase.filename().empty() && normBase.has_parent_path() && normBase != normBase.root_path()) {
+    normBase = normBase.parent_path();
+  }
+  const fs::path rel = normFullPath.lexically_relative(normBase);
+  if (!rel.empty() && rel != "." && *rel.begin() != "..") {
+    std::string relStr = octarine::PathToGenericUtf8(rel);
+    if (pak->Contains(relStr)) return relStr;
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> ReadTextFromOpenAssetIO(const AssetManager& am, const std::string& fullPath) {
+  SDL_IOStream* io = am.OpenAssetIO(fullPath);
+  if (io == nullptr) return std::nullopt;
+  std::size_t size = 0;
+  void* data = SDL_LoadFile_IO(io, &size, true);
+  if (data == nullptr) return std::nullopt;
+  std::string text(static_cast<const char*>(data), size);
+  SDL_free(data);
+  return text;
+}
+
+struct ProbedAssetSource {
+  std::string fullPath{};
+  std::string cacheKey{};
+  fs::file_time_type mtime{};
+  std::uintmax_t fileSize = 0;
+  const AssetPak* pak = nullptr;
+  bool resolved = false;
+  bool blockedByShippedPak = false;
+  bool isPak = false;
+  bool hasValidStamp = false;
+};
+
+ProbedAssetSource ProbeAssetSource(const AssetManager& am, const std::string& pathOrId) {
+  ProbedAssetSource probed;
+  probed.fullPath = ResolveTextAssetFullPath(am, pathOrId);
+  if (probed.fullPath.empty()) return probed;
+  probed.resolved = true;
+
+  if (const AssetPak* pak = am.GetAssetPak(); pak != nullptr && pak->IsOpen()) {
+    if (const auto pakKey = ResolveAssetPakEntryKey(am, probed.fullPath); pakKey.has_value()) {
+      probed.isPak = true;
+      probed.pak = pak;
+      probed.cacheKey = "pak:" + *pakKey;
+      probed.hasValidStamp = true;
+      return probed;
+    }
+#if defined(OCTARINE_SHIPPED) && !defined(OCTARINE_ALLOW_LOOSE_ASSETS)
+    probed.blockedByShippedPak = true;
+    return probed;
+#endif
+  }
+
+  std::error_code canonEc;
+  const fs::path inputPath = octarine::Utf8Path(probed.fullPath);
+  fs::path canonical = fs::weakly_canonical(inputPath, canonEc);
+  if (canonEc) {
+    canonical = inputPath.lexically_normal();
+  }
+  probed.cacheKey = "file:" + octarine::PathToGenericUtf8(canonical);
+
+  std::error_code mtimeEc;
+  std::error_code sizeEc;
+  const auto mtime = fs::last_write_time(canonical, mtimeEc);
+  const auto sz = fs::file_size(canonical, sizeEc);
+  if (!mtimeEc && !sizeEc) {
+    probed.mtime = mtime;
+    probed.fileSize = sz;
+    probed.hasValidStamp = true;
+  }
+  return probed;
 }
 
 }  // namespace
@@ -3851,6 +4426,304 @@ AssetManager* UIRuntime::GetAssetManager() const {
   if (asset_manager_ != nullptr) return asset_manager_;
   if (registry_ != nullptr) return registry_->TryGet<AssetManager>();
   return nullptr;
+}
+
+void UIRuntime::ClearDocumentCaches() {
+  oxml_file_cache_.clear();
+  oxml_inline_cache_.clear();
+  oss_file_cache_.clear();
+  oss_inline_cache_.clear();
+  merged_oss_cache_.clear();
+}
+
+UIDocumentCacheStats UIRuntime::GetDocumentCacheStats() const noexcept {
+  UIDocumentCacheStats stats = doc_cache_stats_;
+  stats.oxmlEntryCount = oxml_file_cache_.size() + oxml_inline_cache_.size();
+  stats.ossEntryCount = oss_file_cache_.size() + oss_inline_cache_.size();
+  return stats;
+}
+
+void UIRuntime::RecordReactiveRefresh(const bool isFullRefresh, const std::uint64_t entriesEvaluated) noexcept {
+  if (isFullRefresh) {
+    ++refresh_stats_.fullRefreshCalls;
+  } else {
+    ++refresh_stats_.keyedRefreshCalls;
+  }
+  refresh_stats_.entriesEvaluated += entriesEvaluated;
+}
+
+UIRuntime::CachedFileStamp UIRuntime::MakeFileStamp(const AssetPak* pak, const std::filesystem::file_time_type mtime,
+                                                    const std::uintmax_t fileSize) noexcept {
+  if (pak != nullptr) {
+    return CachedFileStamp::ForPak(pak, pak->OpenGeneration(), pak->MappedSize(), pak->Size(), pak->Version(),
+                                   pak->IsEncrypted());
+  }
+  return CachedFileStamp::ForLooseFile(mtime, fileSize);
+}
+
+UIRuntime::CachedOxmlLoadResult UIRuntime::LoadCachedOxmlFile(const std::string& pathOrId, const bool bypassCache) {
+  CachedOxmlLoadResult res;
+  AssetManager* am = GetAssetManager();
+  if (am == nullptr) {
+    res.missing = true;
+    return res;
+  }
+
+  const ProbedAssetSource probed = ProbeAssetSource(*am, pathOrId);
+  res.resolvedPath = probed.fullPath;
+  if (!probed.resolved || probed.blockedByShippedPak) {
+    res.missing = true;
+    return res;
+  }
+
+  CachedFileStamp stamp{};
+  if (probed.hasValidStamp) {
+    stamp = MakeFileStamp(probed.pak, probed.mtime, probed.fileSize);
+    if (const auto it = oxml_file_cache_.find(probed.cacheKey);
+        !bypassCache && it != oxml_file_cache_.end() && it->second.stamp == stamp) {
+      it->second.lastUsedTick = ++cache_tick_;
+      ++doc_cache_stats_.oxmlHits;
+      res.ok = true;
+      res.document = it->second.document;
+      res.staticAssetIds = it->second.staticAssetIds;
+      res.generation = it->second.generation;
+      return res;
+    }
+  } else {
+    oxml_file_cache_.erase(probed.cacheKey);
+  }
+
+  ++doc_cache_stats_.oxmlMisses;
+  const auto text = ReadTextFromOpenAssetIO(*am, probed.fullPath);
+  if (!text.has_value()) {
+    oxml_file_cache_.erase(probed.cacheKey);
+    res.missing = true;
+    return res;
+  }
+
+  OxmlParseResult parsed = OxmlParser::Parse(*text);
+  if (!parsed.ok) {
+    oxml_file_cache_.erase(probed.cacheKey);
+    res.error = std::move(parsed.error);
+    res.errorLine = parsed.errorLine;
+    return res;
+  }
+
+  auto docPtr = std::make_shared<const OxmlDocument>(std::move(parsed.document));
+  auto assetIds = BuildDocStaticAssetIds(*docPtr);
+  const std::uint64_t gen = ++cache_generation_;
+  if (probed.hasValidStamp) {
+    if (!oxml_file_cache_.contains(probed.cacheKey)) {
+      EvictOldestCacheEntry(oxml_file_cache_, kMaxFileDocumentCacheEntries);
+    }
+    oxml_file_cache_[probed.cacheKey] = CachedOxmlFileEntry{
+        .stamp = stamp,
+        .document = docPtr,
+        .staticAssetIds = assetIds,
+        .generation = gen,
+        .lastUsedTick = ++cache_tick_,
+    };
+  }
+  res.ok = true;
+  res.document = std::move(docPtr);
+  res.staticAssetIds = std::move(assetIds);
+  res.generation = gen;
+  return res;
+}
+
+UIRuntime::CachedOxmlLoadResult UIRuntime::LoadCachedInlineOxml(const std::string_view xmlText) {
+  CachedOxmlLoadResult res;
+  const std::uint64_t hash = Fnv1a64(xmlText);
+  if (const auto it = oxml_inline_cache_.find(hash);
+      it != oxml_inline_cache_.end() && it->second.sourceText == xmlText) {
+    it->second.lastUsedTick = ++cache_tick_;
+    ++doc_cache_stats_.oxmlHits;
+    res.ok = true;
+    res.document = it->second.document;
+    res.staticAssetIds = it->second.staticAssetIds;
+    res.generation = it->second.generation;
+    return res;
+  }
+
+  ++doc_cache_stats_.oxmlMisses;
+  OxmlParseResult parsed = OxmlParser::Parse(xmlText);
+  if (!parsed.ok) {
+    res.error = std::move(parsed.error);
+    res.errorLine = parsed.errorLine;
+    return res;
+  }
+
+  auto docPtr = std::make_shared<const OxmlDocument>(std::move(parsed.document));
+  auto assetIds = BuildDocStaticAssetIds(*docPtr);
+  const std::uint64_t gen = ++cache_generation_;
+  if (!oxml_inline_cache_.contains(hash)) {
+    EvictOldestCacheEntry(oxml_inline_cache_, kMaxInlineDocumentCacheEntries);
+  }
+  oxml_inline_cache_[hash] = CachedInlineOxmlEntry{
+      .sourceText = std::string(xmlText),
+      .document = docPtr,
+      .staticAssetIds = assetIds,
+      .generation = gen,
+      .lastUsedTick = ++cache_tick_,
+  };
+  res.ok = true;
+  res.document = std::move(docPtr);
+  res.staticAssetIds = std::move(assetIds);
+  res.generation = gen;
+  return res;
+}
+
+UIRuntime::CachedOssLoadResult UIRuntime::LoadCachedOssFile(const std::string& pathOrId, const bool bypassCache) {
+  CachedOssLoadResult res;
+  AssetManager* am = GetAssetManager();
+  if (am == nullptr) {
+    res.missing = true;
+    return res;
+  }
+
+  const ProbedAssetSource probed = ProbeAssetSource(*am, pathOrId);
+  res.resolvedPath = probed.fullPath;
+  if (!probed.resolved || probed.blockedByShippedPak) {
+    res.missing = true;
+    return res;
+  }
+
+  CachedFileStamp stamp{};
+  if (probed.hasValidStamp) {
+    stamp = MakeFileStamp(probed.pak, probed.mtime, probed.fileSize);
+    if (const auto it = oss_file_cache_.find(probed.cacheKey);
+        !bypassCache && it != oss_file_cache_.end() && it->second.stamp == stamp) {
+      it->second.lastUsedTick = ++cache_tick_;
+      ++doc_cache_stats_.ossHits;
+      res.ok = true;
+      res.stylesheet = it->second.stylesheet;
+      res.staticAssetIds = it->second.staticAssetIds;
+      res.generation = it->second.generation;
+      return res;
+    }
+  } else {
+    oss_file_cache_.erase(probed.cacheKey);
+  }
+
+  ++doc_cache_stats_.ossMisses;
+  const auto text = ReadTextFromOpenAssetIO(*am, probed.fullPath);
+  if (!text.has_value()) {
+    oss_file_cache_.erase(probed.cacheKey);
+    res.missing = true;
+    return res;
+  }
+
+  OssParseResult parsed = OssParser::Parse(*text);
+  if (!parsed.ok) {
+    oss_file_cache_.erase(probed.cacheKey);
+    res.error = std::move(parsed.error);
+    res.errorLine = parsed.errorLine;
+    return res;
+  }
+
+  auto sheetPtr = std::make_shared<const OssStylesheet>(std::move(parsed.stylesheet));
+  auto assetIds = BuildStylesheetStaticAssetIds(*sheetPtr);
+  const std::uint64_t gen = ++cache_generation_;
+  if (probed.hasValidStamp) {
+    if (!oss_file_cache_.contains(probed.cacheKey)) {
+      EvictOldestCacheEntry(oss_file_cache_, kMaxFileDocumentCacheEntries);
+    }
+    oss_file_cache_[probed.cacheKey] = CachedOssFileEntry{
+        .stamp = stamp,
+        .stylesheet = sheetPtr,
+        .staticAssetIds = assetIds,
+        .generation = gen,
+        .lastUsedTick = ++cache_tick_,
+    };
+  }
+  res.ok = true;
+  res.stylesheet = std::move(sheetPtr);
+  res.staticAssetIds = std::move(assetIds);
+  res.generation = gen;
+  return res;
+}
+
+UIRuntime::CachedOssLoadResult UIRuntime::LoadCachedInlineOss(const std::string_view ossText) {
+  CachedOssLoadResult res;
+  const std::uint64_t hash = Fnv1a64(ossText);
+  if (const auto it = oss_inline_cache_.find(hash); it != oss_inline_cache_.end() && it->second.sourceText == ossText) {
+    it->second.lastUsedTick = ++cache_tick_;
+    ++doc_cache_stats_.ossHits;
+    res.ok = true;
+    res.stylesheet = it->second.stylesheet;
+    res.staticAssetIds = it->second.staticAssetIds;
+    res.generation = it->second.generation;
+    return res;
+  }
+
+  ++doc_cache_stats_.ossMisses;
+  OssParseResult parsed = OssParser::Parse(ossText);
+  if (!parsed.ok) {
+    res.error = std::move(parsed.error);
+    res.errorLine = parsed.errorLine;
+    return res;
+  }
+
+  auto sheetPtr = std::make_shared<const OssStylesheet>(std::move(parsed.stylesheet));
+  auto assetIds = BuildStylesheetStaticAssetIds(*sheetPtr);
+  const std::uint64_t gen = ++cache_generation_;
+  if (!oss_inline_cache_.contains(hash)) {
+    EvictOldestCacheEntry(oss_inline_cache_, kMaxInlineDocumentCacheEntries);
+  }
+  oss_inline_cache_[hash] = CachedInlineOssEntry{
+      .sourceText = std::string(ossText),
+      .stylesheet = sheetPtr,
+      .staticAssetIds = assetIds,
+      .generation = gen,
+      .lastUsedTick = ++cache_tick_,
+  };
+  res.ok = true;
+  res.stylesheet = std::move(sheetPtr);
+  res.staticAssetIds = std::move(assetIds);
+  res.generation = gen;
+  return res;
+}
+
+std::pair<std::shared_ptr<const OssStylesheet>, std::shared_ptr<const std::vector<std::string>>>
+UIRuntime::ResolveMergedStylesheet(const std::vector<CachedOssLoadResult>& parts) {
+  if (parts.empty()) {
+    return {EmptyStylesheet(), EmptyAssetIdList()};
+  }
+  if (parts.size() == 1) {
+    return {parts.front().stylesheet ? parts.front().stylesheet : EmptyStylesheet(),
+            parts.front().staticAssetIds ? parts.front().staticAssetIds : EmptyAssetIdList()};
+  }
+
+  std::vector<std::uint64_t> gens;
+  gens.reserve(parts.size());
+  for (const auto& part : parts) {
+    gens.push_back(part.generation);
+  }
+  const std::uint64_t keyHash = HashGenerationList(gens);
+  if (const auto it = merged_oss_cache_.find(keyHash);
+      it != merged_oss_cache_.end() && it->second.componentGenerations == gens) {
+    it->second.lastUsedTick = ++cache_tick_;
+    return {it->second.stylesheet, it->second.staticAssetIds};
+  }
+
+  auto merged = std::make_shared<OssStylesheet>();
+  for (const auto& part : parts) {
+    if (part.stylesheet != nullptr) {
+      merged->MergeFrom(*part.stylesheet);
+    }
+  }
+  auto assetIds = BuildStylesheetStaticAssetIds(*merged);
+  std::shared_ptr<const OssStylesheet> constMerged = std::move(merged);
+  if (!merged_oss_cache_.contains(keyHash)) {
+    EvictOldestCacheEntry(merged_oss_cache_, kMaxMergedStylesheetCacheEntries);
+  }
+  merged_oss_cache_[keyHash] = CachedMergedOssEntry{
+      .componentGenerations = std::move(gens),
+      .stylesheet = constMerged,
+      .staticAssetIds = assetIds,
+      .lastUsedTick = ++cache_tick_,
+  };
+  return {std::move(constMerged), std::move(assetIds)};
 }
 
 void UIRuntime::InstallLuaFunctions(sol::table& uiTable) {
@@ -3886,29 +4759,12 @@ void UIRuntime::InstallLuaFunctions(sol::table& uiTable) {
 std::optional<std::string> UIRuntime::ReadTextAsset(const std::string& pathOrId, std::string* outResolvedPath) const {
   AssetManager* am = GetAssetManager();
   if (am == nullptr) return std::nullopt;
-  std::string fullPath;
-  if (const CatalogEntry* entry = am->GetCatalog().Find(pathOrId); entry != nullptr) {
-    fullPath = entry->fullPath;
-  } else {
-    const std::string filename = fs::path(pathOrId).filename().string();
-    if (const CatalogEntry* byFile = am->GetCatalog().Find(filename); byFile != nullptr) {
-      fullPath = byFile->fullPath;
-    } else {
-      fullPath = am->GetFullPath(pathOrId);
-    }
-  }
+  const std::string fullPath = ResolveTextAssetFullPath(*am, pathOrId);
   if (fullPath.empty()) return std::nullopt;
   if (outResolvedPath != nullptr) {
     *outResolvedPath = fullPath;
   }
-  SDL_IOStream* io = am->OpenAssetIO(fullPath);
-  if (io == nullptr) return std::nullopt;
-  std::size_t size = 0;
-  void* data = SDL_LoadFile_IO(io, &size, true);
-  if (data == nullptr) return std::nullopt;
-  std::string text(static_cast<const char*>(data), size);
-  SDL_free(data);
-  return text;
+  return ReadTextFromOpenAssetIO(*am, fullPath);
 }
 
 const sol::table* UIRuntime::FindCustomWidget(const std::string& name) const {
@@ -3925,26 +4781,78 @@ void UIRuntime::RegisterWidget(const std::string& name, const sol::table& descri
 }
 
 namespace {
-void NotifyObservableListeners(const sol::table& listeners, const std::string& key) {
-  static thread_local std::unordered_set<const void*> activeNotifies;
-  const void* ptr = listeners.pointer();
-  if (ptr == nullptr || !activeNotifies.insert(ptr).second) return;
-  struct Guard {
-    const void* p;
-    explicit Guard(const void* ptr) : p(ptr) {}
-    ~Guard() { activeNotifies.erase(p); }
-    Guard(const Guard&) = delete;
-    Guard& operator=(const Guard&) = delete;
-    Guard(Guard&&) = delete;
-    Guard& operator=(Guard&&) = delete;
-  } guard(ptr);
+constexpr std::size_t kMaxReentrantNotifyKeys = 16;
 
+struct ActiveNotifyFrame {
+  std::vector<std::string> pendingKeys{};
+  const void* listenersPtr = nullptr;
+  std::uint64_t waveId = 0;
+  std::size_t queuedTotal = 0;
+};
+
+void DispatchListenerList(const sol::table& listeners, const std::string_view key) {
   const std::size_t n = listeners.size();
   for (std::size_t i = 1; i <= n; ++i) {
     sol::object fnObj = listeners.get<sol::object>(i);
     if (fnObj.is<sol::protected_function>()) {
       LogIfLuaError(fnObj.as<sol::protected_function>()(key), "UI observable listener");
     }
+  }
+}
+
+void EnqueueReentrantNotifyKey(ActiveNotifyFrame& frame, const std::string_view key) {
+  if (frame.queuedTotal >= kMaxReentrantNotifyKeys) return;
+  if (std::ranges::find(frame.pendingKeys, key) != frame.pendingKeys.end()) return;
+  frame.pendingKeys.emplace_back(key);
+  ++frame.queuedTotal;
+}
+
+void NotifyObservableListeners(const sol::table& listeners, const std::string_view key, const bool isForward = false) {
+  static thread_local std::vector<ActiveNotifyFrame> activeNotifies;
+  static thread_local std::uint64_t nextWaveId = 0;
+  static thread_local std::uint64_t currentWaveId = 0;
+
+  const void* ptr = listeners.pointer();
+  if (ptr == nullptr) return;
+
+  const std::uint64_t prevWaveId = currentWaveId;
+  const std::uint64_t effectiveWaveId = isForward ? currentWaveId : ++nextWaveId;
+
+  for (auto& frame : activeNotifies) {
+    if (frame.listenersPtr == ptr) {
+      if (!isForward || frame.waveId != effectiveWaveId) {
+        EnqueueReentrantNotifyKey(frame, key);
+      }
+      return;
+    }
+  }
+
+  currentWaveId = effectiveWaveId;
+  const std::size_t frameIdx = activeNotifies.size();
+  activeNotifies.push_back(ActiveNotifyFrame{.pendingKeys = {}, .listenersPtr = ptr, .waveId = effectiveWaveId});
+  struct Guard {
+    std::vector<ActiveNotifyFrame>& frames;
+    std::uint64_t& waveRef;
+    std::uint64_t savedWave;
+    Guard(std::vector<ActiveNotifyFrame>& f, std::uint64_t& w, const std::uint64_t saved)
+        : frames(f), waveRef(w), savedWave(saved) {}
+    ~Guard() {
+      frames.pop_back();
+      waveRef = savedWave;
+    }
+    Guard(const Guard&) = delete;
+    Guard& operator=(const Guard&) = delete;
+    Guard(Guard&&) = delete;
+    Guard& operator=(Guard&&) = delete;
+  } guard(activeNotifies, currentWaveId, prevWaveId);
+
+  DispatchListenerList(listeners, key);
+  while (frameIdx < activeNotifies.size() && !activeNotifies[frameIdx].pendingKeys.empty()) {
+    std::string nextKey = std::move(activeNotifies[frameIdx].pendingKeys.front());
+    activeNotifies[frameIdx].pendingKeys.erase(activeNotifies[frameIdx].pendingKeys.begin());
+    currentWaveId = ++nextWaveId;
+    activeNotifies[frameIdx].waveId = currentWaveId;
+    DispatchListenerList(listeners, nextKey);
   }
 }
 
@@ -3967,8 +4875,9 @@ void ForwardChildObservable(sol::table& childObs, const sol::table& listeners) {
   const sol::object already = sinks.get<sol::object>(listeners);
   if (already.valid() && already != sol::lua_nil) return;
   sinks.set(listeners, true);
-  SubscribeObservableTable(childObs,
-                           [listeners](const std::string& subKey) { NotifyObservableListeners(listeners, subKey); });
+  SubscribeObservableTable(childObs, [listeners](const std::string_view subKey) {
+    NotifyObservableListeners(listeners, subKey, /*isForward=*/true);
+  });
 }
 
 sol::table CreateObservableWithVisited(UIRuntime* runtime, const sol::table& rawTable,
@@ -4030,9 +4939,14 @@ sol::table CreateObservableWithVisited(UIRuntime* runtime, const sol::table& raw
   meta.set_function("__newindex", [runtime, backing, listeners](const sol::table&, const sol::object& key,
                                                                 const sol::object& val) mutable {
     if (backing[key] == val && !val.is<sol::table>()) return;
-    std::unordered_set<const void*> localVisited;
-    AssignObservableBackingField(runtime, backing, key, val, listeners, localVisited);
-    NotifyObservableListeners(listeners, key.is<std::string>() ? key.as<std::string>() : "");
+    if (val.is<sol::table>()) {
+      std::unordered_set<const void*> localVisited;
+      AssignObservableBackingField(runtime, backing, key, val, listeners, localVisited);
+    } else {
+      backing[key] = val;
+    }
+    const std::string_view keySv = key.is<std::string>() ? key.as<std::string_view>() : std::string_view{};
+    NotifyObservableListeners(listeners, keySv, /*isForward=*/false);
   });
   meta.set_function("__len", [backing](const sol::table&) -> std::size_t { return backing.size(); });
 
@@ -4049,32 +4963,28 @@ sol::table UIRuntime::CreateObservable(const sol::table& rawTable) {
 }
 
 namespace {
-bool LoadOxmlMountContent(UIRuntime& runtime, const std::string& sourceStr, std::string& xmlContent,
-                          std::string& resolvedMainPath, bool& isInlineXml) {
+UIRuntime::CachedOxmlLoadResult LoadOxmlMountDocument(UIRuntime& runtime, const std::string& sourceStr,
+                                                      bool& isInlineXml) {
   const std::string_view trimmed = TrimSv(sourceStr);
   isInlineXml = (!trimmed.empty() && trimmed.front() == '<');
   if (isInlineXml) {
-    xmlContent = sourceStr;
-    return true;
+    return runtime.LoadCachedInlineOxml(sourceStr);
   }
-  auto loaded = runtime.ReadTextAsset(sourceStr, &resolvedMainPath);
-  if (!loaded.has_value()) {
+  auto loaded = runtime.LoadCachedOxmlFile(sourceStr);
+  if (loaded.missing) {
     const std::string err = "failed to load OXML asset '" + sourceStr + "'";
     Logger::Error("ui.mount: " + err);
     runtime.RecordDiagnosticsError(sourceStr, 0, err);
-    return false;
   }
-  xmlContent = std::move(*loaded);
-  return true;
+  return loaded;
 }
 
 #ifndef OCTARINE_SHIPPED
-std::optional<OxmlDocument> ResolveUseDocForContract(const UIRuntime& runtime, const std::string& src) {
-  const auto loaded =
-      (!src.empty() && src.front() == '<') ? std::optional<std::string>(src) : runtime.ReadTextAsset(src);
-  if (!loaded.has_value()) return std::nullopt;
-  const OxmlParseResult parsed = OxmlParser::Parse(*loaded);
-  return parsed.ok ? std::optional<OxmlDocument>(parsed.document) : std::nullopt;
+std::optional<OxmlDocument> ResolveUseDocForContract(UIRuntime& runtime, const std::string& src) {
+  const bool isInline = (!src.empty() && src.front() == '<');
+  const auto loaded = isInline ? runtime.LoadCachedInlineOxml(src) : runtime.LoadCachedOxmlFile(src);
+  if (!loaded.ok || !loaded.document) return std::nullopt;
+  return *loaded.document;
 }
 #endif
 }  // namespace
@@ -4097,9 +5007,16 @@ void UIRuntime::WireMountedViewPreviewCallbacks(MountedViewRecord& rec, const st
   const std::weak_ptr<UIViewInstance> weakView = std::static_pointer_cast<UIViewInstance>(viewErased);
   rec.inspectContractFn = [this, weakView](OxmlContract& outContract) -> bool {
     const auto v = weakView.lock();
-    if (!v || !v->IsCurrentlyMounted()) return false;
+    if (!v || !v->IsCurrentlyMounted() || !v->document) return false;
+    std::unordered_map<std::string, OxmlDocument> usesCopy;
+    usesCopy.reserve(v->importedUses.size());
+    for (const auto& [name, docPtr] : v->importedUses) {
+      if (docPtr != nullptr) {
+        usesCopy.emplace(name, *docPtr);
+      }
+    }
     auto resolveUse = [this](const std::string& src) { return ResolveUseDocForContract(*this, src); };
-    outContract = InspectOxmlContract(v->document, v->importedUses, resolveUse);
+    outContract = InspectOxmlContract(*v->document, usesCopy, resolveUse);
     return true;
   };
   rec.setParamFn = [this, weakView](const std::string& name, const std::string& value) -> bool {
@@ -4141,9 +5058,10 @@ void UIRuntime::WireMountedViewLifecycleCallbacks(MountedViewRecord& rec, const 
   rec.unmountFn = [weakView]() {
     if (const auto v = weakView.lock()) v->Unmount();
   };
-  rec.reloadFn = [this, weakView, sourceStr = sourceStr, parentEntity](const std::shared_ptr<MountedViewRecord>& r) {
+  rec.reloadFn = [this, weakView, sourceStr = sourceStr, parentEntity](const std::shared_ptr<MountedViewRecord>& r,
+                                                                       const bool forceReload) {
     return ::ReloadMountedView(this, weakView.lock(), sourceStr, parentEntity, r ? &r->watchedFiles : nullptr,
-                               r ? &r->lastWriteTimes : nullptr);
+                               r ? &r->lastWriteTimes : nullptr, forceReload);
   };
 }
 
@@ -4154,24 +5072,22 @@ sol::object UIRuntime::Mount(const sol::object& sourceObj, const sol::optional<s
   }
 
   const std::string sourceStr = sourceObj.as<std::string>();
-  std::string xmlContent;
-  std::string resolvedMainPath;
   bool isInlineXml = false;
-  if (!LoadOxmlMountContent(*this, sourceStr, xmlContent, resolvedMainPath, isInlineXml)) {
+  const CachedOxmlLoadResult parsed = LoadOxmlMountDocument(*this, sourceStr, isInlineXml);
+  if (parsed.missing) {
     return sol::lua_nil;
   }
-
-  const OxmlParseResult parsed = OxmlParser::Parse(xmlContent);
-  if (!parsed.ok || parsed.document.roots.empty()) {
+  if (!parsed.ok || !parsed.document || parsed.document->roots.empty()) {
     const std::string err = parsed.error.empty() ? "OXML document contains no root elements" : parsed.error;
     Logger::Error("ui.mount: OXML parse error at line " + std::to_string(parsed.errorLine) + ": " + err);
-    RecordDiagnosticsError(isInlineXml ? "<inline>" : (resolvedMainPath.empty() ? sourceStr : resolvedMainPath),
+    RecordDiagnosticsError(isInlineXml ? "<inline>" : (parsed.resolvedPath.empty() ? sourceStr : parsed.resolvedPath),
                            parsed.errorLine, err);
     return sol::lua_nil;
   }
 
   std::vector<std::string> extraStyleSources = ExtractExtraStyleSources(opts);
-  LoadedViewResources resources = LoadResourcesForDocument(this, parsed.document, extraStyleSources, resolvedMainPath);
+  LoadedViewResources resources =
+      LoadResourcesForDocument(this, *parsed.document, extraStyleSources, parsed.resolvedPath);
 
   auto view = std::make_shared<UIViewInstance>();
   view->runtime = this;
@@ -4181,28 +5097,29 @@ sol::object UIRuntime::Mount(const sol::object& sourceObj, const sol::optional<s
 
   std::optional<Entity> parentEntity;
   ApplyMountOptions(opts, view, parentEntity);
-  SeedParamsFromDocument(view, parsed.document, *lua_);
+  SeedParamsFromDocument(view, *parsed.document, *lua_);
   view->stylesheet = std::move(resources.stylesheet);
   view->importedUses = std::move(resources.uses);
 #ifndef OCTARINE_SHIPPED
   view->document = parsed.document;
 #endif
-  view->acquiredAssetIds = AcquireViewCatalogAssets(this, parsed.document, view->stylesheet, view->importedUses);
+  view->acquiredAssetIds =
+      AcquireViewCatalogAssets(this, parsed.staticAssetIds, resources.styleStaticAssetIds, resources.useStaticAssetIds);
 
   const sol::table rootScope = view->MakeScope();
   {
     const UIViewInstance::BuildingTreeGuard guard(*view);
-    view->rootEntity = InstantiateNode(view, parsed.document.roots.front(), parentEntity, rootScope, nullptr, nullptr);
+    view->rootEntity = InstantiateNode(view, parsed.document->roots.front(), parentEntity, rootScope, nullptr, nullptr);
   }
   PopulateMountViewTable(view);
   sol::table resultTable = view->viewTable;
 
-  view->viewId = RegisterMountedViewWatch(sourceStr, std::move(resources.watchedPaths), view, parentEntity);
+  view->viewId = RegisterMountedViewWatch(sourceStr, resources.watchedPaths, view, parentEntity);
   PinMountedView(lua_, view->viewId, view);
   view->InvokeController("on_mount");
 
   if (resources.ok) {
-    RecordDiagnosticsSuccess(resources.watchedPaths, /*isReload=*/false);
+    RecordDiagnosticsSuccess(std::move(resources.watchedPaths), /*isReload=*/false);
   } else {
     RecordDiagnosticsError(resources.errorFile, resources.errorLine, resources.error);
   }
@@ -4272,7 +5189,7 @@ void UIRuntime::PollHotReload(const float deltaTime, const float pollIntervalSec
     if (!rec->watchedFiles.empty() && HasWatchedViewFilesChanged(rec->watchedFiles, rec->lastWriteTimes) &&
         rec->reloadFn) {
       Logger::Info("UIRuntime: hot-reloading UI view '" + rec->sourcePath + "'");
-      rec->reloadFn(rec);
+      rec->reloadFn(rec, /*forceReload=*/false);
     }
   }
 }
@@ -4405,14 +5322,14 @@ bool UIRuntime::ReloadMountedView(const uint64_t id) {
   const auto it =
       std::ranges::find_if(mounted_views_, [id](const auto& rec) { return rec && rec->id == id && rec->reloadFn; });
   if (it == mounted_views_.end()) return false;
-  return (*it)->reloadFn(*it);
+  return (*it)->reloadFn(*it, /*forceReload=*/true);
 }
 
 void UIRuntime::ReloadAllMountedViews() {
   const auto snapshot = mounted_views_;
   for (const auto& rec : snapshot) {
     if (rec && rec->reloadFn) {
-      rec->reloadFn(rec);
+      rec->reloadFn(rec, /*forceReload=*/true);
     }
   }
 }

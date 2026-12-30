@@ -5,11 +5,75 @@
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <limits>
+#include <type_traits>
+#include <utility>
 
 #include "Tilemap/ChunkTemplate.h"
 #include "Tilemap/TilemapMath.h"
 
 namespace octarine::tilemap {
+
+// Stack-local 1-entry chunk template cache for multi-tile queries (DDA raycasts, circle/AABB sweeps).
+// Consecutive tile steps inside the same chunk skip repeated hash-map lookups and division/modulo
+// while remaining bit-exact with GetChunkTemplate(cx, cy)->GetCollisionLocal(lx, ly).
+template <typename ChunkTemplateLookupFn>
+class ChunkTileQueryCache {
+ public:
+  ChunkTileQueryCache(
+      const int32_t chunkGridWidth, const int32_t chunkGridHeight,
+      ChunkTemplateLookupFn lookupChunkTemplate) noexcept(std::is_nothrow_move_constructible_v<ChunkTemplateLookupFn>)
+      : lookup_chunk_template_(std::move(lookupChunkTemplate)),
+        chunk_grid_width_(chunkGridWidth),
+        chunk_grid_height_(chunkGridHeight) {}
+
+  [[nodiscard]] uint8_t operator()(const int32_t globalTx, const int32_t globalTy) noexcept(
+      noexcept(std::declval<ChunkTemplateLookupFn&>()(0, 0))) {
+    if (chunk_grid_width_ <= 0 || chunk_grid_height_ <= 0) {
+      return kTileEmpty;
+    }
+    if (has_cached_chunk_) {
+      const auto widthU = static_cast<uint64_t>(chunk_grid_width_);
+      const auto heightU = static_cast<uint64_t>(chunk_grid_height_);
+      const auto lxU = static_cast<uint64_t>(static_cast<int64_t>(globalTx) - cached_base_tx_);
+      const auto lyU = static_cast<uint64_t>(static_cast<int64_t>(globalTy) - cached_base_ty_);
+      if (lxU < widthU && lyU < heightU) {
+        return last_template_ != nullptr
+                   ? last_template_->GetCollisionLocal(static_cast<int32_t>(lxU), static_cast<int32_t>(lyU))
+                   : kTileEmpty;
+      }
+    }
+    const int32_t cx = GlobalTileToChunk(globalTx, chunk_grid_width_);
+    const int32_t cy = GlobalTileToChunk(globalTy, chunk_grid_height_);
+    last_cx_ = cx;
+    last_cy_ = cy;
+    cached_base_tx_ = static_cast<int64_t>(cx) * static_cast<int64_t>(chunk_grid_width_);
+    cached_base_ty_ = static_cast<int64_t>(cy) * static_cast<int64_t>(chunk_grid_height_);
+    last_template_ = lookup_chunk_template_(cx, cy);
+    has_cached_chunk_ = true;
+    if (last_template_ == nullptr) {
+      return kTileEmpty;
+    }
+    const int32_t lx = GlobalTileToLocalTile(globalTx, chunk_grid_width_);
+    const int32_t ly = GlobalTileToLocalTile(globalTy, chunk_grid_height_);
+    return last_template_->GetCollisionLocal(lx, ly);
+  }
+
+  [[nodiscard]] int32_t LastChunkX() const noexcept { return last_cx_; }
+  [[nodiscard]] int32_t LastChunkY() const noexcept { return last_cy_; }
+  [[nodiscard]] const ChunkTemplate* LastTemplate() const noexcept { return last_template_; }
+  [[nodiscard]] bool HasCachedChunk() const noexcept { return has_cached_chunk_; }
+
+ private:
+  ChunkTemplateLookupFn lookup_chunk_template_;
+  int64_t cached_base_tx_ = 0;
+  int64_t cached_base_ty_ = 0;
+  const ChunkTemplate* last_template_ = nullptr;
+  int32_t chunk_grid_width_ = 0;
+  int32_t chunk_grid_height_ = 0;
+  int32_t last_cx_ = 0;
+  int32_t last_cy_ = 0;
+  bool has_cached_chunk_ = false;
+};
 
 struct TileRaycastHit {
   bool hit = false;

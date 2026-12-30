@@ -380,6 +380,67 @@ float4 main(FragmentInput input) : SV_Target0 {
   fs::remove_all(dir, ec);
 }
 
+void VerifyLuaFusedBloomBindings(sol::state& lua, const MaterialRegistry& matReg) {
+  const auto fusedLuaRes = lua.safe_script(R"LUA(
+    materials.set_world_post_process(mat, 97)
+    materials.set_bloom({
+      extract = mat,
+      blur_h = mat,
+      blur_v = mat,
+      scale = 0.25,
+      max_layer = 97,
+      enabled = true,
+      fuse_with_world_post = true,
+      world_post_bloom_slot = 1,
+    })
+  )LUA",
+                                           sol::script_pass_on_error);
+  Check(fusedLuaRes.valid(), "Lua fused materials.set_bloom executed cleanly");
+  Check(matReg.IsBloomFusedWithWorldPost(), "Lua fuse_with_world_post=true enables IsBloomFusedWithWorldPost");
+  Check(matReg.IsBloomConfigured(), "Lua fused bloom without composite sets IsBloomConfigured=true");
+  CheckEq(static_cast<unsigned int>(matReg.GetBloomConfig().compositeMat), 0U,
+          "Lua fused bloom omits standalone compositeMat (0)");
+  Check(std::abs(matReg.GetBloomConfig().resolutionScale - 0.25F) < 1e-6F,
+        "Lua materials.set_bloom preserves scale=0.25");
+  CheckEq(static_cast<unsigned int>(matReg.GetBloomConfig().worldPostBloomSlot), 1U,
+          "Lua materials.set_bloom stores world_post_bloom_slot=1");
+
+  const auto clampLuaRes = lua.safe_script(R"LUA(
+    materials.set_bloom({
+      extract = mat,
+      blur_h = mat,
+      blur_v = mat,
+      scale = 0.01,
+      fuse_with_world_post = true,
+      world_post_bloom_slot = 99,
+    })
+  )LUA",
+                                           sol::script_pass_on_error);
+  Check(clampLuaRes.valid(), "Lua clamped bloom config executed cleanly");
+  Check(std::abs(matReg.GetBloomConfig().resolutionScale - 0.125F) < 1e-6F,
+        "Lua materials.set_bloom clamps tiny scale 0.01 to 0.125");
+  CheckEq(static_cast<unsigned int>(matReg.GetBloomConfig().worldPostBloomSlot),
+          static_cast<unsigned int>(MaterialRegistry::kMaxExtraSamplers - 1U),
+          "Lua materials.set_bloom clamps world_post_bloom_slot=99 to max extra slot");
+
+  const auto nanLuaRes = lua.safe_script(R"LUA(
+    materials.set_bloom({
+      extract = mat,
+      blur_h = mat,
+      blur_v = mat,
+      scale = 0/0,
+      fuse_with_world_post = true,
+      world_post_bloom_slot = 0/0,
+    })
+  )LUA",
+                                         sol::script_pass_on_error);
+  Check(nanLuaRes.valid(), "Lua NaN bloom config executed cleanly without UB");
+  Check(std::abs(matReg.GetBloomConfig().resolutionScale - 0.5F) < 1e-6F,
+        "Lua materials.set_bloom falls back to 0.5 on NaN scale");
+  CheckEq(static_cast<unsigned int>(matReg.GetBloomConfig().worldPostBloomSlot), 0U,
+          "Lua materials.set_bloom falls back to slot 0 on NaN world_post_bloom_slot");
+}
+
 void TestLuaNamedParamsAndHotReload() {
   std::cout << "[ShaderPipeline: Lua materials.set_param & ShaderHotReload]\n";
   const fs::path dir = fs::temp_directory_path() / "oct_shader_lua_m6_test";
@@ -479,6 +540,8 @@ void TestLuaNamedParamsAndHotReload() {
   Check(std::abs(vals[0] - 0.9f) < 1e-5f, "hot-reload preserved strength=0.9 at new offset 0");
   Check(std::abs(vals[4] - 0.2f) < 1e-5f && std::abs(vals[5] - 0.4f) < 1e-5f,
         "hot-reload preserved color at new offset 16");
+
+  VerifyLuaFusedBloomBindings(lua, matReg);
 
   reg->ValidateInvariants();
   fs::remove_all(dir, ec);

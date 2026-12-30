@@ -1,6 +1,7 @@
 #include "Renderer/MaterialRegistry.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -649,11 +650,34 @@ void MaterialRegistry::ClearRawTextureSlotIfSet(const MaterialId id, const std::
   ReleaseMaterialGpuState(slot);
 }
 
+float MaterialRegistry::SanitizeBloomScale(const float scale) noexcept {
+  return std::isfinite(scale) ? std::clamp(scale, kMinBloomResolutionScale, kMaxBloomResolutionScale)
+                              : kDefaultBloomResolutionScale;
+}
+
+void MaterialRegistry::SetWorldPostProcess(const MaterialId id, const unsigned int maxWorldLayer) noexcept {
+  const MaterialId prevWorld = world_post_material_id_;
+  world_post_material_id_ = id;
+  world_post_max_layer_ = maxWorldLayer;
+  if (bloom_config_.fuseWithWorldPost && prevWorld != kDefaultMaterialId && prevWorld != id) {
+    ClearRawTextureSlotIfSet(prevWorld, bloom_config_.worldPostBloomSlot);
+  }
+}
+
 void MaterialRegistry::SetBloomConfig(const BloomConfig& cfg) noexcept {
-  const MaterialId prevComp = bloom_config_.compositeMat;
+  const BloomConfig prev = bloom_config_;
   bloom_config_ = cfg;
-  if (prevComp != kDefaultMaterialId && (prevComp != cfg.compositeMat || !cfg.enabled)) {
-    ClearRawTextureSlotIfSet(prevComp, 0U);
+  bloom_config_.resolutionScale = SanitizeBloomScale(cfg.resolutionScale);
+  bloom_config_.worldPostBloomSlot =
+      static_cast<std::uint8_t>(std::min<std::size_t>(cfg.worldPostBloomSlot, kMaxExtraSamplers - 1U));
+  if (prev.compositeMat != kDefaultMaterialId &&
+      (prev.compositeMat != bloom_config_.compositeMat || !bloom_config_.enabled ||
+       (!prev.fuseWithWorldPost && bloom_config_.fuseWithWorldPost))) {
+    ClearRawTextureSlotIfSet(prev.compositeMat, 0U);
+  }
+  if (prev.fuseWithWorldPost && world_post_material_id_ != kDefaultMaterialId &&
+      (!bloom_config_.fuseWithWorldPost || prev.worldPostBloomSlot != bloom_config_.worldPostBloomSlot)) {
+    ClearRawTextureSlotIfSet(world_post_material_id_, prev.worldPostBloomSlot);
   }
 }
 

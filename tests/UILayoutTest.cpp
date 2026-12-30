@@ -12,6 +12,7 @@
 
 #include "AssetManager/AssetCatalog.h"
 #include "AssetManager/AssetManager.h"
+#include "AssetManager/AssetPak.h"
 #include "Components/CameraComponents.h"
 #include "Components/SpriteComponent.h"
 #include "Components/SquarePrimitiveComponent.h"
@@ -4977,6 +4978,518 @@ void TestUiPreviewerMinFontPxAndSteamDeckPreset() {
 }
 #endif
 
+void TestUiDocumentCacheHitsAndInvalidation() {
+  std::cout << "[CPU-09] UIRuntime OXML/OSS document cache hits and selective invalidation\n";
+  TempDirGuard tmp("oct_ui_doc_cache_test");
+  const auto draftOxml = tmp.dir / "assets/ui/draft.oxml";
+  const auto badgeOxml = tmp.dir / "assets/ui/badge.oxml";
+  const auto themeOss = tmp.dir / "assets/ui/theme.oss";
+  const auto accentOss = tmp.dir / "assets/ui/accent.oss";
+
+  WriteTempTextFile(themeOss, R"(#title_lbl { color: #ff2200; })");
+  WriteTempTextFile(accentOss, R"(#accent_lbl { color: #1188ff; })");
+  WriteTempTextFile(badgeOxml, R"(<Label ref="badge_lbl" text="BadgeV1" />)");
+  WriteTempTextFile(draftOxml, R"(
+    <OXML>
+      <Style src="theme.oss" />
+      <Style src="accent.oss" />
+      <Use name="Badge" src="badge.oxml" />
+      <Canvas width="800" height="600">
+        <Label id="title_lbl" ref="title_lbl" text="DraftV1" />
+        <Label id="accent_lbl" ref="accent_lbl" text="Accent" />
+        <Badge />
+      </Canvas>
+    </OXML>
+  )");
+
+  sol::state lua;
+  Registry reg;
+  TestUiBindingContext bindCtx(&reg);
+  SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
+  auto& rt = reg.Get<UIRuntime>();
+
+  // Mount #1: cold miss for draft.oxml + badge.oxml (2 OXML) and theme.oss + accent.oss (2 OSS).
+  Check(lua.safe_script(R"(_G.v1 = ui.mount("draft.oxml"); assert(_G.v1 ~= nil))").valid(),
+        "initial draft.oxml mount succeeds");
+  const Entity title1 = lua["v1"]["refs"]["title_lbl"]["entity"].get<Entity>();
+  const Entity badge1 = lua["v1"]["refs"]["badge_lbl"]["entity"].get<Entity>();
+  CheckEq(static_cast<int>(reg.GetComponent<TextLabelComponent>(title1).color.r), 0xff,
+          "initial theme.oss red channel applied");
+  CheckEq(reg.GetComponent<TextLabelComponent>(badge1).text, std::string("BadgeV1"),
+          "initial <Use> badge.oxml text applied");
+
+  auto stats = rt.GetDocumentCacheStats();
+  CheckEq(stats.oxmlMisses, std::uint64_t{2}, "Mount #1 incurs 2 OXML misses (draft + badge)");
+  CheckEq(stats.oxmlHits, std::uint64_t{0}, "Mount #1 incurs 0 OXML hits");
+  CheckEq(stats.ossMisses, std::uint64_t{2}, "Mount #1 incurs 2 OSS misses (theme + accent)");
+  CheckEq(stats.ossHits, std::uint64_t{0}, "Mount #1 incurs 0 OSS hits");
+  CheckEq(stats.oxmlEntryCount, std::size_t{2}, "2 OXML entries cached");
+  CheckEq(stats.ossEntryCount, std::size_t{2}, "2 OSS entries cached");
+
+  // Unmount and remount twice: must hit cache for all 4 documents with 0 additional misses.
+  Check(lua.safe_script(R"(_G.v1:unmount(); _G.v2 = ui.mount("draft.oxml"); _G.v3 = ui.mount("draft.oxml"))").valid(),
+        "repeated draft.oxml mounts succeed");
+  stats = rt.GetDocumentCacheStats();
+  CheckEq(stats.oxmlMisses, std::uint64_t{2}, "Repeated mounts incur 0 new OXML misses");
+  CheckEq(stats.oxmlHits, std::uint64_t{4}, "Repeated mounts record 4 OXML hits (2 per mount)");
+  CheckEq(stats.ossMisses, std::uint64_t{2}, "Repeated mounts incur 0 new OSS misses");
+  CheckEq(stats.ossHits, std::uint64_t{4}, "Repeated mounts record 4 OSS hits (2 per mount)");
+
+  // Inline OXML + inline OSS caching.
+  Check(lua.safe_script(R"(
+    local xml = "<Canvas width='200' height='100'><Label id='il' text='Inline' /></Canvas>"
+    local css = "#il { color: #123456; }"
+    local a = ui.mount(xml, { styles = { css } })
+    local b = ui.mount(xml, { styles = { css } })
+    a:unmount()
+    b:unmount()
+  )")
+            .valid(),
+        "repeated inline OXML + OSS mounts succeed");
+  const auto afterInline = rt.GetDocumentCacheStats();
+  CheckEq(afterInline.oxmlHits, std::uint64_t{5}, "2nd inline OXML mount hits inline parse cache");
+  CheckEq(afterInline.ossHits, std::uint64_t{5}, "2nd inline OSS mount hits inline parse cache");
+
+  // Modify ONLY imported theme.oss: theme.oss invalidates, while draft.oxml, badge.oxml, and accent.oss hit cache.
+  WriteTempTextFile(themeOss, R"(#title_lbl { color: #00cc44; })");
+  BumpFileMtimeSeconds(themeOss, 2);
+  Check(lua.safe_script(R"(_G.v2:unmount(); _G.v3:unmount(); _G.v4 = ui.mount("draft.oxml"))").valid(),
+        "mount after theme.oss edit succeeds");
+  const Entity title4 = lua["v4"]["refs"]["title_lbl"]["entity"].get<Entity>();
+  CheckEq(static_cast<int>(reg.GetComponent<TextLabelComponent>(title4).color.g), 0xcc,
+          "modified imported theme.oss updates merged stylesheet color");
+  const auto afterCssEdit = rt.GetDocumentCacheStats();
+  CheckEq(afterCssEdit.oxmlMisses, afterInline.oxmlMisses, "editing theme.oss causes 0 OXML cache misses");
+  CheckEq(afterCssEdit.oxmlHits, afterInline.oxmlHits + 2, "editing theme.oss keeps draft + badge OXML hits");
+  CheckEq(afterCssEdit.ossMisses, afterInline.ossMisses + 1, "editing theme.oss causes exactly 1 OSS miss");
+  CheckEq(afterCssEdit.ossHits, afterInline.ossHits + 1, "unchanged accent.oss stays an OSS cache hit");
+
+  // Explicit ReloadMountedView must bypass (mtime, fileSize) cache and pick up same-size edits with identical mtime.
+  {
+    std::error_code mtEc;
+    const auto origCssMtime = std::filesystem::last_write_time(themeOss, mtEc);
+    const auto origOxmlMtime = std::filesystem::last_write_time(draftOxml, mtEc);
+    // Same byte length as "#title_lbl { color: #00cc44; }" and "DraftV1" -> "DraftV2".
+    WriteTempTextFile(themeOss, R"(#title_lbl { color: #4422ee; })");
+    WriteTempTextFile(draftOxml, R"(
+    <OXML>
+      <Style src="theme.oss" />
+      <Style src="accent.oss" />
+      <Use name="Badge" src="badge.oxml" />
+      <Canvas width="800" height="600">
+        <Label id="title_lbl" ref="title_lbl" text="DraftV2" />
+        <Label id="accent_lbl" ref="accent_lbl" text="Accent" />
+        <Badge />
+      </Canvas>
+    </OXML>
+  )");
+    std::filesystem::last_write_time(themeOss, origCssMtime, mtEc);
+    std::filesystem::last_write_time(draftOxml, origOxmlMtime, mtEc);
+
+    const auto views = rt.GetMountedViewsDebugInfo();
+    Check(!views.empty(), "mounted view registered before manual ReloadMountedView");
+    if (!views.empty()) {
+      Check(rt.ReloadMountedView(views.back().id), "explicit ReloadMountedView succeeds on same-size same-mtime edit");
+      const Entity reloadedTitle = lua["v4"]["refs"]["title_lbl"]["entity"].get<Entity>();
+      CheckEq(reg.GetComponent<TextLabelComponent>(reloadedTitle).text, std::string("DraftV2"),
+              "ReloadMountedView picks up same-size same-mtime OXML edit");
+      CheckEq(static_cast<int>(reg.GetComponent<TextLabelComponent>(reloadedTitle).color.b), 0xee,
+              "ReloadMountedView picks up same-size same-mtime OSS edit");
+    }
+  }
+
+  // Public ResolveMergedStylesheet must never return null pointers for a single default/failed part.
+  {
+    const std::vector<UIRuntime::CachedOssLoadResult> singleNullPart(1);
+    const auto [sheet, assets] = rt.ResolveMergedStylesheet(singleNullPart);
+    Check(sheet != nullptr, "ResolveMergedStylesheet returns non-null stylesheet for single null part");
+    Check(assets != nullptr, "ResolveMergedStylesheet returns non-null asset list for single null part");
+  }
+
+  Check(lua.safe_script(R"(_G.v4:unmount())").valid(), "view unmounted cleanly");
+  reg.ValidateInvariants();
+}
+
+void TestUiDocumentCacheUseInvalidationAndClear() {
+  std::cout
+      << "[CPU-09] UIRuntime document cache <Use>/main invalidation, deletion eviction, and ClearDocumentCaches\n";
+  TempDirGuard tmp("oct_ui_doc_cache_clear_test");
+  const auto draftOxml = tmp.dir / "assets/ui/draft.oxml";
+  const auto badgeOxml = tmp.dir / "assets/ui/badge.oxml";
+  const auto themeOss = tmp.dir / "assets/ui/theme.oss";
+
+  WriteTempTextFile(themeOss, R"(#title_lbl { color: #00cc44; })");
+  WriteTempTextFile(badgeOxml, R"(<Label ref="badge_lbl" text="BadgeV1" />)");
+  WriteTempTextFile(draftOxml, R"(
+    <OXML>
+      <Style src="theme.oss" />
+      <Use name="Badge" src="badge.oxml" />
+      <Canvas width="800" height="600">
+        <Label id="title_lbl" ref="title_lbl" text="DraftV1" />
+        <Badge />
+      </Canvas>
+    </OXML>
+  )");
+
+  sol::state lua;
+  Registry reg;
+  TestUiBindingContext bindCtx(&reg);
+  SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
+  auto& rt = reg.Get<UIRuntime>();
+
+  Check(lua.safe_script(R"(_G.v1 = ui.mount("draft.oxml"); assert(_G.v1 ~= nil))").valid(), "initial mount succeeds");
+  const auto initial = rt.GetDocumentCacheStats();
+
+  // Modify ONLY <Use> badge.oxml (different content & size): badge invalidates while draft & style stay cached.
+  WriteTempTextFile(badgeOxml, R"(<Label ref="badge_lbl" text="BadgeUpdatedV2" />)");
+  BumpFileMtimeSeconds(badgeOxml, 2);
+  Check(lua.safe_script(R"(_G.v1:unmount(); _G.v2 = ui.mount("draft.oxml"))").valid(),
+        "mount after badge.oxml edit succeeds");
+  const Entity badge2 = lua["v2"]["refs"]["badge_lbl"]["entity"].get<Entity>();
+  CheckEq(reg.GetComponent<TextLabelComponent>(badge2).text, std::string("BadgeUpdatedV2"),
+          "modified <Use> badge.oxml invalidates cache and renders updated text");
+  const auto afterUseEdit = rt.GetDocumentCacheStats();
+  CheckEq(afterUseEdit.oxmlMisses, initial.oxmlMisses + 1, "editing badge.oxml causes 1 OXML miss");
+  CheckEq(afterUseEdit.oxmlHits, initial.oxmlHits + 1, "unchanged draft.oxml remains an OXML hit");
+  CheckEq(afterUseEdit.ossMisses, initial.ossMisses, "editing badge.oxml causes 0 OSS misses");
+
+  // Modify ONLY main draft.oxml: draft invalidates while badge & style stay cached.
+  WriteTempTextFile(draftOxml, R"(
+    <OXML>
+      <Style src="theme.oss" />
+      <Use name="Badge" src="badge.oxml" />
+      <Canvas width="800" height="600">
+        <Label id="title_lbl" ref="title_lbl" text="DraftUpdatedV2" />
+        <Badge />
+      </Canvas>
+    </OXML>
+  )");
+  BumpFileMtimeSeconds(draftOxml, 4);
+  Check(lua.safe_script(R"(_G.v2:unmount(); _G.v3 = ui.mount("draft.oxml"))").valid(),
+        "mount after draft.oxml edit succeeds");
+  const Entity title3 = lua["v3"]["refs"]["title_lbl"]["entity"].get<Entity>();
+  CheckEq(reg.GetComponent<TextLabelComponent>(title3).text, std::string("DraftUpdatedV2"),
+          "modified draft.oxml invalidates cache and renders updated text");
+
+  // Deleting badge.oxml must evict stale cache entry rather than serving deleted file.
+  std::error_code rmEc;
+  std::filesystem::remove(badgeOxml, rmEc);
+  Check(lua.safe_script(R"(_G.v3:unmount(); _G.v4 = ui.mount("draft.oxml"))").valid(),
+        "mount with missing <Use> fails softly without crashing");
+  Check(!rt.GetDiagnostics().lastParseOk, "deleted <Use> file invalidates cache and records error diagnostic");
+  WriteTempTextFile(badgeOxml, R"(<Label ref="badge_lbl" text="BadgeRestored" />)");
+
+  // ClearDocumentCaches empties all cached entries cleanly.
+  rt.ClearDocumentCaches();
+  const auto cleared = rt.GetDocumentCacheStats();
+  CheckEq(cleared.oxmlEntryCount, std::size_t{0}, "ClearDocumentCaches clears OXML cache entries");
+  CheckEq(cleared.ossEntryCount, std::size_t{0}, "ClearDocumentCaches clears OSS cache entries");
+  Check(lua.safe_script(R"(_G.v4:unmount(); _G.v5 = ui.mount("draft.oxml"))").valid(),
+        "remount after ClearDocumentCaches succeeds");
+  CheckEq(rt.GetDocumentCacheStats().oxmlMisses, cleared.oxmlMisses + 2,
+          "remount after ClearDocumentCaches re-parses draft + badge");
+  Check(lua.safe_script(R"(_G.v5:unmount())").valid(), "final view unmounted");
+  reg.ValidateInvariants();
+}
+
+void TestUiDocumentCacheAssetPakSource() {
+  std::cout << "[CPU-09] UIRuntime OXML/OSS document cache with AssetPak source\n";
+  TempDirGuard tmp("oct_ui_pak_cache_test");
+  const auto mainOxml = tmp.dir / "assets/ui/pak_view.oxml";
+  const auto styleOss = tmp.dir / "assets/ui/pak_style.oss";
+  WriteTempTextFile(styleOss, R"(#pak_lbl { color: #33dd99; })");
+  WriteTempTextFile(mainOxml, R"(
+    <OXML>
+      <Style src="pak_style.oss" />
+      <Canvas width="640" height="360">
+        <Label id="pak_lbl" ref="pak_lbl" text="FromPak" />
+      </Canvas>
+    </OXML>
+  )");
+
+  sol::state lua;
+  Registry reg;
+  TestUiBindingContext bindCtx(&reg);
+  SetupUiTestRegistry(reg, lua, bindCtx, tmp.dir);
+  auto& am = reg.Get<AssetManager>();
+  auto& rt = reg.Get<UIRuntime>();
+
+  const std::string pakPath = (tmp.dir / "asset_bundle.pak").string();
+  Check(AssetPak::Pack(am.GetCatalog(), pakPath, tmp.dir.string()), "AssetPak::Pack succeeds for UI files");
+  AssetPak pak;
+  Check(pak.Open(pakPath), "AssetPak::Open succeeds");
+  am.SetAssetPak(&pak);
+  rt.ClearDocumentCaches();
+
+  // Remove loose files so mounts MUST load from AssetPak and cache via pak key.
+  std::error_code ec;
+  std::filesystem::remove(mainOxml, ec);
+  std::filesystem::remove(styleOss, ec);
+
+  Check(lua.safe_script(R"(_G.pv1 = ui.mount("pak_view.oxml"); assert(_G.pv1 ~= nil))").valid(),
+        "Mount #1 from AssetPak succeeds");
+  const Entity lbl1 = lua["pv1"]["refs"]["pak_lbl"]["entity"].get<Entity>();
+  CheckEq(reg.GetComponent<TextLabelComponent>(lbl1).text, std::string("FromPak"), "AssetPak OXML text loaded cleanly");
+  CheckEq(static_cast<int>(reg.GetComponent<TextLabelComponent>(lbl1).color.g), 0xdd,
+          "AssetPak OSS color loaded cleanly");
+
+  const auto s1 = rt.GetDocumentCacheStats();
+  CheckEq(s1.oxmlMisses, std::uint64_t{1}, "AssetPak Mount #1 incurs 1 OXML miss");
+  CheckEq(s1.ossMisses, std::uint64_t{1}, "AssetPak Mount #1 incurs 1 OSS miss");
+
+  Check(lua.safe_script(R"(_G.pv1:unmount(); _G.pv2 = ui.mount("pak_view.oxml"); assert(_G.pv2 ~= nil))").valid(),
+        "Mount #2 from AssetPak succeeds");
+  const auto s2 = rt.GetDocumentCacheStats();
+  CheckEq(s2.oxmlMisses, std::uint64_t{1}, "AssetPak Mount #2 incurs 0 new OXML misses");
+  CheckEq(s2.ossMisses, std::uint64_t{1}, "AssetPak Mount #2 incurs 0 new OSS misses");
+  CheckEq(s2.oxmlHits, std::uint64_t{1}, "AssetPak Mount #2 records 1 OXML cache hit");
+  CheckEq(s2.ossHits, std::uint64_t{1}, "AssetPak Mount #2 records 1 OSS cache hit");
+
+  Check(lua.safe_script(R"(_G.pv2:unmount())").valid(), "AssetPak view unmounted");
+
+  // Reopening the same AssetPak instance in-place with an identically sized archive must miss cache via OpenGeneration.
+  WriteTempTextFile(styleOss, R"(#pak_lbl { color: #aa11ee; })");
+  WriteTempTextFile(mainOxml, R"(
+    <OXML>
+      <Style src="pak_style.oss" />
+      <Canvas width="640" height="360">
+        <Label id="pak_lbl" ref="pak_lbl" text="PakRev2" />
+      </Canvas>
+    </OXML>
+  )");
+  const std::string pakPath2 = (tmp.dir / "asset_bundle_v2.pak").string();
+  Check(AssetPak::Pack(am.GetCatalog(), pakPath2, tmp.dir.string()), "AssetPak::Pack v2 succeeds");
+  std::filesystem::remove(mainOxml, ec);
+  std::filesystem::remove(styleOss, ec);
+  const std::uint64_t prevGen = pak.OpenGeneration();
+  pak.Close();
+  Check(pak.Open(pakPath2), "AssetPak in-place reopen succeeds");
+  Check(pak.OpenGeneration() != prevGen && pak.OpenGeneration() != 0ULL,
+        "AssetPak::OpenGeneration increments monotonically on in-place reopen");
+  Check(lua.safe_script(R"(_G.pv3 = ui.mount("pak_view.oxml"); assert(_G.pv3 ~= nil))").valid(),
+        "Mount #3 after AssetPak in-place reopen succeeds");
+  const Entity lbl3 = lua["pv3"]["refs"]["pak_lbl"]["entity"].get<Entity>();
+  CheckEq(reg.GetComponent<TextLabelComponent>(lbl3).text, std::string("PakRev2"),
+          "Reopened same-size AssetPak invalidates OXML cache via OpenGeneration");
+  CheckEq(static_cast<int>(reg.GetComponent<TextLabelComponent>(lbl3).color.r), 0xaa,
+          "Reopened same-size AssetPak invalidates OSS cache via OpenGeneration");
+  Check(lua.safe_script(R"(_G.pv3:unmount())").valid(), "Reopened AssetPak view unmounted");
+
+  rt.ClearDocumentCaches();
+  am.SetAssetPak(nullptr);
+  pak.Close();
+  reg.ValidateInvariants();
+}
+
+void TestUiRefreshKeyDependencyIndexSelectivity() {
+  std::cout << "[CPU-09] RefreshKey dependency index selectivity without full entry copies\n";
+  sol::state lua;
+  Registry reg;
+  lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::string, sol::lib::table);
+  GameConfig cfg{};
+  cfg.windowWidth = 800;
+  cfg.windowHeight = 600;
+  reg.Set<GameConfig>(cfg);
+  UIRuntime rt(&lua, &reg, nullptr);
+  sol::table uiTbl = lua.create_table();
+  rt.InstallLuaFunctions(uiTbl);
+  lua["ui"] = uiTbl;
+
+  // 32 unrelated bound labels + 1 target label + 16-item repeater.
+  Check(lua.safe_script(R"(
+    local vm_init = { hp = 10, max_hp = 100, items = {} }
+    local xml_parts = {
+      '<Canvas width="800" height="600"><Column>',
+      '<Label ref="hp_lbl" text="{hp}/{max_hp}" />'
+    }
+    for i = 1, 32 do
+      local k = "other_" .. tostring(i)
+      vm_init[k] = i
+      xml_parts[#xml_parts + 1] = '<Label text="{' .. k .. '}" />'
+    end
+    for i = 1, 16 do
+      vm_init.items[i] = { name = "Item" .. tostring(i) }
+    end
+    xml_parts[#xml_parts + 1] = '<Column ref="rep_col"><Label each="item in {items}" text="{item.name}" /></Column>'
+    xml_parts[#xml_parts + 1] = '</Column></Canvas>'
+    _G.sel_vm = ui.observable(vm_init)
+    _G.sel_view = ui.mount(table.concat(xml_parts), { context = _G.sel_vm })
+  )",
+                        sol::script_pass_on_error)
+            .valid(),
+        "selective dependency index fixture mounts cleanly");
+
+  const Entity hpEnt = lua["sel_view"]["refs"]["hp_lbl"]["entity"].get<Entity>();
+  const Entity repColEnt = lua["sel_view"]["refs"]["rep_col"]["entity"].get<Entity>();
+  const auto repBefore = reg.GetChildren(repColEnt);
+  CheckEq(repBefore.size(), std::size_t{16}, "repeater spawned 16 items");
+
+  rt.ResetReactiveRefreshStats();
+  Check(lua.safe_script(R"(
+    for v = 11, 20 do
+      _G.sel_vm.hp = v
+    end
+  )",
+                        sol::script_pass_on_error)
+            .valid(),
+        "10 keyed hp updates executed");
+  CheckEq(reg.GetComponent<TextLabelComponent>(hpEnt).text, std::string("20/100"),
+          "target hp label updated accurately across 10 writes");
+  const auto selStats = rt.GetReactiveRefreshStats();
+  CheckEq(selStats.keyedRefreshCalls, std::uint64_t{10}, "recorded 10 keyed RefreshKey calls");
+  // Each keyed update touches ONLY 1 matching hp entry + 1 outer repeater dispatch (20 total vs 340+ unindexed).
+  Check(selStats.entriesEvaluated <= std::uint64_t{20},
+        "indexed RefreshKey evaluates only matching entries + repeater check (skips 32 unrelated labels)");
+  const auto repAfter = reg.GetChildren(repColEnt);
+  CheckEq(repAfter.size(), std::size_t{16}, "repeater item count unchanged across hp updates");
+  CheckEq(repAfter.front().id, repBefore.front().id, "repeater items were not respawned by unrelated key updates");
+
+  Check(lua.safe_script("_G.sel_view:unmount()").valid(), "selective view unmounted cleanly");
+  reg.ValidateInvariants();
+}
+
+void TestUiRefreshKeyTransitiveAndReentrantChains() {
+  std::cout << "[CPU-09] RefreshKey transitive producesKey and chained re-entrant observable updates\n";
+  sol::state lua;
+  Registry reg;
+  lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::string, sol::lib::table);
+  GameConfig cfg{};
+  cfg.windowWidth = 800;
+  cfg.windowHeight = 600;
+  reg.Set<GameConfig>(cfg);
+  UIRuntime rt(&lua, &reg, nullptr);
+  sol::table uiTbl = lua.create_table();
+  rt.InstallLuaFunctions(uiTbl);
+  lua["ui"] = uiTbl;
+
+  Check(lua.safe_script(R"(
+    _G.chain_vm = ui.observable({
+      raw = 5,
+      seed = 1,
+      derived = 0,
+      loop_val = 0,
+      manual_val = "Init",
+      nested = { tag = "T0" }
+    })
+    _G.loop_hits = 0
+    _G.arm_loop = false
+
+    ui.register_widget("ChainBridge", {
+      props = { v = "0" },
+      template = "<Label ref='bridge_lbl' text='B:{v}' />",
+      on_prop_changed = function(ctx, k, val)
+        _G.chain_vm.derived = tonumber(val) * 3
+        _G.chain_vm.nested.tag = "T" .. tostring(val)
+      end
+    })
+
+    ui.register_widget("ManualRefresher", {
+      props = { trigger = "0" },
+      template = "<Panel />",
+      on_prop_changed = function(ctx, k, val)
+        if tostring(val) == "9" and _G.chain_view then
+          _G.chain_vm.__raw.manual_val = "RefreshedFromReentrant"
+          _G.chain_view:refresh()
+        end
+      end
+    })
+
+    ui.register_widget("LoopGuardWidget", {
+      props = { n = "0" },
+      template = "<Panel />",
+      on_prop_changed = function(ctx, k, val)
+        if not _G.arm_loop then return end
+        _G.loop_hits = _G.loop_hits + 1
+        _G.chain_vm.loop_val = tonumber(val) + 1
+      end
+    })
+
+    _G.chain_view = ui.mount([[
+      <OXML>
+        <Use name="InnerBadge" src="&lt;OXML&gt;&lt;Param name='x' default='0' /&gt;&lt;Label ref='deep_lbl' text='Deep:{x}' /&gt;&lt;/OXML&gt;" />
+        <Use name="OuterWrap" src="&lt;OXML&gt;&lt;Param name='v' default='0' /&gt;&lt;InnerBadge x='{v}' /&gt;&lt;/OXML&gt;" />
+        <Canvas width="600" height="400">
+          <Column>
+            <OuterWrap v="{raw}" />
+            <ChainBridge v="{seed}" />
+            <ManualRefresher trigger="{seed}" />
+            <LoopGuardWidget n="{loop_val}" />
+            <Label ref="derived_lbl" text="D:{derived}" />
+            <Label ref="nested_lbl" text="N:{nested.tag}" />
+            <Label ref="manual_lbl" text="M:{manual_val}" />
+          </Column>
+        </Canvas>
+      </OXML>
+    ]], { context = _G.chain_vm })
+  )",
+                        sol::script_pass_on_error)
+            .valid(),
+        "transitive and re-entrant refresh fixture mounts cleanly");
+
+  const Entity deepEnt = lua["chain_view"]["refs"]["deep_lbl"]["entity"].get<Entity>();
+  const Entity bridgeEnt = lua["chain_view"]["refs"]["bridge_lbl"]["entity"].get<Entity>();
+  const Entity derivedEnt = lua["chain_view"]["refs"]["derived_lbl"]["entity"].get<Entity>();
+  const Entity nestedEnt = lua["chain_view"]["refs"]["nested_lbl"]["entity"].get<Entity>();
+  const Entity manualEnt = lua["chain_view"]["refs"]["manual_lbl"]["entity"].get<Entity>();
+
+  CheckEq(reg.GetComponent<TextLabelComponent>(deepEnt).text, std::string("Deep:5"),
+          "initial 2-hop transitive <Use> label renders");
+
+  Check(lua.safe_script("_G.chain_vm.raw = 77").valid(), "transitive raw update executes");
+  CheckEq(reg.GetComponent<TextLabelComponent>(deepEnt).text, std::string("Deep:77"),
+          "2-hop transitive producesKey (raw -> v -> x) updates nested <Use> label");
+
+  Check(lua.safe_script("_G.chain_vm.seed = 7").valid(), "re-entrant same-observable and child-observable chain runs");
+  CheckEq(reg.GetComponent<TextLabelComponent>(bridgeEnt).text, std::string("B:7"),
+          "custom widget template label updated via producesKey");
+  CheckEq(reg.GetComponent<TextLabelComponent>(derivedEnt).text, std::string("D:21"),
+          "re-entrant mutation of same observable updated dependent label");
+  CheckEq(reg.GetComponent<TextLabelComponent>(nestedEnt).text, std::string("N:T7"),
+          "re-entrant mutation of nested child observable updated dependent label");
+
+  Check(lua.safe_script("_G.chain_vm.seed = 9").valid(), "re-entrant view:refresh() executes cleanly");
+  CheckEq(reg.GetComponent<TextLabelComponent>(manualEnt).text, std::string("M:RefreshedFromReentrant"),
+          "queued re-entrant view:refresh() updated non-observable backing field");
+
+  Check(lua.safe_script("_G.arm_loop = true; _G.loop_hits = 0; _G.chain_vm.loop_val = 1").valid(),
+        "self-looping re-entrant observable terminates cleanly");
+  const int loopHits = lua["loop_hits"].get<int>();
+  Check(loopHits >= 2 && loopHits <= 20, "self-looping re-entrant observable is bounded by re-entrancy guard");
+
+  Check(lua.safe_script("_G.chain_view:unmount()").valid(), "chain view unmounted cleanly");
+
+  // Unmounting a view from inside a custom widget on_prop_changed callback during indexed RefreshKey must stay safe.
+  Check(lua.safe_script(R"(
+    _G.unmount_vm = ui.observable({ armed = 0 })
+    _G.unmount_cb_fired = 0
+    ui.register_widget("SelfUnmountWidget", {
+      props = { flag = "0" },
+      template = "<Label text='U:{flag}' />",
+      on_prop_changed = function(ctx, k, val)
+        if tostring(val) == "1" and _G.unmount_view then
+          _G.unmount_cb_fired = _G.unmount_cb_fired + 1
+          _G.unmount_view:unmount()
+        end
+      end
+    })
+    _G.unmount_view = ui.mount([[
+      <OXML>
+        <Canvas width="400" height="200">
+          <SelfUnmountWidget flag="{armed}" />
+          <Label text="After:{armed}" />
+        </Canvas>
+      </OXML>
+    ]], { context = _G.unmount_vm })
+    _G.unmount_vm.armed = 1
+    _G.unmount_vm.armed = 2
+  )",
+                        sol::script_pass_on_error)
+            .valid(),
+        "unmounting view inside on_prop_changed during indexed RefreshKey executes safely");
+  CheckEq(lua["unmount_cb_fired"].get<int>(), 1, "self-unmount on_prop_changed fired once and detached cleanly");
+  reg.ValidateInvariants();
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(UILayoutTest) {
@@ -5032,5 +5545,10 @@ OCTARINE_TEST_SUITE(UILayoutTest) {
   TestImageSrcAndProgressBarFillColorAliases();
   TestBatchDUIRuntimeLifecycleExprAndSelectiveRefresh();
   TestDeclarativeOxmlMaterialIdBindings();
+  TestUiDocumentCacheHitsAndInvalidation();
+  TestUiDocumentCacheUseInvalidationAndClear();
+  TestUiDocumentCacheAssetPakSource();
+  TestUiRefreshKeyDependencyIndexSelectivity();
+  TestUiRefreshKeyTransitiveAndReentrantChains();
   return octarine::test::ReportSummary("UILayoutTest");
 }

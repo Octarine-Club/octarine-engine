@@ -1,11 +1,14 @@
 #include <SDL3/SDL.h>
 
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sol/sol.hpp>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "AssetManager/AssetManager.h"
@@ -2154,6 +2157,719 @@ void TestLuaPaddedSolidAt() {
   reg.ValidateInvariants();
 }
 
+TilemapData BuildPoolChurnTilemapData() {
+  TilemapData data;
+  data.sourceFormat = "pool_churn_test";
+  data.tileSize = 16;
+  data.chunkGridWidth = 16;
+  data.chunkGridHeight = 16;
+  TilesetDesc ts{"pool_ts", "", 256.0f, 256.0f, 16};
+  data.tilesetAssets.emplace_back(ts.assetId, ts.relPath);
+
+  ChunkTemplate dense;
+  dense.identifier = "Pool_Dense";
+  dense.gridX = 0;
+  dense.gridY = 0;
+  dense.tileSize = 16;
+  dense.gridWidth = 16;
+  dense.gridHeight = 16;
+  dense.weight = 1.0f;
+
+  TileLayerMesh baseLayer;
+  baseLayer.layerName = "Ground_Base";
+  baseLayer.tilesetAssetId = ts.assetId;
+  baseLayer.renderLayer = 0u;
+  baseLayer.renderDepth = 0.0f;
+  TilemapBuilder::ReserveLayerMesh(baseLayer, 256u);
+  for (int ty = 0; ty < 16; ++ty) {
+    for (int tx = 0; tx < 16; ++tx) {
+      TilemapBuilder::AppendStaticTileQuad(
+          baseLayer, ts, TileQuadDesc{static_cast<float>(tx * 16), static_cast<float>(ty * 16), 0.0f, 0.0f, 16.0f});
+    }
+  }
+  dense.staticLayers.push_back(std::move(baseLayer));
+
+  TileLayerMesh overlayLayer;
+  overlayLayer.layerName = "Ground_Overlay";
+  overlayLayer.tilesetAssetId = ts.assetId;
+  overlayLayer.renderLayer = 0u;
+  overlayLayer.renderDepth = 1.0f;
+  TilemapBuilder::ReserveLayerMesh(overlayLayer, 64u);
+  for (int ty = 0; ty < 8; ++ty) {
+    for (int tx = 0; tx < 8; ++tx) {
+      TilemapBuilder::AppendStaticTileQuad(
+          overlayLayer, ts, TileQuadDesc{static_cast<float>(tx * 32), static_cast<float>(ty * 32), 16.0f, 0.0f, 16.0f});
+    }
+  }
+  dense.staticLayers.push_back(std::move(overlayLayer));
+
+  // Second template with fewer static layers (1 instead of 2) to verify mixed-layer pool recycling.
+  ChunkTemplate sparse;
+  sparse.identifier = "Pool_Sparse";
+  sparse.gridX = 1;
+  sparse.gridY = 0;
+  sparse.tileSize = 16;
+  sparse.gridWidth = 16;
+  sparse.gridHeight = 16;
+  sparse.weight = 1.0f;
+
+  TileLayerMesh sparseLayer;
+  sparseLayer.layerName = "Ground_Base";
+  sparseLayer.tilesetAssetId = ts.assetId;
+  sparseLayer.renderLayer = 0u;
+  sparseLayer.renderDepth = 0.0f;
+  TilemapBuilder::ReserveLayerMesh(sparseLayer, 64u);
+  for (int ty = 0; ty < 8; ++ty) {
+    for (int tx = 0; tx < 8; ++tx) {
+      TilemapBuilder::AppendStaticTileQuad(
+          sparseLayer, ts, TileQuadDesc{static_cast<float>(tx * 32), static_cast<float>(ty * 32), 32.0f, 0.0f, 16.0f});
+    }
+  }
+  sparse.staticLayers.push_back(std::move(sparseLayer));
+
+  data.templates.push_back(std::move(dense));
+  data.templates.push_back(std::move(sparse));
+  TilemapBuilder::FinalizeTilemapData(data);
+  return data;
+}
+
+void VerifySnappedChunkParityAtCamera(Registry& reg, TilemapSystem& pooledSys, const float camX, const float camY) {
+  auto& cam = reg.Get<CameraComponent>();
+  cam.viewport.x = camX;
+  cam.viewport.y = camY;
+  auto& rq = reg.Get<RenderQueue>();
+  rq.Clear();
+  pooledSys.Tick(&reg);
+
+  Registry freshReg;
+  freshReg.Set<GameConfig>(GameConfig{});
+  freshReg.Set<CameraComponent>(cam);
+  auto& freshRq = freshReg.Set<RenderQueue>(RenderQueue(4096));
+  TilemapSystem freshSys;
+  TilemapLoadOptions freshOpts;
+  freshOpts.stitchMode = StitchMode::Toroidal;
+  freshOpts.loadRadius = 1;
+  freshOpts.unloadRadius = 2;
+  Check(freshSys.LoadFromData(freshReg, BuildPoolChurnTilemapData(), freshOpts, "<fresh-parity>"),
+        "fresh baseline TilemapSystem loaded");
+  freshRq.Clear();
+  freshSys.Tick(&freshReg);
+
+  int vertexMismatches = 0;
+  for (const auto& [key, freshChunk] : freshSys.GetActiveChunks()) {
+    const auto it = pooledSys.GetActiveChunks().find(key);
+    if (it == pooledSys.GetActiveChunks().end() || freshChunk.templatePtr == nullptr) {
+      ++vertexMismatches;
+      continue;
+    }
+    const size_t layers = freshChunk.templatePtr->staticLayers.size();
+    for (size_t li = 0; li < layers; ++li) {
+      const auto& a = it->second.layerScreenVertices[li];
+      const auto& b = freshChunk.layerScreenVertices[li];
+      if (a.size() != b.size()) {
+        ++vertexMismatches;
+        continue;
+      }
+      for (size_t vi = 0; vi < a.size(); ++vi) {
+        if (std::bit_cast<uint32_t>(a[vi].position.x) != std::bit_cast<uint32_t>(b[vi].position.x) ||
+            std::bit_cast<uint32_t>(a[vi].position.y) != std::bit_cast<uint32_t>(b[vi].position.y)) {
+          ++vertexMismatches;
+        }
+      }
+    }
+  }
+  CheckEq(vertexMismatches, 0, "recycled chunks match fresh baseline vertices bit-for-bit after teleport");
+}
+
+void TestActiveChunkBufferPoolRecyclingAndUnload() {
+  std::cout << "[chunk-pool] ActiveChunk buffer pool recycles buffers across camera scroll churn & cleans on Unload\n";
+  Registry reg;
+  reg.Set<GameConfig>(GameConfig{});
+  reg.Set<CameraComponent>(CameraComponent{octarine::Rect{0.0f, 0.0f, 512.0f, 512.0f}, 1.0f});
+  auto& rq = reg.Set<RenderQueue>(RenderQueue(4096));
+
+  TilemapSystem sys;
+  TilemapLoadOptions opts;
+  opts.stitchMode = StitchMode::Toroidal;
+  opts.loadRadius = 1;
+  opts.unloadRadius = 2;
+  Check(sys.LoadFromData(reg, BuildPoolChurnTilemapData(), opts, "<pool-test>"), "loaded pool test tilemap");
+  CheckEq(sys.GetActiveChunkCount(), size_t{9}, "initial 3x3 active window has 9 chunks");
+  CheckEq(sys.GetPooledChunkCount(), size_t{0}, "initial chunk pool is empty");
+  CheckEq(sys.GetChunkPoolReuseCount(), uint64_t{0}, "initial chunk pool reuse count is 0");
+
+  // Warm steady-state horizontal scrolling (5 chunk crossings fill the 4x3 horizontal hysteresis band
+  // and give every pooled chunk dense-layer vertex capacity).
+  for (int step = 1; step <= 6; ++step) {
+    reg.Get<CameraComponent>().viewport.x = static_cast<float>(step * 256);
+    rq.Clear();
+    sys.Tick(&reg);
+  }
+  const uint64_t reusesAfterWarmup = sys.GetChunkPoolReuseCount();
+  Check(reusesAfterWarmup > 0u, "camera scrolling across unload ring recycles evicted ActiveChunks");
+
+  const std::size_t warmHorizBytes = sys.GetEstimatedMemoryBytes().activeAndVariantMeshBytes;
+  std::unordered_set<const SDL_Vertex*> knownBuffers;
+  for (const auto& [_, chunk] : sys.GetActiveChunks()) {
+    if (!chunk.layerScreenVertices.empty() && chunk.layerScreenVertices[0].data() != nullptr) {
+      knownBuffers.insert(chunk.layerScreenVertices[0].data());
+    }
+  }
+
+  // 20 additional horizontal chunk crossings must incur 0 bytes of steady-state mesh buffer growth!
+  for (int step = 7; step <= 26; ++step) {
+    reg.Get<CameraComponent>().viewport.x = static_cast<float>(step * 256) + 13.5f;
+    rq.Clear();
+    sys.Tick(&reg);
+  }
+  CheckEq(sys.GetEstimatedMemoryBytes().activeAndVariantMeshBytes, warmHorizBytes,
+          "steady-state horizontal scroll churn has 0 bytes mesh buffer growth across 20 chunk crossings");
+  Check(sys.GetChunkPoolReuseCount() >= reusesAfterWarmup + 60u,
+        "chunk pool reuse counter advances on every horizontal chunk crossing");
+
+  size_t reusedBufferHits = 0u;
+  for (const auto& [_, chunk] : sys.GetActiveChunks()) {
+    if (!chunk.layerScreenVertices.empty() && knownBuffers.contains(chunk.layerScreenVertices[0].data())) {
+      ++reusedBufferHits;
+    }
+  }
+  Check(reusedBufferHits > 0u, "active chunks after 20 scroll steps reuse earlier layerScreenVertices heap buffers");
+
+  // Diagonal + reversal churn stays bounded to the 5x5 outer hysteresis ring (<= 25 active + pooled chunks).
+  for (int step = 1; step <= 16; ++step) {
+    const int cx = (step <= 8) ? (26 + step) : (34 - (step - 8) * 2);
+    const int cy = (step <= 8) ? step : (8 - (step - 8));
+    reg.Get<CameraComponent>().viewport.x = static_cast<float>(cx * 256) + 5.25f;
+    reg.Get<CameraComponent>().viewport.y = static_cast<float>(cy * 256) - 7.75f;
+    rq.Clear();
+    sys.Tick(&reg);
+  }
+  Check(sys.GetActiveChunkCount() + sys.GetPooledChunkCount() <= size_t{25},
+        "diagonal scroll churn keeps active + pooled chunks bounded by 5x5 hysteresis window");
+
+  // Far jump evicts all previous chunks into the bounded pool and produces bit-exact vertices vs a fresh system.
+  VerifySnappedChunkParityAtCamera(reg, sys, 25600.25f, -12800.75f);
+  Check(sys.GetPooledChunkCount() > 0u && sys.GetPooledChunkCount() <= size_t{25},
+        "evicted chunks remain bounded inside chunk pool after teleport");
+
+  // Shrinking window radii trims the pool bound immediately.
+  sys.SetWindowRadii(0, 0);
+  Check(sys.GetPooledChunkCount() <= size_t{1}, "SetWindowRadii(0, 0) trims chunk pool to <= 1");
+
+  // Unload clears both active_chunks_ and chunk_pool_, leaving 0 retained active/pooled mesh bytes.
+  sys.Unload(reg);
+  CheckEq(sys.GetActiveChunkCount(), size_t{0}, "Unload clears active chunks");
+  CheckEq(sys.GetPooledChunkCount(), size_t{0}, "Unload clears pooled chunks");
+  CheckEq(sys.GetEstimatedMemoryBytes().activeAndVariantMeshBytes, std::size_t{0U},
+          "Unload releases all active and pooled mesh memory");
+
+  // Re-loading after Unload works cleanly with zero stale refs.
+  Check(sys.LoadFromData(reg, BuildPoolChurnTilemapData(), opts, "<pool-reload>"), "re-Load after Unload succeeds");
+  CheckEq(sys.GetActiveChunkCount(), size_t{9}, "re-Load restores 3x3 active window cleanly");
+  sys.Unload(reg);
+
+  // ActiveChunk pool recycling with prop spawner: evicted chunks despawn props and recycled chunks reuse spawnedProps
+  // cleanly with zero leaked entities.
+  {
+    TilemapData propMap = BuildPoolChurnTilemapData();
+    for (auto& tmpl : propMap.templates) {
+      octarine::tilemap::PropSpawnDesc prop{};
+      prop.identifier = "PoolCrate";
+      prop.localX = 64.0F;
+      prop.localY = 64.0F;
+      prop.width = 16.0F;
+      prop.height = 16.0F;
+      tmpl.propSpawns.push_back(prop);
+    }
+    TilemapBuilder::FinalizeTilemapData(propMap);
+
+    sol::state lua;
+    lua.open_libraries(sol::lib::base, sol::lib::table);
+    lua.new_usertype<Entity>("Entity", "id", &Entity::id);
+    int spawnedTotal = 0;
+    lua["spawn_pool_prop"] = [&reg, &spawnedTotal](const std::string& /*id*/, float /*wx*/, float /*wy*/,
+                                                   const sol::table& /*fields*/, int32_t /*cx*/, int32_t /*cy*/,
+                                                   uint32_t /*pidx*/) -> Entity {
+      ++spawnedTotal;
+      return reg.CreateEntity();
+    };
+
+    TilemapSystem propSys;
+    propSys.SetPropSpawner(lua["spawn_pool_prop"]);
+    TilemapLoadOptions propOpts;
+    propOpts.stitchMode = StitchMode::Toroidal;
+    propOpts.loadRadius = 0;
+    propOpts.unloadRadius = 0;
+    reg.Get<CameraComponent>().viewport.x = 0.0F;
+    reg.Get<CameraComponent>().viewport.y = 0.0F;
+    Check(propSys.LoadFromData(reg, propMap, propOpts, "<pool-props>"), "loaded prop-spawner pool churn map");
+    for (int step = 1; step <= 6; ++step) {
+      reg.Get<CameraComponent>().viewport.x = static_cast<float>(step * 256);
+      rq.Clear();
+      propSys.Tick(&reg);
+      reg.Update(1.0F / 60.0F);
+    }
+    Check(propSys.GetChunkPoolReuseCount() >= 5u, "prop-spawner churn recycles pooled ActiveChunk entries");
+    Check(spawnedTotal >= 7, "prop spawner runs on each newly activated chunk");
+    auto residentQ = reg.CreateQuery<ChunkResidentComponent>();
+    residentQ->Update();
+    int liveResidents = 0;
+    residentQ->ForEach([&](Entity, const ChunkResidentComponent&) { ++liveResidents; });
+    CheckEq(liveResidents, 1, "only active 1x1 chunk retains live prop entities after pool recycling");
+    propSys.Unload(reg);
+    reg.Update(1.0F / 60.0F);
+    residentQ->Update();
+    liveResidents = 0;
+    residentQ->ForEach([&](Entity, const ChunkResidentComponent&) { ++liveResidents; });
+    CheckEq(liveResidents, 0, "Unload cleans up all remaining spawned prop entities with zero leaks");
+  }
+  reg.ValidateInvariants();
+}
+
+TilemapData BuildDdaCacheTestData() {
+  TilemapData data;
+  data.sourceFormat = "dda_cache_test";
+  data.tileSize = 16;
+  data.chunkGridWidth = 16;
+  data.chunkGridHeight = 16;
+
+  ChunkTemplate openTmpl;
+  openTmpl.identifier = "Dda_Open";
+  openTmpl.gridX = 0;
+  openTmpl.gridY = 0;
+  openTmpl.tileSize = 16;
+  openTmpl.gridWidth = 16;
+  openTmpl.gridHeight = 16;
+  openTmpl.weight = 1.0f;
+  // Interior pillars and seam tiles so multi-chunk rays and seam-straddling circles collide deterministically.
+  openTmpl.collisions[static_cast<size_t>(4 * 16 + 10)] = kTileSolid;
+  openTmpl.collisions[static_cast<size_t>(7 * 16 + 3)] = kTileChasm;
+  openTmpl.collisions[static_cast<size_t>(11 * 16 + 12)] = octarine::tilemap::kTileWall;
+  openTmpl.collisions[static_cast<size_t>(15 * 16 + 15)] = kTileSolid;  // bottom-right corner seam
+  openTmpl.collisions[static_cast<size_t>(0 * 16 + 15)] = kTileSolid;   // top-right corner seam
+
+  ChunkTemplate corridorTmpl;
+  corridorTmpl.identifier = "Dda_Corridor";
+  corridorTmpl.gridX = 1;
+  corridorTmpl.gridY = 0;
+  corridorTmpl.tileSize = 16;
+  corridorTmpl.gridWidth = 16;
+  corridorTmpl.gridHeight = 16;
+  corridorTmpl.weight = 1.0f;
+  corridorTmpl.collisions[static_cast<size_t>(0 * 16 + 0)] = kTileSolid;   // top-left corner seam
+  corridorTmpl.collisions[static_cast<size_t>(15 * 16 + 0)] = kTileSolid;  // bottom-left corner seam
+  corridorTmpl.collisions[static_cast<size_t>(5 * 16 + 6)] = kTileHazard;
+  corridorTmpl.collisions[static_cast<size_t>(8 * 16 + 9)] = kTileSolid;
+
+  ChunkTemplate overrideTmpl;
+  overrideTmpl.identifier = "Dda_Override";
+  overrideTmpl.gridX = 0;
+  overrideTmpl.gridY = 1;
+  overrideTmpl.tileSize = 16;
+  overrideTmpl.gridWidth = 16;
+  overrideTmpl.gridHeight = 16;
+  overrideTmpl.weight = 0.0f;
+  for (int ty = 2; ty <= 13; ++ty) {
+    overrideTmpl.collisions[static_cast<size_t>(ty) * 16u + 8u] = octarine::tilemap::kTileWall;
+  }
+  overrideTmpl.collisions[static_cast<size_t>(0 * 16 + 0)] = kTileChasm;
+
+  data.templates.push_back(std::move(openTmpl));
+  data.templates.push_back(std::move(corridorTmpl));
+  data.templates.push_back(std::move(overrideTmpl));
+  TilemapBuilder::FinalizeTilemapData(data);
+  return data;
+}
+
+void CheckRaycastHitsBitExact(const octarine::tilemap::TileRaycastHit& got,
+                              const octarine::tilemap::TileRaycastHit& expected, const std::string& label) {
+  CheckEq(got.hit, expected.hit, label + ": hit");
+  CheckEq(std::bit_cast<uint32_t>(got.hitX), std::bit_cast<uint32_t>(expected.hitX), label + ": hitX");
+  CheckEq(std::bit_cast<uint32_t>(got.hitY), std::bit_cast<uint32_t>(expected.hitY), label + ": hitY");
+  CheckEq(std::bit_cast<uint32_t>(got.normalX), std::bit_cast<uint32_t>(expected.normalX), label + ": normalX");
+  CheckEq(std::bit_cast<uint32_t>(got.normalY), std::bit_cast<uint32_t>(expected.normalY), label + ": normalY");
+  CheckEq(std::bit_cast<uint32_t>(got.distance), std::bit_cast<uint32_t>(expected.distance), label + ": distance");
+  CheckEq(got.tileValue, expected.tileValue, label + ": tileValue");
+  CheckEq(got.tileX, expected.tileX, label + ": tileX");
+  CheckEq(got.tileY, expected.tileY, label + ": tileY");
+}
+
+void CheckVec2BitExact(const glm::vec2 got, const glm::vec2 expected, const std::string& label) {
+  CheckEq(std::bit_cast<uint32_t>(got.x), std::bit_cast<uint32_t>(expected.x), label + ": x");
+  CheckEq(std::bit_cast<uint32_t>(got.y), std::bit_cast<uint32_t>(expected.y), label + ": y");
+}
+
+void TestDdaChunkCacheLookupReduction() {
+  std::cout << "[dda-cache] ChunkTileQueryCache eliminates redundant same-chunk lookups\n";
+  Registry reg;
+  reg.Set<GameConfig>(GameConfig{});
+  reg.Set<CameraComponent>(CameraComponent{octarine::Rect{0.0f, 0.0f, 256.0f, 256.0f}, 1.0f});
+
+  TilemapSystem sys;
+  TilemapLoadOptions opts;
+  opts.stitchMode = StitchMode::Toroidal;
+  opts.loadRadius = 1;
+  opts.unloadRadius = 2;
+  Check(sys.LoadFromData(reg, BuildDdaCacheTestData(), opts, "<dda-lookup>"), "loaded DDA cache lookup test map");
+  Check(sys.SetChunkOverride(reg, 1, 0, "Dda_Override"), "applied chunk override at (1, 0)");
+
+  auto uncached = [&sys](const int32_t gx, const int32_t gy) noexcept { return sys.GetTileByGlobalCoord(gx, gy); };
+
+  // 1. Single-chunk raycast spanning 10+ tiles inside chunk (0, 0): exactly 1 chunk template lookup.
+  int singleChunkLookups = 0;
+  octarine::tilemap::ChunkTileQueryCache singleRayCache(16, 16, [&](const int32_t cx, const int32_t cy) noexcept {
+    ++singleChunkLookups;
+    return sys.GetChunkTemplate(cx, cy);
+  });
+  const auto gotSingle =
+      octarine::tilemap::RaycastTilemap(8.0f, 72.0f, 232.0f, 72.0f, 16, kTileMaskGroundBlocked, singleRayCache);
+  const auto expSingle =
+      octarine::tilemap::RaycastTilemap(8.0f, 72.0f, 232.0f, 72.0f, 16, kTileMaskGroundBlocked, uncached);
+  CheckRaycastHitsBitExact(gotSingle, expSingle, "single-chunk cached raycast");
+  CheckEq(singleChunkLookups, 1, "10-tile intra-chunk raycast performs exactly 1 chunk template lookup");
+  Check(singleRayCache.HasCachedChunk() && singleRayCache.LastChunkX() == 0 && singleRayCache.LastChunkY() == 0,
+        "ChunkTileQueryCache tracks cached chunk coordinates (0, 0)");
+
+  // 2. Multi-chunk ray crossing (-1, 0) -> (0, 0) -> overridden (1, 0): only 1 lookup per chunk crossed.
+  int multiChunkLookups = 0;
+  octarine::tilemap::ChunkTileQueryCache multiRayCache(16, 16, [&](const int32_t cx, const int32_t cy) noexcept {
+    ++multiChunkLookups;
+    return sys.GetChunkTemplate(cx, cy);
+  });
+  const auto gotMulti = octarine::tilemap::RaycastTilemap(-200.0f, 96.0f, 480.0f, 96.0f, 16,
+                                                          octarine::tilemap::kTileMaskWall, multiRayCache);
+  const auto expMulti =
+      octarine::tilemap::RaycastTilemap(-200.0f, 96.0f, 480.0f, 96.0f, 16, octarine::tilemap::kTileMaskWall, uncached);
+  Check(gotMulti.hit, "multi-chunk ray hits wall inside overridden chunk (1, 0)");
+  CheckRaycastHitsBitExact(gotMulti, expMulti, "multi-chunk cached raycast with override");
+  CheckEq(multiChunkLookups, 3, "42-tile 3-chunk raycast performs exactly 3 chunk lookups");
+
+  // 3. Intra-chunk ResolveCircle (9 tiles across 2 passes): exactly 1 chunk template lookup.
+  int circleLookups = 0;
+  octarine::tilemap::ChunkTileQueryCache circleCache(16, 16, [&](const int32_t cx, const int32_t cy) noexcept {
+    ++circleLookups;
+    return sys.GetChunkTemplate(cx, cy);
+  });
+  const glm::vec2 gotCircle =
+      octarine::tilemap::ResolveCircleVsTilemap(164.0f, 68.0f, 14.0f, 16, kTileMaskGroundBlocked, circleCache);
+  const glm::vec2 expCircle =
+      octarine::tilemap::ResolveCircleVsTilemap(164.0f, 68.0f, 14.0f, 16, kTileMaskGroundBlocked, uncached);
+  CheckVec2BitExact(gotCircle, expCircle, "intra-chunk cached ResolveCircle");
+  CheckEq(circleLookups, 1, "multi-tile intra-chunk ResolveCircle performs exactly 1 chunk lookup");
+
+  // 4. Null chunk template caching avoids re-querying null chunks on consecutive steps.
+  int nullLookups = 0;
+  octarine::tilemap::ChunkTileQueryCache nullCache(16, 16, [&](int32_t, int32_t) noexcept -> const ChunkTemplate* {
+    ++nullLookups;
+    return nullptr;
+  });
+  for (int tx = 0; tx < 16; ++tx) {
+    CheckEq(nullCache(tx, 0), kTileEmpty, "null chunk cache returns kTileEmpty");
+  }
+  CheckEq(nullLookups, 1, "null chunk template cached for all 16 tiles in same chunk");
+  reg.ValidateInvariants();
+}
+
+void VerifyDdaParityBatch(const TilemapSystem& sys, const std::string& tag) {
+  auto uncached = [&sys](const int32_t gx, const int32_t gy) noexcept { return sys.GetTileByGlobalCoord(gx, gy); };
+  const uint8_t masks[] = {kTileMaskSolid, kTileMaskGroundBlocked, octarine::tilemap::kTileMaskWall, kTileMaskHazard};
+  const float rayCoords[][4] = {
+      {-300.0f, -200.0f, 450.0f, 340.0f},   {420.0f, 120.0f, -420.0f, -80.0f}, {-16.5f, 40.0f, 540.0f, 40.0f},
+      {1200.0f, -900.0f, 1800.0f, -650.0f},  // out-of-window chunks including overrides
+      {-1400.0f, 700.0f, -900.0f, 950.0f},
+  };
+  for (const uint8_t mask : masks) {
+    for (size_t i = 0; i < sizeof(rayCoords) / sizeof(rayCoords[0]); ++i) {
+      const auto& r = rayCoords[i];
+      const auto got = sys.Raycast(r[0], r[1], r[2], r[3], mask);
+      const auto exp = octarine::tilemap::RaycastTilemap(r[0], r[1], r[2], r[3], sys.GetTileSize(), mask, uncached);
+      CheckRaycastHitsBitExact(got, exp, tag + " ray#" + std::to_string(i));
+    }
+  }
+
+  // Seam-straddling circles & AABBs at 4-chunk negative/positive origin corner, chunk seams, and out-of-window chunks.
+  const float circleCases[][3] = {
+      {0.0f, 0.0f, 18.0f},    {-2.0f, -2.0f, 12.0f},     {256.0f, 0.0f, 16.0f},     {254.0f, 254.0f, 20.0f},
+      {164.0f, 68.0f, 10.0f}, {1664.0f, -960.0f, 18.0f}, {-1152.0f, 832.0f, 22.0f}, {384.0f, 100.0f, 16.0f},
+  };
+  for (const uint8_t mask : masks) {
+    for (size_t i = 0; i < sizeof(circleCases) / sizeof(circleCases[0]); ++i) {
+      const auto& c = circleCases[i];
+      const glm::vec2 gotC = sys.ResolveCircle(c[0], c[1], c[2], mask);
+      const glm::vec2 expC =
+          octarine::tilemap::ResolveCircleVsTilemap(c[0], c[1], c[2], sys.GetTileSize(), mask, uncached);
+      CheckVec2BitExact(gotC, expC, tag + " circle#" + std::to_string(i));
+
+      const glm::vec2 gotB = sys.ResolveAABB(c[0] - c[2], c[1] - c[2], c[2] * 2.0f, c[2] * 2.0f, mask);
+      const glm::vec2 expB = octarine::tilemap::ResolveAABBVsTilemap(c[0] - c[2], c[1] - c[2], c[2] * 2.0f, c[2] * 2.0f,
+                                                                     sys.GetTileSize(), mask, uncached);
+      CheckVec2BitExact(gotB, expB, tag + " aabb#" + std::to_string(i));
+    }
+  }
+}
+
+void TestDdaChunkCacheMultiChunkAndOverrideParity() {
+  std::cout << "[dda-cache] Raycast, ResolveCircle, and ResolveAABB bit-exact parity across seams & overrides\n";
+  Registry reg;
+  reg.Set<GameConfig>(GameConfig{});
+  reg.Set<CameraComponent>(CameraComponent{octarine::Rect{0.0f, 0.0f, 256.0f, 256.0f}, 1.0f});
+
+  TilemapSystem sys;
+  TilemapLoadOptions opts;
+  opts.stitchMode = StitchMode::Toroidal;
+  opts.loadRadius = 1;
+  opts.unloadRadius = 2;
+  Check(sys.LoadFromData(reg, BuildDdaCacheTestData(), opts, "<dda-parity>"), "loaded DDA parity tilemap");
+
+  // Resident + out-of-window chunk overrides (including negative coordinates).
+  Check(sys.SetChunkOverride(reg, 0, 0, "Dda_Override"), "override resident (0,0)");
+  Check(sys.SetChunkOverride(reg, -1, -1, "Dda_Override"), "override resident (-1,-1)");
+  Check(sys.SetChunkOverride(reg, 6, -4, "Dda_Override"), "override out-of-window (6,-4)");
+  Check(sys.SetChunkOverride(reg, -5, 3, "Dda_Override"), "override out-of-window (-5,3)");
+
+  VerifyDdaParityBatch(sys, "toroidal+overrides");
+
+  sys.SetStitchMode(reg, StitchMode::ProceduralHash, 777u);
+  VerifyDdaParityBatch(sys, "procedural+overrides");
+
+  sys.SetStitchMode(reg, StitchMode::ArenaFixed, 777u);
+  VerifyDdaParityBatch(sys, "arena+overrides");
+
+  sys.ClearChunkOverrides(reg);
+  VerifyDdaParityBatch(sys, "arena+cleared");
+  reg.ValidateInvariants();
+}
+
+constexpr float ReferenceNextFloatUp(const float x) noexcept {
+  if (x >= std::numeric_limits<float>::max()) {
+    return x;
+  }
+  if (x == 0.0F) {
+    return std::bit_cast<float>(std::uint32_t{1U});
+  }
+  const auto bits = std::bit_cast<std::uint32_t>(x);
+  const std::uint32_t nextBits = (x > 0.0F) ? (bits + 1U) : (bits - 1U);
+  return std::bit_cast<float>(nextBits);
+}
+
+constexpr float ReferenceNextFloatDown(const float x) noexcept {
+  if (x <= std::numeric_limits<float>::lowest()) {
+    return x;
+  }
+  if (x == 0.0F) {
+    return std::bit_cast<float>(std::uint32_t{0x80000001U});
+  }
+  const auto bits = std::bit_cast<std::uint32_t>(x);
+  const std::uint32_t nextBits = (x < 0.0F) ? (bits + 1U) : (bits - 1U);
+  return std::bit_cast<float>(nextBits);
+}
+
+float ReferenceSnapTargetPixelToLogical(const double targetPx, const float safeScale) noexcept {
+  const auto scale = static_cast<double>(safeScale);
+  auto logical = static_cast<float>(targetPx / scale);
+  const auto targetPxF = static_cast<float>(targetPx);
+  for (int i = 0; i < 8; ++i) {
+    const float prod = logical * safeScale;
+    if (targetPx > 0.0 && prod < targetPxF) {
+      logical = ReferenceNextFloatUp(logical);
+    } else if (targetPx < 0.0 && prod > targetPxF) {
+      logical = ReferenceNextFloatDown(logical);
+    } else {
+      break;
+    }
+  }
+  return logical;
+}
+
+void ReferenceComputeSnappedLogicalQuadBounds(const double worldStart, const double worldSize, const double camCoord,
+                                              const double zoom, const float renderScale, float& outMin,
+                                              float& outMax) noexcept {
+  const float safeScale = (renderScale > 0.001F) ? renderScale : 1.0F;
+  const auto scale = static_cast<double>(safeScale);
+  const double startTargetPx = std::round((worldStart - camCoord) * zoom * scale);
+  const double endTargetPx = std::round((worldStart + worldSize - camCoord) * zoom * scale);
+  const double spanPx = std::max(1.0, endTargetPx - startTargetPx);
+
+  outMin = ReferenceSnapTargetPixelToLogical(startTargetPx, safeScale);
+  outMax = ReferenceSnapTargetPixelToLogical(endTargetPx, safeScale);
+  if (outMax <= outMin) {
+    outMax = outMin + (1.0F / safeScale);
+  }
+  const auto minSpan = static_cast<float>(spanPx);
+  for (int i = 0; i < 8; ++i) {
+    if ((outMax - outMin) * safeScale >= minSpan) {
+      break;
+    }
+    outMax = ReferenceNextFloatUp(outMax);
+  }
+}
+
+void TestUnitScaleSnapFastPathBitExactParity() {
+  std::cout << "[snap-fastpath] SnapTargetPixelToLogical & ComputeSnappedLogicalQuadBounds scale==1.0f bit-exact\n";
+  const double targetValues[] = {
+      0.0,
+      -0.0,
+      1.0,
+      -1.0,
+      2.0,
+      -2.0,
+      16.0,
+      -16.0,
+      512.0,
+      -512.0,
+      1280.0,
+      -1280.0,
+      1920.0,
+      -1920.0,
+      0.5,
+      -0.5,
+      1.5,
+      -1.5,
+      15.5,
+      -15.5,
+      1023.5,
+      -1023.5,
+      0.25,
+      -0.25,
+      0.3,
+      -0.3,
+      8388607.0,
+      -8388607.0,
+      8388607.5,
+      -8388607.5,
+      8388608.0,
+      -8388608.0,
+      8388608.5,
+      -8388608.5,
+      16777214.0,
+      -16777214.0,
+      16777215.0,
+      -16777215.0,
+      16777215.5,
+      -16777215.5,
+      16777216.0,
+      -16777216.0,
+      16777217.0,
+      -16777217.0,
+      33554433.0,
+      -33554433.0,
+      1.0e9,
+      -1.0e9,
+      1.0e20,
+      -1.0e20,
+      std::numeric_limits<double>::infinity(),
+      -std::numeric_limits<double>::infinity(),
+  };
+  const float scales[] = {1.0F, 0.5F, 1.5F, 1920.0F / 1314.0F, 1052.0F / 720.0F, 2.0F};
+
+  int snapMismatches = 0;
+  for (const float s : scales) {
+    for (const double v : targetValues) {
+      const float got = octarine::tilemap::SnapTargetPixelToLogical(v, s);
+      const float exp = ReferenceSnapTargetPixelToLogical(v, s);
+      if (std::bit_cast<uint32_t>(got) != std::bit_cast<uint32_t>(exp)) {
+        ++snapMismatches;
+      }
+    }
+    const float gotNan = octarine::tilemap::SnapTargetPixelToLogical(std::numeric_limits<double>::quiet_NaN(), s);
+    if (!std::isnan(gotNan)) {
+      ++snapMismatches;
+    }
+  }
+  CheckEq(snapMismatches, 0, "SnapTargetPixelToLogical matches reference bit-for-bit across all scales and coords");
+
+  struct QuadCase {
+    double start;
+    double size;
+    double cam;
+    double zoom;
+    float scale;
+  };
+  const QuadCase quadCases[] = {
+      {0.0, 16.0, 0.0, 1.0, 1.0F},
+      {-16.0, 16.0, 0.0, 1.0, 1.0F},
+      {0.0, 0.0, 0.0, 1.0, 1.0F},
+      {-0.0, 0.0, 0.0, 1.0, 1.0F},
+      {-0.1, 0.0, 0.0, 1.0, 1.0F},
+      {128.37, 32.0, -64.81, 0.911875, 1.0F},
+      {-240.13, 16.0, 150.49, 1.013194, 1.0F},
+      {100.0, -4.0, 50.0, 1.0, 1.0F},
+      {16777214.0, 1.0, 0.0, 1.0, 1.0F},
+      {16777215.0, 0.0, 0.0, 1.0, 1.0F},
+      {16777216.0, 0.0, 0.0, 1.0, 1.0F},
+      {16777216.0, 1.0, 0.0, 1.0, 1.0F},
+      {-16777216.0, 1.0, 0.0, 1.0, 1.0F},
+      {-16777215.0, 0.0, 0.0, 1.0, 1.0F},
+      {-10000000.0, 20000001.0, 0.0, 1.0, 1.0F},
+      {16777217.0, 16.0, 0.0, 1.0, 1.0F},
+      {128.37, 32.0, -64.81, 0.911875, 0.0F},  // fallback safeScale == 1.0F
+      {128.37, 32.0, -64.81, 0.911875, 1.5F},
+      {-240.13, 16.0, 150.49, 0.911875, 1920.0F / 1314.0F},
+  };
+  for (size_t i = 0; i < sizeof(quadCases) / sizeof(quadCases[0]); ++i) {
+    const auto& qc = quadCases[i];
+    float gotMin = 0.0F;
+    float gotMax = 0.0F;
+    float expMin = 0.0F;
+    float expMax = 0.0F;
+    octarine::tilemap::ComputeSnappedLogicalQuadBounds(qc.start, qc.size, qc.cam, qc.zoom, qc.scale, gotMin, gotMax);
+    ReferenceComputeSnappedLogicalQuadBounds(qc.start, qc.size, qc.cam, qc.zoom, qc.scale, expMin, expMax);
+    CheckEq(std::bit_cast<uint32_t>(gotMin), std::bit_cast<uint32_t>(expMin),
+            "ComputeSnappedLogicalQuadBounds outMin bit-exact case#" + std::to_string(i));
+    CheckEq(std::bit_cast<uint32_t>(gotMax), std::bit_cast<uint32_t>(expMax),
+            "ComputeSnappedLogicalQuadBounds outMax bit-exact case#" + std::to_string(i));
+  }
+}
+
+void VerifyUnitScaleTickVerticesBitExact() {
+  // End-to-end TilemapSystem::Tick at scale==1.0F matches reference snapped vertices bit-for-bit.
+  Registry reg;
+  reg.Set<GameConfig>(GameConfig{});
+  auto& ctx = reg.Set<EngineContext>(EngineContext{});
+  ctx.sceneRenderScale = 1.0F;
+  ctx.sceneRenderScaleX = 1.0F;
+  ctx.sceneRenderScaleY = 1.0F;
+  reg.Set<CameraComponent>(CameraComponent{octarine::Rect{-63.37f, -41.63f, 512.0f, 512.0f}, 0.911875f});
+  auto& rq = reg.Set<RenderQueue>(RenderQueue(4096));
+
+  TilemapSystem sys;
+  TilemapLoadOptions opts;
+  opts.stitchMode = StitchMode::Toroidal;
+  opts.loadRadius = 0;
+  opts.unloadRadius = 0;
+  Check(sys.LoadFromData(reg, BuildPoolChurnTilemapData(), opts, "<snap-e2e>"), "loaded scale=1.0F snap e2e map");
+  rq.Clear();
+  sys.Tick(&reg);
+  const auto it = sys.GetActiveChunks().find(octarine::tilemap::PackChunkKey(0, 0));
+  Check(it != sys.GetActiveChunks().end() && it->second.templatePtr != nullptr, "chunk (0,0) active after Tick");
+  if (it == sys.GetActiveChunks().end() || it->second.templatePtr == nullptr) {
+    return;
+  }
+  const auto& localVerts = it->second.templatePtr->staticLayers[0].Vertices();
+  const auto& screenVerts = it->second.layerScreenVertices[0];
+  CheckEq(screenVerts.size(), localVerts.size(), "screen vertices match local vertex count");
+  int quadMismatches = 0;
+  for (size_t q = 0; q < localVerts.size() / 4u; ++q) {
+    const auto lx0 = static_cast<double>(localVerts[q * 4u].position.x);
+    const auto ly0 = static_cast<double>(localVerts[q * 4u].position.y);
+    const auto lw = static_cast<double>(localVerts[q * 4u + 2u].position.x) - lx0;
+    const auto lh = static_cast<double>(localVerts[q * 4u + 2u].position.y) - ly0;
+    float ex0 = 0.0F, ex1 = 0.0F, ey0 = 0.0F, ey1 = 0.0F;
+    ReferenceComputeSnappedLogicalQuadBounds(lx0, lw, static_cast<double>(-63.37f), static_cast<double>(0.911875f),
+                                             1.0F, ex0, ex1);
+    ReferenceComputeSnappedLogicalQuadBounds(ly0, lh, static_cast<double>(-41.63f), static_cast<double>(0.911875f),
+                                             1.0F, ey0, ey1);
+    if (std::bit_cast<uint32_t>(screenVerts[q * 4u].position.x) != std::bit_cast<uint32_t>(ex0) ||
+        std::bit_cast<uint32_t>(screenVerts[q * 4u + 2u].position.x) != std::bit_cast<uint32_t>(ex1) ||
+        std::bit_cast<uint32_t>(screenVerts[q * 4u].position.y) != std::bit_cast<uint32_t>(ey0) ||
+        std::bit_cast<uint32_t>(screenVerts[q * 4u + 2u].position.y) != std::bit_cast<uint32_t>(ey1)) {
+      ++quadMismatches;
+    }
+  }
+  CheckEq(quadMismatches, 0, "Tick scale=1.0F static quads match reference bounds bit-for-bit");
+  reg.ValidateInvariants();
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(TilemapSystemTest) {
@@ -2178,5 +2894,10 @@ OCTARINE_TEST_SUITE(TilemapSystemTest) {
   TestTilemapMaterialLuaBindings();
   TestParsedCacheExternalLevelsAndOnReload();
   TestLuaPaddedSolidAt();
+  TestActiveChunkBufferPoolRecyclingAndUnload();
+  TestDdaChunkCacheLookupReduction();
+  TestDdaChunkCacheMultiChunkAndOverrideParity();
+  TestUnitScaleSnapFastPathBitExactParity();
+  VerifyUnitScaleTickVerticesBitExact();
   return octarine::test::ReportSummary("TilemapSystemTest");
 }

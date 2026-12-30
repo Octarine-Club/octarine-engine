@@ -99,9 +99,11 @@ class Renderer {
   [[nodiscard]] int GetLogicalHeight() const { return logical_height_; }
   [[nodiscard]] int GetTargetWidth() const noexcept { return target_width_; }
   [[nodiscard]] int GetTargetHeight() const noexcept { return target_height_; }
+  [[nodiscard]] int GetBloomWidth() const noexcept { return bloom_width_; }
+  [[nodiscard]] int GetBloomHeight() const noexcept { return bloom_height_; }
 
   // Pull-based estimated byte footprint across allocated render targets (scene, post-scene ping-pong,
-  // bloom half-res pair, and software backbuffer when running on the SDL software renderer).
+  // bloom pair, and software backbuffer when running on the SDL software renderer).
   [[nodiscard]] std::uint64_t GetEstimatedRenderTargetBytes() const noexcept;
 
   // Computes the logical scene size for the specified window backbuffer size under `mode`.
@@ -236,10 +238,13 @@ class Renderer {
   bool EnsurePostSceneTexture(SDL_Renderer* sdlRenderer) const;
   bool EnsureBloomTargets(SDL_Renderer* sdlRenderer, float resolutionScale) const;
   void DestroyBloomTargets() const noexcept;
-  void RunBloomPass(SDL_Renderer* sdlRenderer) const;
+  bool RunBloomPass(SDL_Renderer* sdlRenderer, bool skipComposite) const;
+  void BindFusedBloomTexture(SDL_Renderer* sdlRenderer, std::uint8_t worldMat, bool bloomProduced) const;
+  void ExecuteWorldPostPass(SDL_Renderer* sdlRenderer, std::uint8_t worldMat, bool fuseBloom, bool bloomProduced) const;
   void RunWorldPostPasses(SDL_Renderer* sdlRenderer, bool runBloom, bool runWorldPost) const;
   void RunPostScenePasses(SDL_Renderer* sdlRenderer) const;
   SDL_Texture* EnsureWhiteTexture(SDL_Renderer* sdlRenderer) const;
+  SDL_Texture* EnsureBlackTexture(SDL_Renderer* sdlRenderer) const;
 
   mutable SDL_Texture* scene_texture_ = nullptr;
   mutable SDL_Texture* post_scene_texture_ = nullptr;
@@ -249,6 +254,7 @@ class Renderer {
   mutable SDL_GPUTexture* bloom_gpu_tex_a_ = nullptr;
   mutable SDL_GPUTexture* bloom_gpu_tex_b_ = nullptr;
   mutable SDL_Texture* white_texture_ = nullptr;
+  mutable SDL_Texture* black_texture_ = nullptr;
   mutable int bloom_width_ = 0;
   mutable int bloom_height_ = 0;
   MaterialRegistry* material_registry_ = nullptr;

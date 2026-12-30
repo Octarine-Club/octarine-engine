@@ -351,6 +351,7 @@ void Renderer::DestroyScene() {
   DestroyBloomTargets();
   DestroyTrackedTexture(scene_texture_, material_registry_);
   DestroyTrackedTexture(post_scene_texture_, material_registry_);
+  DestroyTrackedTexture(black_texture_, material_registry_);
   if (white_texture_ != nullptr) {
     SDL_DestroyTexture(white_texture_);
     white_texture_ = nullptr;
@@ -408,8 +409,7 @@ SDL_Texture* CreateBloomTargetTexture(SDL_Renderer* sdlRenderer, SDL_GPUDevice* 
 
 bool Renderer::EnsureBloomTargets(SDL_Renderer* sdlRenderer, const float resolutionScale) const {
   if (sdlRenderer == nullptr || target_width_ <= 0 || target_height_ <= 0) return false;
-  const float safeScale = std::isfinite(resolutionScale) ? resolutionScale : 0.5F;
-  const float scale = std::clamp(safeScale, 0.125F, 1.0F);
+  const float scale = MaterialRegistry::SanitizeBloomScale(resolutionScale);
   const int wantW = std::max(1, static_cast<int>(std::lround(static_cast<float>(target_width_) * scale)));
   const int wantH = std::max(1, static_cast<int>(std::lround(static_cast<float>(target_height_) * scale)));
   if (bloom_tex_a_ != nullptr && bloom_tex_b_ != nullptr && bloom_width_ == wantW && bloom_height_ == wantH) {
@@ -484,19 +484,22 @@ void Renderer::SetGpuSyncPassesOverrideForTest(const std::optional<bool> overrid
 }
 #endif
 
-void Renderer::RunBloomPass(SDL_Renderer* sdlRenderer) const {
+bool Renderer::RunBloomPass(SDL_Renderer* sdlRenderer, const bool skipComposite) const {
 #ifndef OCTARINE_SHIPPED
   if (GetPostProcessAblations().disableBloom) {
-    return;
+    return false;
   }
 #endif
   if (sdlRenderer == nullptr || scene_texture_ == nullptr || material_registry_ == nullptr ||
       !material_registry_->IsGpuSupported() || !material_registry_->IsBloomConfigured()) {
-    return;
+    return false;
   }
   const auto& cfg = material_registry_->GetBloomConfig();
+  if (!skipComposite && cfg.compositeMat == MaterialRegistry::kDefaultMaterialId) {
+    return false;
+  }
   if (!EnsureBloomTargets(sdlRenderer, cfg.resolutionScale)) {
-    return;
+    return false;
   }
 
   auto runPass = [&](SDL_Texture* src, SDL_Texture* dst, const std::uint8_t matId) {
@@ -519,6 +522,9 @@ void Renderer::RunBloomPass(SDL_Renderer* sdlRenderer) const {
   runPass(scene_texture_, bloom_tex_a_, cfg.extractMat);
   runPass(bloom_tex_a_, bloom_tex_b_, cfg.blurHMat);
   runPass(bloom_tex_b_, bloom_tex_a_, cfg.blurVMat);
+  if (skipComposite) {
+    return true;
+  }
   material_registry_->SetMaterialRawTexture(cfg.compositeMat, 0U, bloom_tex_a_, SDL_SCALEMODE_LINEAR);
   if (!ApplyFullscreenPass(sdlRenderer, cfg.compositeMat)) {
     SDL_SetRenderTarget(sdlRenderer, scene_texture_);
@@ -526,6 +532,32 @@ void Renderer::RunBloomPass(SDL_Renderer* sdlRenderer) const {
     ++frame_stats_.rtSwitches;
 #endif
     SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
+    return false;
+  }
+  return true;
+}
+
+void Renderer::BindFusedBloomTexture(SDL_Renderer* sdlRenderer, const std::uint8_t worldMat,
+                                     const bool bloomProduced) const {
+  const auto& cfg = material_registry_->GetBloomConfig();
+  SDL_Texture* bloomTex = bloomProduced ? bloom_tex_a_ : EnsureBlackTexture(sdlRenderer);
+  if (bloomTex != nullptr) {
+    material_registry_->SetMaterialRawTexture(worldMat, cfg.worldPostBloomSlot, bloomTex, SDL_SCALEMODE_LINEAR);
+  } else {
+    material_registry_->ClearMaterialTexture(worldMat, cfg.worldPostBloomSlot);
+  }
+}
+
+void Renderer::ExecuteWorldPostPass(SDL_Renderer* sdlRenderer, const std::uint8_t worldMat, const bool fuseBloom,
+                                    const bool bloomProduced) const {
+  if (fuseBloom) {
+    BindFusedBloomTexture(sdlRenderer, worldMat, bloomProduced);
+  }
+  if (!ApplyFullscreenPass(sdlRenderer, worldMat) && fuseBloom && bloomProduced) {
+    SDL_SetRenderTarget(sdlRenderer, scene_texture_);
+#ifdef OCTARINE_PROFILING
+    ++frame_stats_.rtSwitches;
+#endif
   }
 }
 
@@ -542,26 +574,26 @@ void Renderer::RunWorldPostPasses(SDL_Renderer* sdlRenderer, const bool runBloom
   const bool doBloom = runBloom;
   const bool doWorldPost = runWorldPost;
 #endif
+  const std::uint8_t worldMat = doWorldPost ? material_registry_->GetWorldPostProcessMaterial() : 0U;
+  const bool fuseBloom = (worldMat != 0U) && material_registry_->IsBloomFusedWithWorldPost();
 #ifdef OCTARINE_PROFILING
   SDL_GPUDevice* syncGpuDev = IsGpuSyncPassesEnabled() ? SDL_GetGPURendererDevice(sdlRenderer) : nullptr;
-  if (doBloom || doWorldPost) {
+  if (doBloom || worldMat != 0U) {
     WaitGpuIdleForPass(sdlRenderer, syncGpuDev, "Render: GpuWaitWorld");
   }
 #endif
+  bool bloomProduced = false;
   if (doBloom) {
-    RunBloomPass(sdlRenderer);
+    bloomProduced = RunBloomPass(sdlRenderer, fuseBloom);
 #ifdef OCTARINE_PROFILING
     WaitGpuIdleForPass(sdlRenderer, syncGpuDev, "Render: GpuWaitBloom");
 #endif
   }
-  if (doWorldPost) {
-    const std::uint8_t worldMat = material_registry_->GetWorldPostProcessMaterial();
-    if (worldMat != 0U) {
-      ApplyFullscreenPass(sdlRenderer, worldMat);
+  if (worldMat != 0U) {
+    ExecuteWorldPostPass(sdlRenderer, worldMat, fuseBloom, bloomProduced);
 #ifdef OCTARINE_PROFILING
-      WaitGpuIdleForPass(sdlRenderer, syncGpuDev, "Render: GpuWaitWorldPost");
+    WaitGpuIdleForPass(sdlRenderer, syncGpuDev, "Render: GpuWaitWorldPost");
 #endif
-    }
   }
   material_registry_->ResetMaterial(sdlRenderer);
   SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
@@ -595,6 +627,21 @@ SDL_Texture* Renderer::EnsureWhiteTexture(SDL_Renderer* sdlRenderer) const {
   SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
   white_texture_ = tex;
   return white_texture_;
+}
+
+SDL_Texture* Renderer::EnsureBlackTexture(SDL_Renderer* sdlRenderer) const {
+  if (black_texture_ != nullptr || sdlRenderer == nullptr) return black_texture_;
+  SDL_Texture* tex = SDL_CreateTexture(sdlRenderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 1, 1);
+  if (tex == nullptr) {
+    Logger::Error("Renderer::EnsureBlackTexture SDL_CreateTexture failed: " + std::string(SDL_GetError()));
+    return nullptr;
+  }
+  constexpr std::array<std::uint8_t, 4> kOpaqueBlack{0U, 0U, 0U, Constants::kUint8Max};
+  SDL_UpdateTexture(tex, nullptr, kOpaqueBlack.data(), static_cast<int>(kOpaqueBlack.size()));
+  SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+  SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
+  black_texture_ = tex;
+  return black_texture_;
 }
 
 bool Renderer::ApplyFullscreenPass(SDL_Renderer* sdlRenderer, const std::uint8_t materialId) const {
@@ -1853,16 +1900,25 @@ struct WorldPostSplitTracker {
   unsigned int worldMaxLayer = 0U;
 
   void Init(const MaterialRegistry* materials) noexcept {
-    const bool gpuMaterials = (materials != nullptr && materials->IsGpuSupported());
+    if (materials == nullptr || !materials->IsGpuSupported()) {
+      return;
+    }
 #ifndef OCTARINE_SHIPPED
     const auto ablations = Renderer::GetPostProcessAblations();
-    bloomPending = gpuMaterials && !ablations.disableBloom && materials->IsBloomConfigured();
-    worldPostPending = gpuMaterials && !ablations.disableWorldPost && (materials->GetWorldPostProcessMaterial() != 0U);
+    worldPostPending = !ablations.disableWorldPost && (materials->GetWorldPostProcessMaterial() != 0U);
+    const bool fusedActive = worldPostPending && materials->IsBloomFusedWithWorldPost();
+    const bool canCompositeBloom = fusedActive || (materials->GetBloomConfig().compositeMat != 0U);
+    bloomPending = !ablations.disableBloom && materials->IsBloomConfigured() && canCompositeBloom;
 #else
-    bloomPending = gpuMaterials && materials->IsBloomConfigured();
-    worldPostPending = gpuMaterials && (materials->GetWorldPostProcessMaterial() != 0U);
+    worldPostPending = (materials->GetWorldPostProcessMaterial() != 0U);
+    const bool fusedActive = worldPostPending && materials->IsBloomFusedWithWorldPost();
+    const bool canCompositeBloom = fusedActive || (materials->GetBloomConfig().compositeMat != 0U);
+    bloomPending = materials->IsBloomConfigured() && canCompositeBloom;
 #endif
-    bloomMaxLayer = bloomPending ? materials->GetBloomConfig().maxWorldLayer : 0U;
+    if (bloomPending) {
+      bloomMaxLayer =
+          fusedActive ? materials->GetWorldPostProcessMaxLayer() : materials->GetBloomConfig().maxWorldLayer;
+    }
     worldMaxLayer = worldPostPending ? materials->GetWorldPostProcessMaxLayer() : 0U;
   }
 
