@@ -92,11 +92,15 @@ local mat_post = materials.create(sh_outline, {
 })
 materials.set_post_process(mat_post) -- final composite (covers world + HUD)
 
--- 6. Split world-only post-process & half-resolution selective bloom before HUD layers (> max_layer)
+-- 6. Split world-only post-process & scaled selective bloom before HUD layers (> max_layer)
+--    scale is clamped to [0.125, 1.0] (default 0.5). Set fuse_with_world_post = true to sample the
+--    bloom target directly in the world post-process shader at extra slot `world_post_bloom_slot`
+--    (default 0, skipping the standalone composite pass).
 materials.set_world_post_process(mat_world_atmo, 97)
 materials.set_bloom({
     extract = mat_extract, blur_h = mat_blur_h, blur_v = mat_blur_v, composite = mat_comp,
     max_layer = 97, scale = 0.5, enabled = true,
+    fuse_with_world_post = false, world_post_bloom_slot = 0,
 })
 materials.set_bloom_enabled(true)
 

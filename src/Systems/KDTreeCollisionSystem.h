@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -44,13 +45,7 @@ enum class ColliderShape : uint8_t {
   Line = 4,
 };
 
-inline bool IsFiniteFloat(float f) noexcept {
-  volatile float vf = f;
-  uint32_t b = 0;
-  float v = vf;
-  std::memcpy(&b, &v, sizeof(b));
-  return (b & 0x7F800000U) < 0x7F800000U;
-}
+inline bool IsFiniteFloat(const float f) noexcept { return (std::bit_cast<uint32_t>(f) & 0x7F800000U) < 0x7F800000U; }
 
 namespace octarine::collision {
 
@@ -385,6 +380,7 @@ class KDTreeCollisionSystem {
         syncPairsScratch_(std::move(other.syncPairsScratch_)),
         enteringPairs_(std::move(other.enteringPairs_)),
         exitingPairs_(std::move(other.exitingPairs_)),
+        gatherScratch_(std::move(other.gatherScratch_)),
         query_(std::move(other.query_)),
         circleQuery_(std::move(other.circleQuery_)),
         capsuleQuery_(std::move(other.capsuleQuery_)),
@@ -403,6 +399,7 @@ class KDTreeCollisionSystem {
       syncPairsScratch_ = std::move(other.syncPairsScratch_);
       enteringPairs_ = std::move(other.enteringPairs_);
       exitingPairs_ = std::move(other.exitingPairs_);
+      gatherScratch_ = std::move(other.gatherScratch_);
       query_ = std::move(other.query_);
       circleQuery_ = std::move(other.circleQuery_);
       capsuleQuery_ = std::move(other.capsuleQuery_);
@@ -639,54 +636,92 @@ class KDTreeCollisionSystem {
            IsFiniteFloat(b.rot.cos) && IsFiniteFloat(b.rot.sin) && b.minX <= b.maxX && b.minY <= b.maxY;
   }
 
-  template <typename QueryT>
-  static void AppendBoxesSync(QueryT& q, const uint32_t filterEntity, const uint32_t filterCollision,
-                              std::vector<Box>& boxes, uint32_t& entityUnion, uint32_t& collisionUnion) {
-    if (q.GetCount() == 0) return;
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)  // Structure padded due to alignas(64) cache-line alignment.
+#endif
+  struct alignas(64) BatchGatherScratch {
+    std::vector<Box> boxes;
+    uint32_t entityUnion{0};
+    uint32_t collisionUnion{0};
+  };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+
+  template <typename ColliderT>
+  static void GatherChunkBoxes(const size_t chunkCount, const Entity* entities,
+                               const GlobalTransformComponent* transforms, const ColliderT* colliders,
+                               const EntityMaskComponent* masks, const uint32_t filterEntity,
+                               const uint32_t filterCollision, std::vector<Box>& outBoxes, uint32_t& entityUnion,
+                               uint32_t& collisionUnion) {
     uint32_t localEntity = 0;
     uint32_t localCollision = 0;
-    q.ForEach([&](Entity entity, const GlobalTransformComponent& transform, const auto& collider,
-                  const EntityMaskComponent& entityMask) {
-      const auto eMask = static_cast<uint32_t>(entityMask.mask.to_ulong());
-      const auto cMask = static_cast<uint32_t>(collider.collisionMask.to_ulong());
+    for (size_t i = 0; i < chunkCount; ++i) {
+      const auto eMask = static_cast<uint32_t>(masks[i].mask.to_ulong());
+      const auto cMask = static_cast<uint32_t>(colliders[i].collisionMask.to_ulong());
       if ((cMask & filterEntity) == 0U && (eMask & filterCollision) == 0U) {
-        return;
+        continue;
       }
-      Box b = BuildBox(entity, transform, collider, entityMask);
+      const Box b = BuildBox(entities[i], transforms[i], colliders[i], masks[i]);
       if (IsValidFiniteBox(b)) {
         localEntity |= eMask;
         localCollision |= cMask;
-        boxes.push_back(b);
+        outBoxes.push_back(b);
       }
-    });
+    }
     entityUnion |= localEntity;
     collisionUnion |= localCollision;
   }
 
   template <typename QueryT>
-  static void AppendBoxesAsync(QueryT& q, const uint32_t filterEntity, const uint32_t filterCollision,
-                               std::vector<Box>& boxes, std::atomic<size_t>& nextIndex,
-                               std::atomic<uint32_t>& entityUnion, std::atomic<uint32_t>& collisionUnion) {
+  static void AppendBoxesSync(QueryT& q, const uint32_t filterEntity, const uint32_t filterCollision,
+                              std::vector<Box>& boxes, uint32_t& entityUnion, uint32_t& collisionUnion) {
     if (q.GetCount() == 0) return;
-    const size_t maxBoxes = boxes.size();
-    q.ParallelForEach([&](Entity entity, const GlobalTransformComponent& transform, const auto& collider,
-                          const EntityMaskComponent& entityMask) {
-      const auto eMask = static_cast<uint32_t>(entityMask.mask.to_ulong());
-      const auto cMask = static_cast<uint32_t>(collider.collisionMask.to_ulong());
-      if ((cMask & filterEntity) == 0U && (eMask & filterCollision) == 0U) {
-        return;
-      }
-      Box b = BuildBox(entity, transform, collider, entityMask);
-      if (!IsValidFiniteBox(b)) {
-        return;
-      }
-      entityUnion.fetch_or(eMask, std::memory_order_relaxed);
-      collisionUnion.fetch_or(cMask, std::memory_order_relaxed);
-      const size_t idx = nextIndex.fetch_add(1, std::memory_order_relaxed);
-      if (idx < maxBoxes) {
-        boxes[idx] = b;
-      }
+    q.ForEachChunk([&](const size_t chunkCount, const Entity* entities, const GlobalTransformComponent* transforms,
+                       const auto* colliders, const EntityMaskComponent* masks) {
+      GatherChunkBoxes(chunkCount, entities, transforms, colliders, masks, filterEntity, filterCollision, boxes,
+                       entityUnion, collisionUnion);
     });
+  }
+
+  template <typename QueryT>
+  void AppendBoxesAsync(QueryT& q, const uint32_t filterEntity, const uint32_t filterCollision, std::vector<Box>& boxes,
+                        uint32_t& entityUnion, uint32_t& collisionUnion) {
+    const size_t count = q.GetCount();
+    if (count == 0) return;
+    if (ThreadPool::IsForceSerial() || count < QueryT::kDefaultSerialBelowEntities ||
+        ThreadPool::Instance().AvailableConcurrency() <= 1) {
+      AppendBoxesSync(q, filterEntity, filterCollision, boxes, entityUnion, collisionUnion);
+      return;
+    }
+
+    if (gatherScratch_.size() < QueryT::kMaxParallelBatches) {
+      gatherScratch_.resize(QueryT::kMaxParallelBatches);
+    }
+    for (auto& slot : gatherScratch_) {
+      slot.boxes.clear();
+      slot.entityUnion = 0;
+      slot.collisionUnion = 0;
+    }
+
+    const size_t numBatches = q.ParallelForEachChunkIndexed(
+        [&](const size_t batchIdx, const size_t chunkCount, const Entity* entities,
+            const GlobalTransformComponent* transforms, const auto* colliders, const EntityMaskComponent* masks) {
+          auto& local = gatherScratch_[batchIdx];
+          GatherChunkBoxes(chunkCount, entities, transforms, colliders, masks, filterEntity, filterCollision,
+                           local.boxes, local.entityUnion, local.collisionUnion);
+        });
+
+    for (size_t b = 0; b < numBatches; ++b) {
+      auto& local = gatherScratch_[b];
+      entityUnion |= local.entityUnion;
+      collisionUnion |= local.collisionUnion;
+      boxes.insert(boxes.end(), local.boxes.begin(), local.boxes.end());
+      local.boxes.clear();
+      local.entityUnion = 0;
+      local.collisionUnion = 0;
+    }
   }
 
   static void PruneInactiveMaskBoxes(std::vector<Box>& boxes, const uint32_t entityUnion,
@@ -834,24 +869,18 @@ class KDTreeCollisionSystem {
     }
 
     const size_t totalColliders = TotalColliderCount();
-    cachedBoxes_.resize(totalColliders);
-    std::atomic<size_t> nextIndex{0};
-    std::atomic<uint32_t> entityUnion{0};
-    std::atomic<uint32_t> collisionUnion{0};
+    cachedBoxes_.clear();
+    cachedBoxes_.reserve(totalColliders);
+    uint32_t entityUnion = 0;
+    uint32_t collisionUnion = 0;
 
-    AppendBoxesAsync(*query_, filterEntity, filterCollision, cachedBoxes_, nextIndex, entityUnion, collisionUnion);
-    AppendBoxesAsync(*circleQuery_, filterEntity, filterCollision, cachedBoxes_, nextIndex, entityUnion,
-                     collisionUnion);
-    AppendBoxesAsync(*capsuleQuery_, filterEntity, filterCollision, cachedBoxes_, nextIndex, entityUnion,
-                     collisionUnion);
-    AppendBoxesAsync(*triangleQuery_, filterEntity, filterCollision, cachedBoxes_, nextIndex, entityUnion,
-                     collisionUnion);
-    AppendBoxesAsync(*lineQuery_, filterEntity, filterCollision, cachedBoxes_, nextIndex, entityUnion, collisionUnion);
+    AppendBoxesAsync(*query_, filterEntity, filterCollision, cachedBoxes_, entityUnion, collisionUnion);
+    AppendBoxesAsync(*circleQuery_, filterEntity, filterCollision, cachedBoxes_, entityUnion, collisionUnion);
+    AppendBoxesAsync(*capsuleQuery_, filterEntity, filterCollision, cachedBoxes_, entityUnion, collisionUnion);
+    AppendBoxesAsync(*triangleQuery_, filterEntity, filterCollision, cachedBoxes_, entityUnion, collisionUnion);
+    AppendBoxesAsync(*lineQuery_, filterEntity, filterCollision, cachedBoxes_, entityUnion, collisionUnion);
 
-    const size_t gathered = nextIndex.load(std::memory_order_relaxed);
-    cachedBoxes_.resize(std::min(gathered, totalColliders));
-    PruneInactiveMaskBoxes(cachedBoxes_, entityUnion.load(std::memory_order_relaxed),
-                           collisionUnion.load(std::memory_order_relaxed));
+    PruneInactiveMaskBoxes(cachedBoxes_, entityUnion, collisionUnion);
     lastSubmittedBoxCount_ = cachedBoxes_.size();
 
     PROFILE_COUNTER_SET("Collision: Box count", static_cast<long long>(cachedBoxes_.size()));
@@ -931,6 +960,7 @@ class KDTreeCollisionSystem {
   std::vector<std::pair<Entity, Entity>> syncPairsScratch_;
   std::vector<std::pair<Entity, Entity>> enteringPairs_;
   std::vector<std::pair<Entity, Entity>> exitingPairs_;
+  std::vector<BatchGatherScratch> gatherScratch_;
   std::unique_ptr<ColliderQuery<BoxColliderComponent>> query_;
   std::unique_ptr<ColliderQuery<CircleColliderComponent>> circleQuery_;
   std::unique_ptr<ColliderQuery<CapsuleColliderComponent>> capsuleQuery_;
@@ -1117,32 +1147,15 @@ class KDTreeCollisionSystem {
 
     {
       ACCUMULATE_PROFILE_SCOPE("Bipartite Sort Phase");
+      // All boxes admitted into ComputeAsyncCollisions passed IsValidFiniteBox, so minX/minY are finite.
       if (dimension == 0) {
-        std::sort(boxes.begin() + begin1, boxes.begin() + end1, [](const Box& a, const Box& b) {
-          const bool aFin = IsFiniteFloat(a.minX);
-          const bool bFin = IsFiniteFloat(b.minX);
-          if (!aFin || !bFin) return aFin && !bFin;
-          return a.minX < b.minX;
-        });
-        std::sort(boxes.begin() + begin2, boxes.begin() + end2, [](const Box& a, const Box& b) {
-          const bool aFin = IsFiniteFloat(a.minX);
-          const bool bFin = IsFiniteFloat(b.minX);
-          if (!aFin || !bFin) return aFin && !bFin;
-          return a.minX < b.minX;
-        });
+        constexpr auto kLessX = [](const Box& a, const Box& b) noexcept { return a.minX < b.minX; };
+        std::sort(boxes.begin() + begin1, boxes.begin() + end1, kLessX);
+        std::sort(boxes.begin() + begin2, boxes.begin() + end2, kLessX);
       } else {
-        std::sort(boxes.begin() + begin1, boxes.begin() + end1, [](const Box& a, const Box& b) {
-          const bool aFin = IsFiniteFloat(a.minY);
-          const bool bFin = IsFiniteFloat(b.minY);
-          if (!aFin || !bFin) return aFin && !bFin;
-          return a.minY < b.minY;
-        });
-        std::sort(boxes.begin() + begin2, boxes.begin() + end2, [](const Box& a, const Box& b) {
-          const bool aFin = IsFiniteFloat(a.minY);
-          const bool bFin = IsFiniteFloat(b.minY);
-          if (!aFin || !bFin) return aFin && !bFin;
-          return a.minY < b.minY;
-        });
+        constexpr auto kLessY = [](const Box& a, const Box& b) noexcept { return a.minY < b.minY; };
+        std::sort(boxes.begin() + begin1, boxes.begin() + end1, kLessY);
+        std::sort(boxes.begin() + begin2, boxes.begin() + end2, kLessY);
       }
     }
 
@@ -1184,7 +1197,28 @@ class KDTreeCollisionSystem {
     }
   }
 
-  static constexpr float kHalf = 0.5f;
+  // Computes the median split value along `dimension` using double midpoint sums so extreme
+  // finite boxes (whose float sum overflows to +Inf) stay finite and strictly ordered.
+  [[nodiscard]] static float SelectMedianValue(std::vector<Box>& boxes, const int begin, const int end, const int mid,
+                                               const int dimension) {
+    ACCUMULATE_PROFILE_SCOPE("Find Median");
+    if (dimension == 0) {
+      std::nth_element(boxes.begin() + begin, boxes.begin() + mid, boxes.begin() + end,
+                       [](const Box& a, const Box& b) noexcept {
+                         return (static_cast<double>(a.minX) + static_cast<double>(a.maxX)) <
+                                (static_cast<double>(b.minX) + static_cast<double>(b.maxX));
+                       });
+      const Box& midBox = boxes[static_cast<size_t>(mid)];
+      return static_cast<float>((static_cast<double>(midBox.minX) + static_cast<double>(midBox.maxX)) * 0.5);
+    }
+    std::nth_element(boxes.begin() + begin, boxes.begin() + mid, boxes.begin() + end,
+                     [](const Box& a, const Box& b) noexcept {
+                       return (static_cast<double>(a.minY) + static_cast<double>(a.maxY)) <
+                              (static_cast<double>(b.minY) + static_cast<double>(b.maxY));
+                     });
+    const Box& midBox = boxes[static_cast<size_t>(mid)];
+    return static_cast<float>((static_cast<double>(midBox.minY) + static_cast<double>(midBox.maxY)) * 0.5);
+  }
 
   // NOLINTNEXTLINE(misc-no-recursion) - KD-Tree cross-checking inherently requires recursion.
   static void ProcessSpanningBipartite(std::vector<Box>& boxes, const int begin, const int end, const int leftEnd,
@@ -1234,25 +1268,10 @@ class KDTreeCollisionSystem {
     }
 
     const int mid = (begin + end) / 2;
-    float medianValue = 0.0f;
-    {
-      ACCUMULATE_PROFILE_SCOPE("Find Median");
-      std::nth_element(boxes.begin() + begin, boxes.begin() + mid, boxes.begin() + end,
-                       [dimension](const Box& a, const Box& b) {
-                         const float va = (dimension == 0) ? (a.maxX + a.minX) : (a.maxY + a.minY);
-                         const float vb = (dimension == 0) ? (b.maxX + b.minX) : (b.maxY + b.minY);
-                         const bool aFin = IsFiniteFloat(va);
-                         const bool bFin = IsFiniteFloat(vb);
-                         if (!aFin || !bFin) return aFin && !bFin;
-                         return va < vb;
-                       });
-      medianValue = (dimension == 0)
-                        ? (boxes[static_cast<size_t>(mid)].minX + boxes[static_cast<size_t>(mid)].maxX) * kHalf
-                        : (boxes[static_cast<size_t>(mid)].minY + boxes[static_cast<size_t>(mid)].maxY) * kHalf;
-      if (!IsFiniteFloat(medianValue)) {
-        FindIntersectionsBruteForce(boxes, begin, end, intersectingPairs);
-        return;
-      }
+    const float medianValue = SelectMedianValue(boxes, begin, end, mid, dimension);
+    if (!IsFiniteFloat(medianValue)) {
+      FindIntersectionsBruteForce(boxes, begin, end, intersectingPairs);
+      return;
     }
 
     const auto [leftEnd, rightStart] = PartitionBoxes(boxes, begin, end, dimension, medianValue);

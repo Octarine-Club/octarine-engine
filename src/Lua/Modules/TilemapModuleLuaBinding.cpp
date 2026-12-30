@@ -721,6 +721,29 @@ std::tuple<float, float> ResolveTilemapAABB(const LuaBindingContext& ctx, const 
   return {res.x, res.y};
 }
 
+[[nodiscard]] bool QueryTilemapPaddedSolidAt(const LuaBindingContext& ctx, const float wx, const float wy,
+                                             const float pad, const sol::optional<SafeInt<uint8_t>>& maskOpt) {
+  const auto* sys = EnsureTilemap(ctx.GetRegistry());
+  if (sys == nullptr || !sys->IsLoaded() || !AreSafeWorldCoords(wx, wy) || !IsSafeWorldCoord(pad)) {
+    return false;
+  }
+  const uint8_t mask = ResolveOptionalMask(maskOpt, sys->GetDefaultSolidMask());
+  if (sys->IsSolidAt(wx, wy, mask)) {
+    return true;
+  }
+  if (pad <= 0.0f) {
+    return false;
+  }
+  const float posX = wx + pad;
+  const float negX = wx - pad;
+  const float posY = wy + pad;
+  const float negY = wy - pad;
+  return (IsSafeWorldCoord(posX) && sys->IsSolidAt(posX, wy, mask)) ||
+         (IsSafeWorldCoord(negX) && sys->IsSolidAt(negX, wy, mask)) ||
+         (IsSafeWorldCoord(posY) && sys->IsSolidAt(wx, posY, mask)) ||
+         (IsSafeWorldCoord(negY) && sys->IsSolidAt(wx, negY, mask));
+}
+
 void BindCollisionQueryFunctions(sol::table& tm, LuaBindingContext& ctx) {
   using octarine::lua_schema::LuaSchemaRegistry;
   LuaSchemaRegistry::SetFunction(tm, "tilemap", "get_tile_at", [&ctx](const float wx, const float wy) -> int {
@@ -738,6 +761,13 @@ void BindCollisionQueryFunctions(sol::table& tm, LuaBindingContext& ctx) {
         if (sys == nullptr || !AreSafeWorldCoords(wx, wy)) return false;
         return sys->IsSolidAt(wx, wy, ResolveOptionalMask(maskOpt, sys->GetDefaultSolidMask()));
       });
+
+  LuaSchemaRegistry::SetFunction(
+      tm, "tilemap", "is_padded_solid_at",
+      [&ctx](const float wx, const float wy, const float pad, const sol::optional<SafeInt<uint8_t>>& maskOpt) -> bool {
+        return QueryTilemapPaddedSolidAt(ctx, wx, wy, pad, maskOpt);
+      },
+      {"wx", "wy", "pad", "mask"});
 
   LuaSchemaRegistry::SetFunction(tm, "tilemap", "raycast",
                                  [&ctx](const float x0, const float y0, const float x1, const float y1,

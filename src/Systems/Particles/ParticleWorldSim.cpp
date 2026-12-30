@@ -22,7 +22,7 @@ namespace {
 constexpr float kMaxStepDt = 2.0F;
 constexpr float kMinDistSq = 1e-4F;
 constexpr float kKillAgeMarker = 2.0F;
-constexpr std::size_t kParallelBlockThreshold = 4U;
+constexpr std::size_t kParallelBlockThreshold = 48U;
 
 struct AttractorSnapshot {
   float x = 0.0F;

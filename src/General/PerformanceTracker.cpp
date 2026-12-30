@@ -1,14 +1,31 @@
 #include "General/PerformanceTracker.h"
 
 #include <numeric>
+#include <utility>
 
 #include "General/PerfUtils.h"
 #include "General/SystemMemory.h"
 
-PerformanceTracker::PerformanceTracker() {
+namespace {
+constexpr double kBytesPerMiB = 1024.0 * 1024.0;
+}  // namespace
+
+PerformanceTracker::PerformanceTracker() : PerformanceTracker(&SystemMemory::GetResidentBytes) {}
+
+PerformanceTracker::PerformanceTracker(MemorySampler memorySampler)
+    : memory_sampler_(memorySampler ? std::move(memorySampler) : MemorySampler(&SystemMemory::GetResidentBytes)) {
   fps_samples_.reserve(kSampleBuffer);
   ms_samples_.reserve(kSampleBuffer);
   scratchpad_.reserve(kSampleBuffer);
+}
+
+std::uint64_t PerformanceTracker::GetLiveMemoryBytes() { return SystemMemory::GetResidentBytes(); }
+
+std::uint64_t PerformanceTracker::RefreshMemoryNow() {
+  memory_timer_ = kMemoryRefreshSeconds;
+  stats_.memoryBytes = memory_sampler_ ? memory_sampler_() : SystemMemory::GetResidentBytes();
+  stats_.memoryMb = static_cast<double>(stats_.memoryBytes) / kBytesPerMiB;
+  return stats_.memoryBytes;
 }
 
 void PerformanceTracker::RefreshWindows(const float fps, const float frameMs) {
@@ -59,8 +76,6 @@ void PerformanceTracker::RecordFrame(const float deltaTime, const std::size_t en
 
   memory_timer_ -= deltaTime;
   if (memory_timer_ <= 0.0F) {
-    memory_timer_ = kMemoryRefreshSeconds;
-    stats_.memoryBytes = SystemMemory::GetResidentBytes();
-    stats_.memoryMb = static_cast<double>(stats_.memoryBytes) / (1024.0 * 1024.0);
+    RefreshMemoryNow();
   }
 }

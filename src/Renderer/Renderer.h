@@ -77,8 +77,8 @@ class Renderer {
 
   using RenderPassCallback = std::function<void(const RenderPassContext&)>;
 
-  Renderer() = default;
-  ~Renderer() = default;
+  Renderer();
+  ~Renderer();
 
   Renderer(const Renderer&) = delete;
   Renderer& operator=(const Renderer&) = delete;
@@ -97,15 +97,31 @@ class Renderer {
   void SetLogicalSize(int logicalW, int logicalH);
   [[nodiscard]] int GetLogicalWidth() const { return logical_width_; }
   [[nodiscard]] int GetLogicalHeight() const { return logical_height_; }
+  [[nodiscard]] int GetTargetWidth() const noexcept { return target_width_; }
+  [[nodiscard]] int GetTargetHeight() const noexcept { return target_height_; }
+  [[nodiscard]] int GetBloomWidth() const noexcept { return bloom_width_; }
+  [[nodiscard]] int GetBloomHeight() const noexcept { return bloom_height_; }
+
+  // Pull-based estimated byte footprint across allocated render targets (scene, post-scene ping-pong,
+  // bloom pair, and software backbuffer when running on the SDL software renderer).
+  [[nodiscard]] std::uint64_t GetEstimatedRenderTargetBytes() const noexcept;
 
   // Computes the logical scene size for the specified window backbuffer size under `mode`.
-  // Under `PresentationMode::Expand`, picks the largest integer pixel scale factor k >= 1
-  // whose logical grid still holds at least `baseW` x `baseH` (inside any [minAspect, maxAspect]
-  // clamp) so targetPixels = logical * k exact, falling back to expanding `baseW`/`baseH`
-  // when the window is smaller than 1x base resolution.
+  // Under `PresentationMode::Expand`, picks an integer pixel scale factor k >= 1 (stepping up to k+1
+  // on non-16:9 HiDPI displays like 2256x1504 when one axis reaches (k+1)*base and both axes retain
+  // >= 80% of base coverage) so targetPixels = logical * k exact, falling back to expanding
+  // `baseW`/`baseH` when the window is smaller than 1x base resolution.
   [[nodiscard]] static std::pair<int, int> ComputeLogicalSceneSize(int baseW, int baseH, int windowW, int windowH,
                                                                    PresentationMode mode, float minAspect = 0.0F,
                                                                    float maxAspect = 0.0F);
+
+  // Computes the scene render-target pixel dimensions for a logical scene (`logicalW` x `logicalH`)
+  // composited into `compositeRect` under `mode`. Under `PresentationMode::Expand`, caps the
+  // off-screen scene RT at logical bounds so HiDPI/4K displays render nearest-neighbor pixel art
+  // at logical resolution and upscale cleanly to `compositeRect` in CompositeSceneToWindow.
+  [[nodiscard]] static std::pair<int, int> ComputeSceneTargetSize(int logicalW, int logicalH,
+                                                                  const SDL_FRect& compositeRect,
+                                                                  PresentationMode mode) noexcept;
 
   // Destroy the scene texture. Idempotent; safe to call when CreateScene never ran or failed.
   // Must run before SDL_DestroyRenderer.
@@ -222,12 +238,15 @@ class Renderer {
   bool EnsurePostSceneTexture(SDL_Renderer* sdlRenderer) const;
   bool EnsureBloomTargets(SDL_Renderer* sdlRenderer, float resolutionScale) const;
   void DestroyBloomTargets() const noexcept;
-  void RunBloomPass(SDL_Renderer* sdlRenderer) const;
+  bool RunBloomPass(SDL_Renderer* sdlRenderer, bool skipComposite) const;
+  void BindFusedBloomTexture(SDL_Renderer* sdlRenderer, std::uint8_t worldMat, bool bloomProduced) const;
+  void ExecuteWorldPostPass(SDL_Renderer* sdlRenderer, std::uint8_t worldMat, bool fuseBloom, bool bloomProduced) const;
   void RunWorldPostPasses(SDL_Renderer* sdlRenderer, bool runBloom, bool runWorldPost) const;
   void RunPostScenePasses(SDL_Renderer* sdlRenderer) const;
   SDL_Texture* EnsureWhiteTexture(SDL_Renderer* sdlRenderer) const;
+  SDL_Texture* EnsureBlackTexture(SDL_Renderer* sdlRenderer) const;
 
-  SDL_Texture* scene_texture_ = nullptr;
+  mutable SDL_Texture* scene_texture_ = nullptr;
   mutable SDL_Texture* post_scene_texture_ = nullptr;
   mutable SDL_Texture* bloom_tex_a_ = nullptr;
   mutable SDL_Texture* bloom_tex_b_ = nullptr;
@@ -235,6 +254,7 @@ class Renderer {
   mutable SDL_GPUTexture* bloom_gpu_tex_a_ = nullptr;
   mutable SDL_GPUTexture* bloom_gpu_tex_b_ = nullptr;
   mutable SDL_Texture* white_texture_ = nullptr;
+  mutable SDL_Texture* black_texture_ = nullptr;
   mutable int bloom_width_ = 0;
   mutable int bloom_height_ = 0;
   MaterialRegistry* material_registry_ = nullptr;
@@ -245,6 +265,9 @@ class Renderer {
   int logical_height_ = 0;
   int target_width_ = 0;
   int target_height_ = 0;
+  int software_backbuffer_width_ = 0;
+  int software_backbuffer_height_ = 0;
+  bool is_software_renderer_ = false;
   float render_scale_x_ = 1.0F;
   float render_scale_y_ = 1.0F;
 #ifdef OCTARINE_PROFILING

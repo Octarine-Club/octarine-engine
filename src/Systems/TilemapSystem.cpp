@@ -89,15 +89,45 @@ void RecordSpawnedResult(Registry& registry, ActiveChunk& chunk, const sol::obje
   }
 }
 
+void ResetPooledChunk(ActiveChunk& chunk) noexcept {
+  chunk.chunkX = 0;
+  chunk.chunkY = 0;
+  chunk.templatePtr = nullptr;
+  chunk.snappedCamX = 0.0;
+  chunk.snappedCamY = 0.0;
+  chunk.snappedZoom = 0.0;
+  chunk.snappedScaleX = 0.0F;
+  chunk.snappedScaleY = 0.0F;
+  chunk.hasSnappedVertices = false;
+  chunk.spawnedProps.clear();
+  for (auto& verts : chunk.layerScreenVertices) {
+    verts.clear();
+  }
+}
+
 void InitChunkScreenVertices(ActiveChunk& chunk) {
-  chunk.layerScreenVertices.clear();
+  chunk.snappedCamX = 0.0;
+  chunk.snappedCamY = 0.0;
+  chunk.snappedZoom = 0.0;
+  chunk.snappedScaleX = 0.0F;
+  chunk.snappedScaleY = 0.0F;
   chunk.hasSnappedVertices = false;
   if (chunk.templatePtr == nullptr) {
+    for (auto& verts : chunk.layerScreenVertices) {
+      verts.clear();
+    }
     return;
   }
-  chunk.layerScreenVertices.resize(chunk.templatePtr->staticLayers.size());
-  for (size_t i = 0; i < chunk.templatePtr->staticLayers.size(); ++i) {
-    chunk.layerScreenVertices[i] = chunk.templatePtr->staticLayers[i].Vertices();
+  const size_t layerCount = chunk.templatePtr->staticLayers.size();
+  if (chunk.layerScreenVertices.size() < layerCount) {
+    chunk.layerScreenVertices.resize(layerCount);
+  }
+  for (size_t i = 0; i < layerCount; ++i) {
+    const auto& src = chunk.templatePtr->staticLayers[i].Vertices();
+    chunk.layerScreenVertices[i].assign(src.begin(), src.end());
+  }
+  for (size_t i = layerCount; i < chunk.layerScreenVertices.size(); ++i) {
+    chunk.layerScreenVertices[i].clear();
   }
 }
 
@@ -348,6 +378,10 @@ bool TilemapSystem::LoadFromDataInternal(Registry& registry, TilemapData data, c
   seed_ = options.seed;
   ysort_layer_ = options.ysortLayer;
   SetWindowRadii(options.loadRadius, options.unloadRadius);
+  const size_t maxPool = MaxChunkPoolSize();
+  // Keep active_chunks_ bucket growth unmodified so UpdateActiveWindow chunk eviction
+  // and prop-destroy order remain bit-exact with pre-pool runs.
+  chunk_pool_.reserve(maxPool);
   ++map_revision_;
   is_loaded_ = true;
   RebuildTemplateLookupCaches();
@@ -411,6 +445,7 @@ bool TilemapSystem::LoadFromJsonString(Registry& registry, const std::string& js
 void TilemapSystem::Unload(Registry& registry) {
   DespawnAllChunkProps(registry);
   active_chunks_.clear();
+  ClearChunkPool();
   chunk_overrides_.clear();
   resolved_overrides_.clear();
   template_by_id_.clear();
@@ -452,6 +487,7 @@ bool TilemapSystem::Reload(Registry& registry) {
 
   DespawnAllChunkProps(registry);
   active_chunks_.clear();
+  ClearChunkPool();
   TilemapBuilder::ApplyWorldTileScale(*parsed, tile_scale_);
   InvokeVariantGenerator(*parsed, variant_count_, seed_);
   const bool preSlicedForAtlas = (assetManager != nullptr && parsed->sourceFormat == "ldtk");
@@ -500,8 +536,7 @@ void TilemapSystem::SetStitchMode(Registry& registry, const StitchMode mode, con
   if (!is_loaded_) {
     return;
   }
-  DespawnAllChunkProps(registry);
-  active_chunks_.clear();
+  RecycleAllActiveChunks(registry);
   if (seedChanged && variant_count_ > 1) {
     InvokeVariantGenerator(project_data_, variant_count_, seed_);
     cached_texture_gen_ = 0;
@@ -515,6 +550,10 @@ void TilemapSystem::SetStitchMode(Registry& registry, const StitchMode mode, con
 void TilemapSystem::SetWindowRadii(const int32_t loadRadius, const int32_t unloadRadius) {
   load_radius_ = std::max(0, loadRadius);
   unload_radius_ = std::max(load_radius_, unloadRadius);
+  const size_t maxPool = MaxChunkPoolSize();
+  if (chunk_pool_.size() > maxPool) {
+    chunk_pool_.resize(maxPool);
+  }
 }
 
 void TilemapSystem::SetPropSpawner(sol::protected_function callback) { prop_spawner_ = std::move(callback); }
@@ -632,8 +671,7 @@ void TilemapSystem::ClearChunkOverrides(Registry& registry) {
   if (!is_loaded_) {
     return;
   }
-  DespawnAllChunkProps(registry);
-  active_chunks_.clear();
+  RecycleAllActiveChunks(registry);
   UpdateActiveWindow(registry, camera_chunk_x_, camera_chunk_y_);
 }
 
@@ -716,6 +754,47 @@ SDL_Texture* TilemapSystem::ResolveTilesetTexture(AssetManager* assetManager, co
   return nullptr;
 }
 
+size_t TilemapSystem::MaxChunkPoolSize() const noexcept {
+  if (unload_radius_ >= 3) {
+    return kMaxChunkPoolSize;
+  }
+  const int32_t clamped = std::max(0, unload_radius_);
+  const auto side = static_cast<size_t>(clamped) * 2u + 1u;
+  return std::min(kMaxChunkPoolSize, side * side);
+}
+
+void TilemapSystem::RecycleActiveChunkNode(ActiveChunkMap::node_type node) {
+  if (node.empty()) {
+    return;
+  }
+  ResetPooledChunk(node.mapped());
+  if (chunk_pool_.size() < MaxChunkPoolSize()) {
+    chunk_pool_.push_back(std::move(node));
+  }
+}
+
+TilemapSystem::ActiveChunkMap::iterator TilemapSystem::EvictActiveChunk(Registry& registry,
+                                                                        const ActiveChunkMap::iterator it,
+                                                                        const size_t maxPool) {
+  UnloadChunk(registry, it->second);
+  const auto nextIt = std::next(it);
+  if (chunk_pool_.size() < maxPool) {
+    RecycleActiveChunkNode(active_chunks_.extract(it));
+  } else {
+    active_chunks_.erase(it);
+  }
+  return nextIt;
+}
+
+void TilemapSystem::RecycleAllActiveChunks(Registry& registry) {
+  const size_t maxPool = MaxChunkPoolSize();
+  for (auto it = active_chunks_.begin(); it != active_chunks_.end();) {
+    it = EvictActiveChunk(registry, it, maxPool);
+  }
+}
+
+void TilemapSystem::ClearChunkPool() noexcept { std::vector<ActiveChunkMap::node_type>{}.swap(chunk_pool_); }
+
 void TilemapSystem::UpdateActiveWindow(Registry& registry, const int32_t centerChunkX, const int32_t centerChunkY) {
   if (!is_loaded_) {
     return;
@@ -723,13 +802,14 @@ void TilemapSystem::UpdateActiveWindow(Registry& registry, const int32_t centerC
   camera_chunk_x_ = centerChunkX;
   camera_chunk_y_ = centerChunkY;
 
-  // Step 1: Unload chunks outside the outer hysteresis ring (unload_radius_).
+  // Step 1: Unload chunks outside the outer hysteresis ring (unload_radius_), recycling their
+  // heap nodes and layerScreenVertices buffers into the bounded pool.
+  const size_t maxPool = MaxChunkPoolSize();
   for (auto it = active_chunks_.begin(); it != active_chunks_.end();) {
     const int32_t dx = std::abs(it->second.chunkX - centerChunkX);
     const int32_t dy = std::abs(it->second.chunkY - centerChunkY);
     if (dx > unload_radius_ || dy > unload_radius_) {
-      UnloadChunk(registry, it->second);
-      it = active_chunks_.erase(it);
+      it = EvictActiveChunk(registry, it, maxPool);
     } else {
       ++it;
     }
@@ -747,13 +827,28 @@ void TilemapSystem::UpdateActiveWindow(Registry& registry, const int32_t centerC
 }
 
 void TilemapSystem::LoadChunk(Registry& registry, const int32_t chunkX, const int32_t chunkY) {
+  const int64_t key = PackChunkKey(chunkX, chunkY);
+  if (!chunk_pool_.empty()) {
+    ActiveChunkMap::node_type node = std::move(chunk_pool_.back());
+    chunk_pool_.pop_back();
+    node.key() = key;
+    ActiveChunk& chunk = node.mapped();
+    chunk.chunkX = chunkX;
+    chunk.chunkY = chunkY;
+    chunk.templatePtr = GetChunkTemplate(chunkX, chunkY);
+    InitChunkScreenVertices(chunk);
+    SpawnChunkProps(registry, chunk);
+    active_chunks_.insert(std::move(node));
+    ++chunk_pool_reuses_;
+    return;
+  }
   ActiveChunk chunk;
   chunk.chunkX = chunkX;
   chunk.chunkY = chunkY;
   chunk.templatePtr = GetChunkTemplate(chunkX, chunkY);
   InitChunkScreenVertices(chunk);
   SpawnChunkProps(registry, chunk);
-  active_chunks_.emplace(PackChunkKey(chunkX, chunkY), std::move(chunk));
+  active_chunks_.emplace(key, std::move(chunk));
 }
 
 void TilemapSystem::UnloadChunk(Registry& registry, ActiveChunk& chunk) {
@@ -916,9 +1011,37 @@ constexpr float NextFloatDown(const float x) noexcept {
   return std::bit_cast<float>(nextBits);
 }
 
+constexpr double kExactFloatIntLimit = 16777216.0;
+
+[[nodiscard]] bool IsExactUnitScaleTargetPx(const double targetPx) noexcept {
+  return std::isfinite(targetPx) && std::abs(targetPx) < kExactFloatIntLimit;
+}
+
+[[nodiscard]] bool TryComputeUnitScaleQuadBounds(const double worldStart, const double worldSize, const double camCoord,
+                                                 const double zoom, float& outMin, float& outMax) noexcept {
+  const double startTargetPx = std::round((worldStart - camCoord) * zoom);
+  const double endTargetPx = std::round((worldStart + worldSize - camCoord) * zoom);
+  if (!IsExactUnitScaleTargetPx(startTargetPx) || !IsExactUnitScaleTargetPx(endTargetPx)) {
+    return false;
+  }
+  outMin = static_cast<float>(startTargetPx);
+  outMax = static_cast<float>(endTargetPx);
+  if (outMax <= outMin) {
+    outMax = outMin + 1.0F;
+  }
+  return true;
+}
+
+}  // namespace
+
+namespace octarine::tilemap {
+
 // Snap unified world-space vertex positions onto exact physical render-target pixels
 // (`scene_texture_`) and guard against software-renderer truncation (`fcvtzs`) toward zero.
 float SnapTargetPixelToLogical(const double targetPx, const float safeScale) noexcept {
+  if (safeScale == 1.0F && IsExactUnitScaleTargetPx(targetPx)) {
+    return static_cast<float>(targetPx);
+  }
   const auto scale = static_cast<double>(safeScale);
   auto logical = static_cast<float>(targetPx / scale);
   const auto targetPxF = static_cast<float>(targetPx);
@@ -935,17 +1058,13 @@ float SnapTargetPixelToLogical(const double targetPx, const float safeScale) noe
   return logical;
 }
 
-float SnapWorldToLogicalTargetPixel(const double worldCoord, const double camCoord, const double zoom,
-                                    const float renderScale) noexcept {
-  const float safeScale = (renderScale > 0.001F) ? renderScale : 1.0F;
-  const double targetPx = std::round((worldCoord - camCoord) * zoom * static_cast<double>(safeScale));
-  return SnapTargetPixelToLogical(targetPx, safeScale);
-}
-
 void ComputeSnappedLogicalQuadBounds(const double worldStart, const double worldSize, const double camCoord,
                                      const double zoom, const float renderScale, float& outMin,
                                      float& outMax) noexcept {
   const float safeScale = (renderScale > 0.001F) ? renderScale : 1.0F;
+  if (safeScale == 1.0F && TryComputeUnitScaleQuadBounds(worldStart, worldSize, camCoord, zoom, outMin, outMax)) {
+    return;
+  }
   const auto scale = static_cast<double>(safeScale);
   const double startTargetPx = std::round((worldStart - camCoord) * zoom * scale);
   const double endTargetPx = std::round((worldStart + worldSize - camCoord) * zoom * scale);
@@ -965,10 +1084,22 @@ void ComputeSnappedLogicalQuadBounds(const double worldStart, const double world
   }
 }
 
+}  // namespace octarine::tilemap
+
+namespace {
+
+float SnapWorldToLogicalTargetPixel(const double worldCoord, const double camCoord, const double zoom,
+                                    const float renderScale) noexcept {
+  const float safeScale = (renderScale > 0.001F) ? renderScale : 1.0F;
+  const double targetPx = std::round((worldCoord - camCoord) * zoom * static_cast<double>(safeScale));
+  return octarine::tilemap::SnapTargetPixelToLogical(targetPx, safeScale);
+}
+
 void ComputeSnappedLogicalSpan(const double worldStart, const double worldSize, const double camCoord,
                                const double zoom, const float renderScale, float& outPos, float& outSize) noexcept {
   float outMax = 0.0F;
-  ComputeSnappedLogicalQuadBounds(worldStart, worldSize, camCoord, zoom, renderScale, outPos, outMax);
+  octarine::tilemap::ComputeSnappedLogicalQuadBounds(worldStart, worldSize, camCoord, zoom, renderScale, outPos,
+                                                     outMax);
   outSize = outMax - outPos;
 }
 
@@ -983,8 +1114,10 @@ void SnapStaticQuadVertices(const SDL_Vertex* localQuad, SDL_Vertex* screenQuad,
   float maxX = 0.0F;
   float minY = 0.0F;
   float maxY = 0.0F;
-  ComputeSnappedLogicalQuadBounds(worldOriginX + localX0, localW, xform.camX, xform.zoom, xform.scaleX, minX, maxX);
-  ComputeSnappedLogicalQuadBounds(worldOriginY + localY0, localH, xform.camY, xform.zoom, xform.scaleY, minY, maxY);
+  octarine::tilemap::ComputeSnappedLogicalQuadBounds(worldOriginX + localX0, localW, xform.camX, xform.zoom,
+                                                     xform.scaleX, minX, maxX);
+  octarine::tilemap::ComputeSnappedLogicalQuadBounds(worldOriginY + localY0, localH, xform.camY, xform.zoom,
+                                                     xform.scaleY, minY, maxY);
 
   screenQuad[0].position = SDL_FPoint{minX, minY};
   screenQuad[1].position = SDL_FPoint{maxX, minY};
@@ -1246,8 +1379,10 @@ TileRaycastHit TilemapSystem::Raycast(const float x0, const float y0, const floa
     return TileRaycastHit{false, x1, y1, 0.0f, 0.0f, std::hypot(x1 - x0, y1 - y0), kTileEmpty, 0, 0};
   }
   const uint8_t mask = collisionMask.value_or(default_raycast_mask_);
-  return RaycastTilemap(x0, y0, x1, y1, project_data_.tileSize, mask,
-                        [this](const int32_t gx, const int32_t gy) { return GetTileByGlobalCoord(gx, gy); });
+  octarine::tilemap::ChunkTileQueryCache tileCache(
+      project_data_.chunkGridWidth, project_data_.chunkGridHeight,
+      [this](const int32_t cx, const int32_t cy) noexcept { return GetChunkTemplate(cx, cy); });
+  return RaycastTilemap(x0, y0, x1, y1, project_data_.tileSize, mask, tileCache);
 }
 
 glm::vec2 TilemapSystem::ResolveCircle(const float worldX, const float worldY, const float radius,
@@ -1256,8 +1391,10 @@ glm::vec2 TilemapSystem::ResolveCircle(const float worldX, const float worldY, c
     return {worldX, worldY};
   }
   const uint8_t mask = collisionMask.value_or(default_solid_mask_);
-  return ResolveCircleVsTilemap(worldX, worldY, radius, project_data_.tileSize, mask,
-                                [this](const int32_t gx, const int32_t gy) { return GetTileByGlobalCoord(gx, gy); });
+  octarine::tilemap::ChunkTileQueryCache tileCache(
+      project_data_.chunkGridWidth, project_data_.chunkGridHeight,
+      [this](const int32_t cx, const int32_t cy) noexcept { return GetChunkTemplate(cx, cy); });
+  return ResolveCircleVsTilemap(worldX, worldY, radius, project_data_.tileSize, mask, tileCache);
 }
 
 glm::vec2 TilemapSystem::ResolveAABB(const float worldX, const float worldY, const float width, const float height,
@@ -1266,8 +1403,10 @@ glm::vec2 TilemapSystem::ResolveAABB(const float worldX, const float worldY, con
     return {worldX, worldY};
   }
   const uint8_t mask = collisionMask.value_or(default_solid_mask_);
-  return ResolveAABBVsTilemap(worldX, worldY, width, height, project_data_.tileSize, mask,
-                              [this](const int32_t gx, const int32_t gy) { return GetTileByGlobalCoord(gx, gy); });
+  octarine::tilemap::ChunkTileQueryCache tileCache(
+      project_data_.chunkGridWidth, project_data_.chunkGridHeight,
+      [this](const int32_t cx, const int32_t cy) noexcept { return GetChunkTemplate(cx, cy); });
+  return ResolveAABBVsTilemap(worldX, worldY, width, height, project_data_.tileSize, mask, tileCache);
 }
 
 namespace {
@@ -1364,6 +1503,16 @@ namespace {
   return bytes;
 }
 
+[[nodiscard]] std::size_t EstimateActiveChunkBytes(const octarine::tilemap::ActiveChunk& chunk) noexcept {
+  std::size_t bytes = sizeof(octarine::tilemap::ActiveChunk);
+  bytes += chunk.layerScreenVertices.capacity() * sizeof(std::vector<SDL_Vertex>);
+  for (const auto& verts : chunk.layerScreenVertices) {
+    bytes += verts.capacity() * sizeof(SDL_Vertex);
+  }
+  bytes += chunk.spawnedProps.capacity() * sizeof(Entity);
+  return bytes;
+}
+
 }  // namespace
 
 octarine::tilemap::TilemapMemoryEstimate TilemapSystem::GetEstimatedMemoryBytes() const {
@@ -1374,12 +1523,12 @@ octarine::tilemap::TilemapMemoryEstimate TilemapSystem::GetEstimatedMemoryBytes(
     est.activeAndVariantMeshBytes += EstimateTilemapDataBytes(project_data_, seenGeom);
   }
   for (const auto& [_, chunk] : active_chunks_) {
-    est.activeAndVariantMeshBytes += sizeof(octarine::tilemap::ActiveChunk);
-    est.activeAndVariantMeshBytes += chunk.layerScreenVertices.capacity() * sizeof(std::vector<SDL_Vertex>);
-    for (const auto& verts : chunk.layerScreenVertices) {
-      est.activeAndVariantMeshBytes += verts.capacity() * sizeof(SDL_Vertex);
+    est.activeAndVariantMeshBytes += EstimateActiveChunkBytes(chunk);
+  }
+  for (const auto& pooledNode : chunk_pool_) {
+    if (!pooledNode.empty()) {
+      est.activeAndVariantMeshBytes += EstimateActiveChunkBytes(pooledNode.mapped());
     }
-    est.activeAndVariantMeshBytes += chunk.spawnedProps.capacity() * sizeof(Entity);
   }
 
   for (const auto& entry : parsed_cache_) {

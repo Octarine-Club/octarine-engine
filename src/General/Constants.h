@@ -20,7 +20,8 @@ static constexpr size_t kCollisionResponseParallelThreshold = 2048;
 static constexpr size_t kRenderCommandBufferSize = size_t{256} * size_t{1024};
 
 // Pre-allocated RenderQueue slot capacity for lock-free atomic multi-producer writes.
-constexpr static size_t kInitialRenderQueueCapacity = size_t{128} * size_t{1024};
+// Auto-grows on Clear() if a frame exceeds initial capacity (up to RenderQueue::kMaxAutoGrowCapacity).
+constexpr static size_t kInitialRenderQueueCapacity = size_t{32} * size_t{1024};
 
 static constexpr int kDebugUIBaseLayer = 1000;
 

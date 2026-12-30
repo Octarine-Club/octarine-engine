@@ -20,6 +20,9 @@
 #include "ECS/Registry.h"
 #include "General/AngleUnit.h"
 #include "General/Logger.h"
+#ifdef OCTARINE_PROFILING
+#include "General/LuaProfiler.h"
+#endif
 #include "Lua/Bindings/LuaComponentRegistry.h"
 #include "Lua/LuaBindingContext.h"
 #include "Lua/LuaSchemaRegistry.h"
@@ -272,14 +275,95 @@ void RemoveEntityTag(Registry* registry, const Entity entity, const std::string&
   registry->RemoveTag(entity, tag);
 }
 
+bool MatchesFastEntityMetatable(lua_State* L) noexcept {
+  // Expects the metatable of stack index 1 at stack top (-1); pops it before returning.
+  bool matched = false;
+  if (lua_istable(L, lua_upvalueindex(2))) {
+    matched = (lua_rawequal(L, -1, lua_upvalueindex(2)) != 0) ||
+              (lua_istable(L, lua_upvalueindex(3)) && lua_rawequal(L, -1, lua_upvalueindex(3)) != 0);
+  }
+  lua_pop(L, 1);
+  return matched;
+}
+
+int RegistryIsAliveLua(lua_State* L) {
+  const auto* registry = static_cast<const Registry*>(lua_touserdata(L, lua_upvalueindex(1)));
+  if (registry == nullptr || lua_gettop(L) < 1 || lua_type(L, 1) != LUA_TUSERDATA) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  // Reject raw userdata without a metatable before any sol2 fallback (sol2 treats metatable-less
+  // userdata as raw untyped pointers).
+  if (lua_getmetatable(L, 1) == 0) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  if (MatchesFastEntityMetatable(L)) {
+    void* raw = lua_touserdata(L, 1);
+    if (raw == nullptr) {
+      lua_pushboolean(L, 0);
+      return 1;
+    }
+    void* aligned = sol::detail::align_usertype_pointer(raw);
+    const auto* entityPtr = *static_cast<Entity* const*>(aligned);
+    lua_pushboolean(L, (entityPtr != nullptr && registry->IsAlive(*entityPtr)) ? 1 : 0);
+    return 1;
+  }
+  sol::stack::record tracking{};
+  if (!sol::stack::check_usertype<Entity>(L, 1, &sol::no_panic, tracking)) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  const auto* entityPtr = sol::stack::get<const Entity*>(L, 1);
+  lua_pushboolean(L, (entityPtr != nullptr && registry->IsAlive(*entityPtr)) ? 1 : 0);
+  return 1;
+}
+
+#ifdef OCTARINE_PROFILING
+int ProfiledRegistryIsAliveLua(lua_State* L) {
+  if (!octarine::LuaProfiler::IsActive()) {
+    return RegistryIsAliveLua(L);
+  }
+  const auto slotId = static_cast<std::uint32_t>(lua_tointeger(L, lua_upvalueindex(4)));
+  const bool timed = octarine::LuaProfiler::IsSolTimingEnabled();
+  const std::uint64_t startNs = timed ? octarine::NowMonotonicNs() : 0ULL;
+  const int rc = RegistryIsAliveLua(L);
+  std::uint64_t elapsedNs = 0ULL;
+  if (timed) {
+    const std::uint64_t endNs = octarine::NowMonotonicNs();
+    elapsedNs = (endNs > startNs) ? (endNs - startNs) : 0ULL;
+  }
+  octarine::LuaProfiler::RecordSolCallFast(slotId, elapsedNs);
+  return rc;
+}
+#endif
+
+void BindRegistryIsAlive(sol::table& reg, LuaBindingContext& ctx) {
+#ifndef OCTARINE_SHIPPED
+  octarine::lua_schema::LuaFunctionSchema schema;
+  schema.params = {{.name = "arg1", .type = "any", .optional = false, .variadic = false}};
+  schema.returns = {"boolean"};
+  schema.overloads.push_back(octarine::lua_schema::LuaFunctionSchema{.returns = {"boolean"}});
+  LuaSchemaRegistry::RegisterFunctionSchema("registry.is_alive", std::move(schema));
+#endif
+  lua_State* L = reg.lua_state();
+  reg.push(L);
+  lua_pushlightuserdata(L, static_cast<void*>(ctx.GetRegistry()));
+  luaL_getmetatable(L, &sol::usertype_traits<Entity>::metatable()[0]);
+  luaL_getmetatable(L, &sol::usertype_traits<Entity*>::metatable()[0]);
+#ifdef OCTARINE_PROFILING
+  const std::uint32_t slotId = octarine::LuaProfiler::Instance().RegisterSolSlot("registry.is_alive");
+  lua_pushinteger(L, static_cast<lua_Integer>(slotId));
+  lua_pushcclosure(L, &ProfiledRegistryIsAliveLua, 4);
+#else
+  lua_pushcclosure(L, &RegistryIsAliveLua, 3);
+#endif
+  lua_setfield(L, -2, "is_alive");
+  lua_pop(L, 1);
+}
+
 void BindRegistryTable(sol::table& reg, LuaBindingContext& ctx) {
-  LuaSchemaRegistry::SetFunction(reg, "registry", "is_alive",
-                                 sol::overload(
-                                     [&ctx](const sol::object& entity) -> bool {
-                                       if (!entity.is<Entity>()) return false;
-                                       return ctx.GetRegistry()->IsAlive(entity.as<Entity>());
-                                     },
-                                     []() -> bool { return false; }));
+  BindRegistryIsAlive(reg, ctx);
 
   LuaSchemaRegistry::SetFunction(reg, "registry", "is_paused",
                                  [&ctx]() -> bool { return ctx.GetRegistry()->IsPaused(); });

@@ -556,6 +556,84 @@ void TestReloadShaderPreservesPreviousOnCorruptSidecar() {
   fs::remove_all(tempRoot, ec);
 }
 
+void TestFusedBloomConfigAndScaleSanitization() {
+  std::cout << "[MaterialRegistry: bloom scale sanitization and fused world-post state machine]\n";
+  Check(std::abs(MaterialRegistry::SanitizeBloomScale(0.25F) - 0.25F) < 1e-6F, "SanitizeBloomScale keeps 0.25");
+  Check(std::abs(MaterialRegistry::SanitizeBloomScale(0.125F) - 0.125F) < 1e-6F, "SanitizeBloomScale keeps 0.125");
+  Check(std::abs(MaterialRegistry::SanitizeBloomScale(0.01F) - 0.125F) < 1e-6F,
+        "SanitizeBloomScale clamps tiny positive scale to 0.125");
+  Check(std::abs(MaterialRegistry::SanitizeBloomScale(-4.0F) - 0.125F) < 1e-6F,
+        "SanitizeBloomScale clamps negative scale to 0.125");
+  Check(std::abs(MaterialRegistry::SanitizeBloomScale(3.5F) - 1.0F) < 1e-6F,
+        "SanitizeBloomScale clamps >1.0 scale to 1.0");
+  Check(std::abs(MaterialRegistry::SanitizeBloomScale(std::numeric_limits<float>::quiet_NaN()) - 0.5F) < 1e-6F,
+        "SanitizeBloomScale maps NaN to default 0.5");
+  Check(std::abs(MaterialRegistry::SanitizeBloomScale(std::numeric_limits<float>::infinity()) - 0.5F) < 1e-6F,
+        "SanitizeBloomScale maps +Inf to default 0.5");
+
+  MaterialRegistry reg(nullptr, nullptr);
+  ShaderLoadOptions opts{};
+  opts.path = "shaders/fused_bloom_stub";
+  opts.numSamplers = 2U;
+  opts.numUniformBuffers = 0U;
+  const auto sh = reg.LoadShader("fused_bloom_stub", opts);
+  const auto mFilter = reg.CreateMaterial(sh);
+  const auto mWorldA = reg.CreateMaterial(sh);
+  const auto mWorldB = reg.CreateMaterial(sh);
+  Check(mFilter != 0U && mWorldA != 0U && mWorldB != 0U, "Created materials for fused bloom state machine test");
+
+  // Fused bloom configured before world_post: not fused/configured until world_post is set (since composite == 0).
+  MaterialRegistry::BloomConfig cfg{mFilter, mFilter, mFilter, 0U, 97U, 0.25F, true, true, 99U};
+  reg.SetBloomConfig(cfg);
+  CheckEq(static_cast<unsigned int>(reg.GetBloomConfig().worldPostBloomSlot),
+          static_cast<unsigned int>(MaterialRegistry::kMaxExtraSamplers - 1U),
+          "SetBloomConfig clamps out-of-range worldPostBloomSlot to kMaxExtraSamplers - 1");
+  Check(!reg.IsBloomFusedWithWorldPost(), "IsBloomFusedWithWorldPost false when world_post is 0");
+  Check(!reg.IsBloomConfigured(), "IsBloomConfigured false when composite == 0 and world_post == 0");
+
+  cfg.worldPostBloomSlot = 0U;
+  reg.SetBloomConfig(cfg);
+  reg.SetWorldPostProcess(mWorldA, 97U);
+  Check(reg.IsBloomFusedWithWorldPost(), "IsBloomFusedWithWorldPost true once world_post is set");
+  Check(reg.IsBloomConfigured(), "IsBloomConfigured true with composite == 0 once fused world_post is set");
+
+  // Disabling bloom turns off IsBloomConfigured while keeping IsBloomFusedWithWorldPost true for black fallback.
+  reg.SetBloomEnabled(false);
+  Check(!reg.IsBloomConfigured(), "SetBloomEnabled(false) turns off IsBloomConfigured");
+  Check(reg.IsBloomFusedWithWorldPost(), "IsBloomFusedWithWorldPost remains true for black fallback binding");
+
+  // Bind raw texture on mWorldA slot 0, then switch world_post to mWorldB: mWorldA slot 0 must be cleared.
+  alignas(64) char fakeTexBuf[64]{};
+  auto* fakeTex = reinterpret_cast<SDL_Texture*>(fakeTexBuf);
+  Check(reg.SetMaterialRawTexture(mWorldA, 0U, fakeTex, SDL_SCALEMODE_LINEAR), "Bound raw tex on mWorldA slot 0");
+  Check(reg.PlanMaterial(mWorldA).Ok(), "mWorldA plan Ok while extra slot 0 bound");
+  reg.SetWorldPostProcess(mWorldB, 97U);
+  Check(reg.PlanMaterial(mWorldA).status == MaterialPlanStatus::SamplerCountMismatch,
+        "Switching SetWorldPostProcess clears raw bloom slot on previous world-post material");
+
+  // Transitioning from standalone bloom to fused bloom while keeping compositeMat non-zero clears compositeMat slot 0.
+  const MaterialRegistry::BloomConfig standaloneCfg{mFilter, mFilter, mFilter, mFilter, 97U, 0.5F, true, false, 0U};
+  reg.SetBloomConfig(standaloneCfg);
+  Check(reg.SetMaterialRawTexture(mFilter, 0U, fakeTex, SDL_SCALEMODE_LINEAR), "Bound raw tex on compositeMat slot 0");
+  Check(reg.PlanMaterial(mFilter).Ok(), "compositeMat plan Ok while standalone extra slot 0 bound");
+  const MaterialRegistry::BloomConfig fusedWithCompCfg{mFilter, mFilter, mFilter, mFilter, 97U, 0.25F, true, true, 0U};
+  reg.SetBloomConfig(fusedWithCompCfg);
+  Check(reg.PlanMaterial(mFilter).status == MaterialPlanStatus::SamplerCountMismatch,
+        "Transitioning standalone -> fused bloom clears stale raw bloom slot on compositeMat");
+
+  // Move assignment preserves fuseWithWorldPost and worldPostBloomSlot.
+  cfg.worldPostBloomSlot = 1U;
+  cfg.enabled = true;
+  reg.SetBloomConfig(cfg);
+  MaterialRegistry moved;
+  moved = std::move(reg);
+  Check(moved.IsBloomFusedWithWorldPost(), "Move assignment preserves IsBloomFusedWithWorldPost");
+  CheckEq(static_cast<unsigned int>(moved.GetBloomConfig().worldPostBloomSlot), 1U,
+          "Move assignment preserves worldPostBloomSlot");
+  Check(std::abs(moved.GetBloomConfig().resolutionScale - 0.25F) < 1e-6F,
+        "Move assignment preserves 0.25 resolutionScale");
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(MaterialPlanFuzzRegressionTest) {
@@ -568,5 +646,6 @@ OCTARINE_TEST_SUITE(MaterialPlanFuzzRegressionTest) {
   TestMaterialPlanValidationErrors();
   TestMaterialPlanPropertyBatchAndErrorPaths();
   TestReloadShaderPreservesPreviousOnCorruptSidecar();
+  TestFusedBloomConfigAndScaleSanitization();
   return octarine::test::ReportSummary("OctarineMaterialPlanFuzzRegressionTest");
 }

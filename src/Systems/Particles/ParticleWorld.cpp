@@ -321,13 +321,21 @@ void ParticleWorld::AllocateArenas(const std::uint32_t maxBlocks, const std::uin
   maxHeightBlockCount_ = maxHeightBlocks;
   maxActiveCap_ = maxBlockCount_ * kBlockSize;
 
-  blocks2D_.resize(maxBlockCount_);
+  // Start blocks2D_ at min(maxBlocks, kInitialBlockCount) (64 blocks = 16,384 particles, ~0.56 MiB)
+  // and grow cleanly on demand up to maxBlockCount_ in AcquireBlock().
+  const std::uint32_t initialBlocks = std::min(maxBlockCount_, kInitialBlockCount);
+  const std::uint32_t targetBlocks =
+      std::min(maxBlockCount_, std::max<std::uint32_t>(static_cast<std::uint32_t>(blocks2D_.size()), initialBlocks));
+  if (blocks2D_.size() != targetBlocks) {
+    blocks2D_.reserve(targetBlocks);
+    blocks2D_.resize(targetBlocks);
+  }
   blocksHeight_.resize(maxHeightBlockCount_);
   headers_.assign(maxBlockCount_, BlockHeader{});
   blockRemovedCounts_.assign(maxBlockCount_, 0U);
 
   freeBlocks_.ResetCapacity(maxBlockCount_);
-  for (std::uint32_t i = maxBlockCount_; i > 0U; --i) {
+  for (std::uint32_t i = targetBlocks; i > 0U; --i) {
     freeBlocks_.push_back(static_cast<std::uint16_t>(i - 1U));
   }
 
@@ -372,12 +380,10 @@ void ParticleWorld::AllocateArenas(const std::uint32_t maxBlocks, const std::uin
     textureSlots_.resize(kMaxTextureSlots);
   }
 
-  // Defer vertexScratch_ growth after construction until the start of RenderParticleWorld so
-  // mid-frame or paused SetMaxActive calls never invalidate live RenderQueue batch pointers.
+  // Keep vertexScratch_ truly lazy: 0 capacity at construction and never reallocated mid-frame
+  // during SetMaxActive so live RenderQueue batch pointers remain valid. Grown on demand in
+  // kVertexScratchQuadIncrement steps at the start of RenderParticleWorld.
   desiredVertexQuads_ = std::max(kDefaultMaxQuads, maxActiveCap_ + (maxActiveCap_ / 4U));
-  if (vertexScratch_.empty()) {
-    vertexScratch_.resize(static_cast<std::size_t>(desiredVertexQuads_) * 4U);
-  }
 
   activeParticleCount_ = 0U;
   activeEmitterCount_ = 0U;
@@ -387,9 +393,83 @@ void ParticleWorld::AllocateArenas(const std::uint32_t maxBlocks, const std::uin
   droppedQuads_ = 0U;
 }
 
+bool ParticleWorld::GrowBlocks2D() noexcept {
+  const auto oldCount = static_cast<std::uint32_t>(blocks2D_.size());
+  if (oldCount >= maxBlockCount_) {
+    return false;
+  }
+  const std::uint32_t newCount = std::min(maxBlockCount_, oldCount + kBlockGrowthIncrement);
+  try {
+    blocks2D_.reserve(newCount);
+    blocks2D_.resize(newCount);
+  } catch (...) {
+    return false;
+  }
+  for (std::uint32_t i = newCount; i > oldCount; --i) {
+    freeBlocks_.push_back(static_cast<std::uint16_t>(i - 1U));
+  }
+  return true;
+}
+
+namespace {
+
+[[nodiscard]] std::uint64_t EstimateBlockVertexQuads(const ParticleWorld& world,
+                                                     const ParticleWorld::BlockHeader& hdr) noexcept {
+  constexpr std::uint64_t kHollowRingQuads = 16ULL;
+  if (hdr.count == 0U) {
+    return 0ULL;
+  }
+  const ParticleEffectDef* effect = world.Effects().GetEffect(hdr.effectId);
+  if (effect == nullptr || hdr.layerIdx >= effect->layerCount) {
+    return 0ULL;
+  }
+  const EmitterLayerDef& layer = effect->layers[hdr.layerIdx];
+  if (!layer.IsActive() || (world.ReducedFlash() && layer.reducedFlash.disableLayer)) {
+    return 0ULL;
+  }
+  const auto* texSlot = (layer.textureSlot != 0U) ? world.GetTextureSlot(layer.textureSlot) : nullptr;
+  const bool hasTexture = (texSlot != nullptr) && (texSlot->texture != nullptr);
+  const bool isHollowRing = (layer.renderMode == ParticleRenderMode::Ring) && (layer.materialId == 0U) && !hasTexture;
+  std::uint64_t quadsPerParticle = isHollowRing ? kHollowRingQuads : 1ULL;
+  if (hdr.heightBlockIdx != ParticleWorld::kInvalidBlock && layer.drawShadow) {
+    quadsPerParticle += 1ULL;
+  }
+  return static_cast<std::uint64_t>(hdr.count) * quadsPerParticle;
+}
+
+}  // namespace
+
+std::uint32_t ParticleWorld::EstimateRequiredVertexQuads() const noexcept {
+  std::uint64_t requiredQuads = 0ULL;
+  for (const std::uint16_t blockIdx : activeBlocks_) {
+    requiredQuads += EstimateBlockVertexQuads(*this, headers_[blockIdx]);
+  }
+  return static_cast<std::uint32_t>(std::min<std::uint64_t>(requiredQuads, desiredVertexQuads_));
+}
+
+void ParticleWorld::EnsureVertexScratchCapacity(const std::uint32_t requiredQuads) {
+  if (requiredQuads == 0U) {
+    return;
+  }
+  const auto currentQuads = static_cast<std::uint32_t>(vertexScratch_.size() / 4U);
+  if (currentQuads >= requiredQuads || currentQuads >= desiredVertexQuads_) {
+    return;
+  }
+  const std::uint32_t clampedReq = std::min(requiredQuads, desiredVertexQuads_);
+  const std::uint32_t roundedQuads =
+      ((clampedReq + kVertexScratchQuadIncrement - 1U) / kVertexScratchQuadIncrement) * kVertexScratchQuadIncrement;
+  const std::uint32_t targetQuads = std::min(roundedQuads, desiredVertexQuads_);
+  if (targetQuads > currentQuads) {
+    const std::size_t targetVerts = static_cast<std::size_t>(targetQuads) * 4U;
+    vertexScratch_.reserve(targetVerts);
+    vertexScratch_.resize(targetVerts);
+  }
+}
+
 void ParticleWorld::EnsureVertexScratchCapacity() {
   const std::size_t desiredVerts = static_cast<std::size_t>(desiredVertexQuads_) * 4U;
   if (vertexScratch_.size() < desiredVerts) {
+    vertexScratch_.reserve(desiredVerts);
     vertexScratch_.resize(desiredVerts);
   }
 }
@@ -481,7 +561,11 @@ void ParticleWorld::SetMaxActive(const std::uint32_t maxParticles) {
 void ParticleWorld::SetVertexScratchMaxQuadsForTest(const std::uint32_t maxQuads) {
   const std::uint32_t clamped = std::max<std::uint32_t>(1U, maxQuads);
   desiredVertexQuads_ = clamped;
-  vertexScratch_.resize(static_cast<std::size_t>(clamped) * 4U);
+  const std::size_t verts = static_cast<std::size_t>(clamped) * 4U;
+  if (vertexScratch_.capacity() < verts) {
+    vertexScratch_.reserve(verts);
+  }
+  vertexScratch_.resize(verts);
 }
 
 void ParticleWorld::ResetTelemetryCounters() noexcept {
@@ -660,15 +744,15 @@ std::uint16_t ParticleWorld::AcquireBlock(const EffectId effectId, const Particl
                                           const std::int32_t renderLayer, const SDL_FColor tint, const float scale,
                                           const float originY, const std::uint8_t clipId, const bool isFixed,
                                           const bool isStudioPreview) noexcept {
-  if (freeBlocks_.empty()) {
+  const EmitterLayerDef& layer = effect.layers[layerIdx];
+  if (layer.hasHeight && freeHeightBlocks_.empty()) {
     return kInvalidBlock;
   }
-  const EmitterLayerDef& layer = effect.layers[layerIdx];
+  if (freeBlocks_.empty() && !GrowBlocks2D()) {
+    return kInvalidBlock;
+  }
   std::uint16_t heightBlockIdx = kInvalidBlock;
   if (layer.hasHeight) {
-    if (freeHeightBlocks_.empty()) {
-      return kInvalidBlock;
-    }
     heightBlockIdx = freeHeightBlocks_.back();
     freeHeightBlocks_.pop_back();
   }
@@ -1276,7 +1360,7 @@ void ParticleWorld::UnlinkBlockFromEmitter(const std::uint16_t blockIdx) noexcep
 }
 
 void ParticleWorld::ReleaseBlock(const std::uint16_t blockIdx) noexcept {
-  if (blockIdx >= maxBlockCount_ || !headers_[blockIdx].inUse) {
+  if (blockIdx >= blocks2D_.size() || !headers_[blockIdx].inUse) {
     return;
   }
   UnlinkBlockFromEmitter(blockIdx);

@@ -40,9 +40,11 @@ class RenderQueue {
 
   static constexpr size_t kMaxClipRects = 255;
   static constexpr size_t kMaxConfiguredLayers = 2048;
+  static constexpr size_t kMaxAutoGrowCapacity = size_t{1024} * size_t{1024};
 
-  explicit RenderQueue(const size_t capacity = Constants::kInitialRenderQueueCapacity)
-      : layer_y_sort_(kMaxConfiguredLayers) {
+  explicit RenderQueue(const size_t capacity = Constants::kInitialRenderQueueCapacity,
+                       const size_t maxCapacity = kMaxAutoGrowCapacity)
+      : max_capacity_(std::max(capacity, maxCapacity)), layer_y_sort_(kMaxConfiguredLayers) {
     render_keys_.resize(capacity);
   }
 
@@ -54,6 +56,7 @@ class RenderQueue {
   // by value at registration time before concurrent producers attach.
   RenderQueue(RenderQueue&& other) noexcept
       : render_keys_(std::move(other.render_keys_)),
+        max_capacity_(other.max_capacity_),
         count_(other.count_.load(std::memory_order_relaxed)),
         overflow_warned_(other.overflow_warned_.load(std::memory_order_relaxed)),
         sort_entries_(std::move(other.sort_entries_)),
@@ -68,6 +71,7 @@ class RenderQueue {
   RenderQueue& operator=(RenderQueue&& other) noexcept {
     if (this != &other) {
       render_keys_ = std::move(other.render_keys_);
+      max_capacity_ = other.max_capacity_;
       count_.store(other.count_.load(std::memory_order_relaxed), std::memory_order_relaxed);
       overflow_warned_.store(other.overflow_warned_.load(std::memory_order_relaxed), std::memory_order_relaxed);
       sort_entries_ = std::move(other.sort_entries_);
@@ -262,6 +266,14 @@ class RenderQueue {
   }
 
   void Clear() {
+    const size_t peakCount = count_.load(std::memory_order_relaxed);
+    if (peakCount > render_keys_.size() && render_keys_.size() < max_capacity_) {
+      size_t nextCap = std::max<size_t>(render_keys_.size(), 1U);
+      while (nextCap < peakCount && nextCap < max_capacity_) {
+        nextCap = (nextCap <= max_capacity_ / 2U) ? (nextCap * 2U) : max_capacity_;
+      }
+      render_keys_.resize(std::min(nextCap, max_capacity_));
+    }
     count_.store(0, std::memory_order_relaxed);
     overflow_warned_.store(false, std::memory_order_relaxed);
     clip_count_.store(0, std::memory_order_relaxed);
@@ -271,6 +283,8 @@ class RenderQueue {
 
   [[nodiscard]] bool HasOverflowed() const noexcept { return overflow_warned_.load(std::memory_order_relaxed); }
   [[nodiscard]] std::uint64_t ClearGeneration() const noexcept { return clear_generation_; }
+  [[nodiscard]] size_t Capacity() const noexcept { return render_keys_.size(); }
+  [[nodiscard]] size_t PermuteScratchCapacity() const noexcept { return permute_scratch_.capacity(); }
 
   void Sort() {
     const size_t n = std::min(count_.load(std::memory_order_relaxed), render_keys_.size());
@@ -284,14 +298,16 @@ class RenderQueue {
 
     RadixSort();
 
-    permute_scratch_.resize(render_keys_.size());
+    if (permute_scratch_.size() < n) {
+      permute_scratch_.resize(n);
+    }
     const auto* perm = sort_entries_.data();
-    const auto* src = render_keys_.data();
+    auto* keys = render_keys_.data();
     auto* dst = permute_scratch_.data();
     for (size_t i = 0; i < n; ++i) {
-      dst[i] = src[perm[i].srcIdx];
+      dst[i] = keys[perm[i].srcIdx];
     }
-    std::swap(render_keys_, permute_scratch_);
+    std::copy_n(dst, n, keys);
   }
 
   [[nodiscard]] const_iterator begin() const noexcept { return render_keys_.cbegin(); }
@@ -337,7 +353,8 @@ class RenderQueue {
     if (i >= render_keys_.size()) {
       if (!overflow_warned_.exchange(true, std::memory_order_relaxed)) {
         Logger::Warn("RenderQueue capacity (" + std::to_string(render_keys_.size()) +
-                     ") exceeded; dropping excess render commands.");
+                     ") exceeded; dropping excess render commands" +
+                     (render_keys_.size() < max_capacity_ ? " (will auto-grow on Clear)." : "."));
       }
       thread_local RenderKey discardSlot{};
       return discardSlot;
@@ -410,6 +427,7 @@ class RenderQueue {
   }
 
   std::vector<RenderKey> render_keys_{};
+  size_t max_capacity_{kMaxAutoGrowCapacity};
   std::atomic<size_t> count_{0};
   std::atomic<bool> overflow_warned_{false};
 

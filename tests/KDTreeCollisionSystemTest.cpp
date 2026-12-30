@@ -276,6 +276,85 @@ void TestAsyncTeardownLifecycle() {
   }
 }
 
+void TestParallelGatherParityAndExtremeFiniteMidpoints() {
+  // 1. Parallel AppendBoxesAsync (>= 8,192 colliders) matches synchronous gather bit-for-bit.
+  constexpr int kColliderCount = 8500;
+  Registry syncReg;
+  auto syncBus = std::make_unique<EventBus>();
+  EngineContext syncCtx{};
+  syncCtx.eventBus = syncBus.get();
+  syncReg.Set<EngineContext>(syncCtx);
+  CollisionCapture syncCap;
+  syncCap.subscription =
+      syncBus->SubscribeEvent<CollisionCapture, CollisionBatchEvent>(&syncCap, &CollisionCapture::OnBatch);
+  auto syncSys = syncReg.RegisterBulkSystem(KDTreeCollisionSystem(true));
+
+  Registry asyncReg;
+  auto asyncBus = std::make_unique<EventBus>();
+  EngineContext asyncCtx{};
+  asyncCtx.eventBus = asyncBus.get();
+  asyncReg.Set<EngineContext>(asyncCtx);
+  CollisionCapture asyncCap;
+  asyncCap.subscription =
+      asyncBus->SubscribeEvent<CollisionCapture, CollisionBatchEvent>(&asyncCap, &CollisionCapture::OnBatch);
+  auto asyncSys = asyncReg.RegisterBulkSystem(KDTreeCollisionSystem(false));
+
+  // Place pairs spaced well apart except for 200 deliberate overlapping pairs near the front/middle/end.
+  for (int i = 0; i < kColliderCount; ++i) {
+    const float x = (i % 40 == 1) ? (static_cast<float>(i - 1) * 100.0f + 10.0f) : (static_cast<float>(i) * 100.0f);
+    const float y = static_cast<float>(i % 7) * 500.0f;
+    const Entity es = syncReg.CreateEntity();
+    syncReg.AddComponent(es, GlobalTransformComponent{glm::vec2(x, y), glm::vec2(1.0f, 1.0f), 0.0f});
+    syncReg.AddComponent(es, BoxColliderComponent{32, 32});
+    syncReg.AddComponent(es, EntityMaskComponent{});
+
+    const Entity ea = asyncReg.CreateEntity();
+    asyncReg.AddComponent(ea, GlobalTransformComponent{glm::vec2(x, y), glm::vec2(1.0f, 1.0f), 0.0f});
+    asyncReg.AddComponent(ea, BoxColliderComponent{32, 32});
+    asyncReg.AddComponent(ea, EntityMaskComponent{});
+  }
+
+  {
+    struct ScopedForceSerial {
+      bool prev;
+      explicit ScopedForceSerial(const bool value) : prev(ThreadPool::IsForceSerial()) {
+        ThreadPool::SetForceSerial(value);
+      }
+      ~ScopedForceSerial() { ThreadPool::SetForceSerial(prev); }
+    } forceParallel(false);
+    syncReg.Update(1.0f / 60.0f);
+    asyncReg.Update(1.0f / 60.0f);
+    asyncSys.Func().WaitForAsync();
+    asyncReg.Update(1.0f / 60.0f);
+    asyncSys.Func().DrainAsync();
+  }
+  syncReg.ValidateInvariants();
+  asyncReg.ValidateInvariants();
+
+  CheckEq(asyncSys.Func().LastSubmittedBoxCount(), syncSys.Func().LastSubmittedBoxCount(),
+          "parallel batch gather submits exact same box count as serial gather");
+  CheckEq(asyncSys.Func().LastSubmittedBoxCount(), static_cast<size_t>(kColliderCount),
+          "parallel batch gather collects all 8,500 colliders");
+  CheckEq(asyncCap.TotalPairs(), syncCap.TotalPairs(),
+          "parallel batch gather emits exact same collision pair count as serial");
+  Check(!syncCap.batches.empty() && !asyncCap.batches.empty() && syncCap.batches[0] == asyncCap.batches[0],
+        "parallel batch gather produces bit-exact identical ordered collision pairs as serial");
+
+  // 2. Extreme finite coordinates (minX + maxX overflows float) still detect overlaps cleanly.
+  {
+    TestScene scene;
+    for (int i = 0; i < 40; ++i) {
+      const float baseX = 2.0e38f + static_cast<float>(i) * 1.0e35f;
+      static_cast<void>(scene.MakeBox(baseX, 0.0f));
+    }
+    const Entity ov1 = scene.MakeBox(2.5e38f, 100.0f);
+    const Entity ov2 = scene.MakeBox(2.5e38f, 100.0f);
+    scene.Tick();
+    Check(scene.capture.Contains(ov1, ov2),
+          "extreme finite boxes whose float midpoint sum overflows still detect overlap cleanly");
+  }
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(KDTreeCollisionSystemTest) {
@@ -468,6 +547,7 @@ OCTARINE_TEST_SUITE(KDTreeCollisionSystemTest) {
 
   TestAsyncTeardownLifecycle();
   TestMultiShapeCollisions();
+  TestParallelGatherParityAndExtremeFiniteMidpoints();
 
   // --- Active-mask collider pruning: zero seekers -> 0 boxes; inert bystanders pruned before tree build.
   {

@@ -74,6 +74,21 @@ void TestTilemapCollisionExtremeBoundsAndOverflow() {
   const TileRaycastHit r2 =
       RaycastTilemap(std::numeric_limits<float>::quiet_NaN(), 0.0f, 10.0f, 10.0f, 16, kTileMaskSolid, alwaysSolid);
   Check(!r2.hit, "RaycastTilemap rejects NaN input cleanly");
+
+  // ChunkTileQueryCache must handle INT32_MIN/INT32_MAX global tiles and non-positive chunk grids without UB.
+  ChunkTemplate solidTmpl;
+  solidTmpl.gridWidth = 3;
+  solidTmpl.gridHeight = 3;
+  solidTmpl.collisions.fill(kTileSolid);
+  ChunkTileQueryCache extremeCache(3, 3, [&](int32_t, int32_t) noexcept { return &solidTmpl; });
+  CheckEq(extremeCache(std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::min()), kTileSolid,
+          "ChunkTileQueryCache handles INT32_MIN without int64 overflow");
+  CheckEq(extremeCache(std::numeric_limits<int32_t>::min() + 1, std::numeric_limits<int32_t>::min()), kTileSolid,
+          "ChunkTileQueryCache fast-path handles INT32_MIN + 1 without overflow");
+  CheckEq(extremeCache(std::numeric_limits<int32_t>::max(), std::numeric_limits<int32_t>::max()), kTileSolid,
+          "ChunkTileQueryCache handles INT32_MAX without int64 overflow");
+  ChunkTileQueryCache zeroGridCache(0, 0, [&](int32_t, int32_t) noexcept { return &solidTmpl; });
+  CheckEq(zeroGridCache(0, 0), kTileEmpty, "ChunkTileQueryCache rejects non-positive chunkGridWidth safely");
 }
 
 void TestTilemapBuilderAndStitcherOverflow() {

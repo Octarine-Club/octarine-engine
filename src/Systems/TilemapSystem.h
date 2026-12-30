@@ -81,6 +81,11 @@ struct TilemapMemoryEstimate {
   [[nodiscard]] std::size_t TotalBytes() const noexcept { return parsedCacheBytes + activeAndVariantMeshBytes; }
 };
 
+// Snap a physical render-target pixel coordinate back to logical scene coordinates.
+[[nodiscard]] float SnapTargetPixelToLogical(double targetPx, float safeScale) noexcept;
+void ComputeSnappedLogicalQuadBounds(double worldStart, double worldSize, double camCoord, double zoom,
+                                     float renderScale, float& outMin, float& outMax) noexcept;
+
 }  // namespace octarine::tilemap
 
 class TilemapSystem {
@@ -191,6 +196,8 @@ class TilemapSystem {
     return static_cast<int32_t>(std::clamp<int64_t>(prod, 0, std::numeric_limits<int32_t>::max()));
   }
   [[nodiscard]] size_t GetActiveChunkCount() const noexcept { return active_chunks_.size(); }
+  [[nodiscard]] size_t GetPooledChunkCount() const noexcept { return chunk_pool_.size(); }
+  [[nodiscard]] uint64_t GetChunkPoolReuseCount() const noexcept { return chunk_pool_reuses_; }
   [[nodiscard]] size_t GetTemplateCount() const noexcept { return project_data_.templates.size(); }
   [[nodiscard]] int32_t GetCameraChunkX() const noexcept { return camera_chunk_x_; }
   [[nodiscard]] int32_t GetCameraChunkY() const noexcept { return camera_chunk_y_; }
@@ -228,7 +235,9 @@ class TilemapSystem {
     octarine::tilemap::TilemapData data{};
   };
 
+  using ActiveChunkMap = std::unordered_map<int64_t, octarine::tilemap::ActiveChunk>;
   static constexpr size_t kMaxParsedCacheEntries = 4;
+  static constexpr size_t kMaxChunkPoolSize = 32;
 
   [[nodiscard]] std::optional<octarine::tilemap::TilemapData> TryTakeParsedCache(
       const std::string& cacheKey, const std::string& formatHint,
@@ -253,6 +262,11 @@ class TilemapSystem {
   void LoadChunk(Registry& registry, int32_t chunkX, int32_t chunkY);
   void UnloadChunk(Registry& registry, octarine::tilemap::ActiveChunk& chunk);
   void DespawnAllChunkProps(Registry& registry);
+  ActiveChunkMap::iterator EvictActiveChunk(Registry& registry, ActiveChunkMap::iterator it, size_t maxPool);
+  void RecycleActiveChunkNode(ActiveChunkMap::node_type node);
+  void RecycleAllActiveChunks(Registry& registry);
+  void ClearChunkPool() noexcept;
+  [[nodiscard]] size_t MaxChunkPoolSize() const noexcept;
   void SpawnChunkProps(Registry& registry, octarine::tilemap::ActiveChunk& chunk) const;
   void SubmitChunkRenderCommands(Registry& registry, RenderQueue& renderQueue, AssetManager* assetManager, float camX,
                                  float camY, float viewW, float viewH, float zoom);
@@ -275,7 +289,8 @@ class TilemapSystem {
   int32_t camera_chunk_x_ = 0;
   int32_t camera_chunk_y_ = 0;
 
-  std::unordered_map<int64_t, octarine::tilemap::ActiveChunk> active_chunks_{};
+  ActiveChunkMap active_chunks_{};
+  std::vector<ActiveChunkMap::node_type> chunk_pool_{};
   std::unordered_map<int64_t, std::string> chunk_overrides_{};
   std::unordered_map<int64_t, const octarine::tilemap::ChunkTemplate*> resolved_overrides_{};
   std::unordered_map<std::string, const octarine::tilemap::ChunkTemplate*> template_by_id_{};
@@ -288,6 +303,7 @@ class TilemapSystem {
   std::vector<ParsedCacheEntry> parsed_cache_{};
   uint64_t parse_cache_hits_ = 0;
   uint64_t parse_cache_misses_ = 0;
+  uint64_t chunk_pool_reuses_ = 0;
 
   octarine::tilemap::TilemapParseOptions loaded_parse_options_{};
   uint8_t default_solid_mask_ = octarine::tilemap::kTileMaskGroundBlocked;

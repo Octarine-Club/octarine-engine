@@ -8,6 +8,9 @@
 
 class AnimationSystem {
  public:
+  // Low per-entity kernel cost: stay serial below 32,768 entities to avoid ThreadPool wake cost.
+  static constexpr size_t kParallelSerialThreshold = 32768;
+
   bool Prepare(Registry* registry) {
     paused_ = registry->IsPaused();
     return !paused_;

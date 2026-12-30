@@ -35,7 +35,7 @@
 #include "Systems/UILayoutMetrics.h"
 
 // Registry-owned clearable cache singleton for rasterized text label SDL_Texture* handles (L1 entity
-// cache + L2 bounded 512-entry LRU content cache + deferred retire queue synchronized against
+// cache + L2 bounded 1024-entry LRU content cache + deferred retire queue synchronized against
 // RenderQueue::ClearGeneration()). SceneLoader::clearSceneEntities() can clear it via
 // `registry.TryGet<TextRenderCache>()->Clear(registry.TryGet<RenderQueue>())` across scene swaps.
 class TextRenderCache {
@@ -133,7 +133,7 @@ class TextRenderCache {
     std::shared_ptr<SharedTextTexture> tex;
   };
 
-  static constexpr std::size_t kMaxContentCacheEntries = 512;
+  static constexpr std::size_t kMaxContentCacheEntries = 1024;
 
   TextRenderCache() = default;
   TextRenderCache(const TextRenderCache&) = delete;

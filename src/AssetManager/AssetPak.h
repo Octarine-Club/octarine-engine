@@ -77,6 +77,7 @@ class AssetPak {
   [[nodiscard]] std::size_t Size() const { return entries_.size(); }
   [[nodiscard]] std::uint32_t Version() const { return version_; }
   [[nodiscard]] bool IsEncrypted() const { return encrypted_; }
+  [[nodiscard]] std::uint64_t OpenGeneration() const noexcept { return open_generation_; }
 
  private:
   struct Entry {
@@ -91,6 +92,7 @@ class AssetPak {
  private:
   std::shared_ptr<const MappedRegion> mapping_{};
   std::size_t data_size_{0};
+  std::uint64_t open_generation_{0};
   std::uint32_t version_{1};
   bool encrypted_{false};
   std::array<std::uint8_t, 16> salt_{};

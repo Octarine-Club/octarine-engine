@@ -17,6 +17,9 @@
 
 class RenderPrimitiveBase {
  public:
+  // Low per-entity culling/emplace kernel: stay serial below 32,768 entities to avoid ThreadPool wake cost.
+  static constexpr size_t kParallelSerialThreshold = 32768;
+
   void Prepare(Registry* registry) {
     const auto& gameConfig = registry->Get<GameConfig>();
     const auto& cameraComp = registry->Get<CameraComponent>();

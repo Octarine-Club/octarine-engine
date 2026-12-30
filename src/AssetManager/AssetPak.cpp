@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -309,17 +310,23 @@ std::array<std::uint8_t, 16> GenerateSalt() {
   std::memcpy(salt.data() + 8, &h2, 8);
   return salt;
 }
+std::uint64_t NextAssetPakOpenGeneration() noexcept {
+  static std::atomic<std::uint64_t> sNextGen{1ULL};
+  return sNextGen.fetch_add(1ULL, std::memory_order_relaxed);
+}
 }  // namespace
 
 AssetPak::AssetPak(AssetPak&& other) noexcept
     : mapping_(std::move(other.mapping_)),
       data_size_(other.data_size_),
+      open_generation_(other.open_generation_),
       version_(other.version_),
       encrypted_(other.encrypted_),
       salt_(other.salt_),
       key_(other.key_),
       entries_(std::move(other.entries_)) {
   other.data_size_ = 0;
+  other.open_generation_ = 0;
   other.encrypted_ = false;
 }
 
@@ -328,12 +335,14 @@ AssetPak& AssetPak::operator=(AssetPak&& other) noexcept {
     Close();
     mapping_ = std::move(other.mapping_);
     data_size_ = other.data_size_;
+    open_generation_ = other.open_generation_;
     version_ = other.version_;
     encrypted_ = other.encrypted_;
     salt_ = other.salt_;
     key_ = other.key_;
     entries_ = std::move(other.entries_);
     other.data_size_ = 0;
+    other.open_generation_ = 0;
     other.encrypted_ = false;
   }
   return *this;
@@ -344,6 +353,7 @@ AssetPak::~AssetPak() { Close(); }
 void AssetPak::Close() {
   mapping_.reset();
   data_size_ = 0;
+  open_generation_ = 0;
   encrypted_ = false;
   salt_.fill(0);
   key_.fill(0);
@@ -421,6 +431,7 @@ bool AssetPak::Open(const std::string& pakPath) {
   }
 
   data_size_ = region->size;
+  open_generation_ = NextAssetPakOpenGeneration();
   mapping_ = std::move(region);
   Logger::Info("AssetPak::Open: mapped " + std::to_string(entries_.size()) + " encrypted entries (" +
                std::to_string(data_size_) + " bytes) from " + pakPath);

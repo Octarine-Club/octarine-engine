@@ -210,8 +210,14 @@ class FrameAllocTracker {
   static void EndFrame(double /*frameMs*/, lua_State* /*lua*/ = nullptr) noexcept {}
   [[nodiscard]] static FrameAllocSummary GetSummary() noexcept { return FrameAllocSummary{}; }
   [[nodiscard]] static std::vector<FrameAllocSample> GetTopSpikeFrames() { return {}; }
-  [[nodiscard]] static std::string FormatSummary() { return {}; }
-  [[nodiscard]] static std::string ToJsonString() { return {}; }
+  [[nodiscard]] static std::string FormatSummary() {
+    std::string out;
+    return out;
+  }
+  [[nodiscard]] static std::string ToJsonString() {
+    std::string out;
+    return out;
+  }
   static bool DumpJson(std::string_view /*path*/) noexcept { return false; }
   static void DumpOnShutdown() noexcept {}
 };

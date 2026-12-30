@@ -144,13 +144,19 @@ class ComponentQuery final {
     archetype_query_.ForEachChunk(std::forward<Func>(func));
   }
 
-  static constexpr size_t kDefaultSerialBelowEntities = 512;
+  static constexpr size_t kDefaultSerialBelowEntities = ArchetypeQuery<TComponents...>::kDefaultSerialBelowEntities;
+  static constexpr size_t kMaxParallelBatches = ArchetypeQuery<TComponents...>::kMaxParallelBatches;
 
   // Parallel ForEach distributing chunks across thread pool.
   // serialBelowEntities: threshold below which execution runs serially on calling thread.
   template <typename Func>
   void ParallelForEach(Func&& func, const size_t serialBelowEntities = kDefaultSerialBelowEntities) {
     archetype_query_.ParallelForEach(std::forward<Func>(func), serialBelowEntities);
+  }
+
+  template <typename Func>
+  size_t ParallelForEachChunkIndexed(Func&& func, const size_t serialBelowEntities = kDefaultSerialBelowEntities) {
+    return archetype_query_.ParallelForEachChunkIndexed(std::forward<Func>(func), serialBelowEntities);
   }
 
   [[nodiscard]] size_t GetCount() const { return archetype_query_.GetTotalEntityCount(); }

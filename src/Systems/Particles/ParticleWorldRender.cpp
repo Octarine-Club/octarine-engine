@@ -176,15 +176,26 @@ struct StagingWriteContext {
   return std::clamp(value, 0.0F, 1.0F);
 }
 
+[[nodiscard]] float SafeSpeed2D(const float vx, const float vy) noexcept {
+  const float speedSq = (vx * vx) + (vy * vy);
+  if (std::isfinite(speedSq)) {
+    return std::sqrt(speedSq);
+  }
+  if (!std::isfinite(vx) || !std::isfinite(vy)) {
+    return 0.0F;
+  }
+  const auto dvx = static_cast<double>(vx);
+  const auto dvy = static_cast<double>(vy);
+  return static_cast<float>(std::sqrt((dvx * dvx) + (dvy * dvy)));
+}
+
 [[nodiscard]] SDL_FColor ComputeParticleColor(const EmitterLayerDef& layer, const SDL_FColor blockTint, const float t,
                                               const float seed01, const float vx, const float vy,
                                               const float rfAlphaScale, const bool useShaderData) noexcept {
   const SDL_FColor lutCol = layer.colorLut.Sample(t);
   const float alpha = SanitizeUnitFloat(lutCol.a * blockTint.a * rfAlphaScale);
   if (useShaderData) {
-    const float speed = (std::isfinite(vx) && std::isfinite(vy))
-                            ? static_cast<float>(std::hypot(static_cast<double>(vx), static_cast<double>(vy)))
-                            : 0.0F;
+    const float speed = SafeSpeed2D(vx, vy);
     const float speedRef = std::isfinite(layer.shaderSpeedRef) ? std::max(layer.shaderSpeedRef, 0.001F) : 0.001F;
     const float speedNorm = std::isfinite(speed) ? std::clamp(speed / speedRef, 0.0F, 1.0F) : 1.0F;
     return SDL_FColor{SanitizeUnitFloat(t), SanitizeUnitFloat(seed01), speedNorm, alpha};
@@ -357,10 +368,16 @@ struct BlockEmitContext {
   const ParticleWorld::BlockHeader* hdr = nullptr;
   const ParticleBlock2D* blk = nullptr;
   const ParticleBlockHeight* hBlk = nullptr;
-  ParticleRenderViewport vp{};
   ParticleVisibilityFn visFn = nullptr;
   void* visUserData = nullptr;
   std::int32_t visLayer = 0;
+  float viewMinX = 0.0F;
+  float viewMinY = 0.0F;
+  float viewMaxX = 0.0F;
+  float viewMaxY = 0.0F;
+  float camX = 0.0F;
+  float camY = 0.0F;
+  float zoom = 1.0F;
   float rfAlphaScale = 1.0F;
   float rfSizeScale = 1.0F;
   bool useShaderData = false;
@@ -374,27 +391,65 @@ struct BlockEmitContext {
          std::isfinite(std::abs(cy) + std::abs(ay) + std::abs(by));
 }
 
-[[nodiscard]] bool IsOutsideFrustum(const float wx, const float wy, const float zOffset, const float halfExtent,
-                                    const bool isFixed, const ParticleRenderViewport& vp) noexcept {
-  if (!std::isfinite(wx) || !std::isfinite(wy) || !std::isfinite(zOffset) || !std::isfinite(halfExtent)) {
-    return true;
-  }
+[[nodiscard]] bool ResolveBlockViewport(const bool isFixed, const ParticleRenderViewport& vp,
+                                        BlockEmitContext& outCtx) noexcept {
   const float viewX = isFixed ? 0.0F : vp.camRect.x;
   const float viewY = isFixed ? 0.0F : vp.camRect.y;
   const float viewW = isFixed ? vp.winW : vp.camRect.w;
   const float viewH = isFixed ? vp.winH : vp.camRect.h;
+  const float zoom = isFixed ? 1.0F : vp.zoom;
   if (!std::isfinite(viewX) || !std::isfinite(viewY) || !std::isfinite(viewW) || !std::isfinite(viewH) ||
-      (!isFixed && (!std::isfinite(vp.zoom) || vp.zoom <= 0.0F))) {
-    return true;
+      (!isFixed && (!std::isfinite(zoom) || zoom <= 0.0F))) {
+    return false;
   }
   const float viewMaxX = viewX + viewW;
   const float viewMaxY = viewY + viewH;
   if (!std::isfinite(viewMaxX) || !std::isfinite(viewMaxY)) {
+    return false;
+  }
+  outCtx.viewMinX = viewX;
+  outCtx.viewMinY = viewY;
+  outCtx.viewMaxX = viewMaxX;
+  outCtx.viewMaxY = viewMaxY;
+  outCtx.camX = viewX;
+  outCtx.camY = viewY;
+  outCtx.zoom = zoom;
+  return true;
+}
+
+[[nodiscard]] bool IsOutsideFrustum(const float wx, const float wy, const float zOffset, const float halfExtent,
+                                    const BlockEmitContext& ctx) noexcept {
+  if (!std::isfinite(wx) || !std::isfinite(wy) || !std::isfinite(zOffset) || !std::isfinite(halfExtent)) {
     return true;
   }
   const float topY = wy - zOffset - halfExtent;
   const float botY = wy + halfExtent;
-  return (wx + halfExtent) < viewX || (wx - halfExtent) > viewMaxX || botY < viewY || topY > viewMaxY;
+  return (wx + halfExtent) < ctx.viewMinX || (wx - halfExtent) > ctx.viewMaxX || botY < ctx.viewMinY ||
+         topY > ctx.viewMaxY;
+}
+
+void ResolveStretchedDirectionAndSpeed(const float vx, const float vy, float& fx, float& fy, double& speed) noexcept {
+  fx = 1.0F;
+  fy = 0.0F;
+  speed = 0.0;
+  const float speedSqF = (vx * vx) + (vy * vy);
+  if (std::isfinite(speedSqF)) {
+    if (speedSqF > kMinSpeedSq) {
+      const float speedF = std::sqrt(speedSqF);
+      fx = vx / speedF;
+      fy = vy / speedF;
+      speed = static_cast<double>(speedF);
+    }
+    return;
+  }
+  if (!std::isfinite(vx) || !std::isfinite(vy)) {
+    return;
+  }
+  const auto dvx = static_cast<double>(vx);
+  const auto dvy = static_cast<double>(vy);
+  speed = std::sqrt((dvx * dvx) + (dvy * dvy));
+  fx = static_cast<float>(dvx / speed);
+  fy = static_cast<float>(dvy / speed);
 }
 
 void ComputeQuadAxes(const EmitterLayerDef& layer, const float halfW, const float halfH, const float rot,
@@ -403,16 +458,7 @@ void ComputeQuadAxes(const EmitterLayerDef& layer, const float halfW, const floa
     float fx = 1.0F;
     float fy = 0.0F;
     double speed = 0.0;
-    if (std::isfinite(vx) && std::isfinite(vy)) {
-      const auto dvx = static_cast<double>(vx);
-      const auto dvy = static_cast<double>(vy);
-      const double speedSq = (dvx * dvx) + (dvy * dvy);
-      if (speedSq > static_cast<double>(kMinSpeedSq)) {
-        speed = std::hypot(dvx, dvy);
-        fx = static_cast<float>(dvx / speed);
-        fy = static_cast<float>(dvy / speed);
-      }
-    }
+    ResolveStretchedDirectionAndSpeed(vx, vy, fx, fy, speed);
     const float safeMinStretch = std::isfinite(layer.minStretch) ? layer.minStretch : 1.0F;
     const float safeMaxStretch =
         std::isfinite(layer.maxStretch) ? std::max(safeMinStretch, layer.maxStretch) : safeMinStretch;
@@ -483,7 +529,7 @@ void EmitShadowQuad(const EmitterLayerDef& layer, const float screenX, const flo
                            ((layer.renderMode == ParticleRenderMode::Stretched) ? maxStretch : kSqrtTwo);
   const float wx = blk.x[i];
   const float wy = blk.y[i];
-  if (IsOutsideFrustum(wx, wy, outZOffset, cullExtent, ctx.hdr->isFixed, ctx.vp)) {
+  if (IsOutsideFrustum(wx, wy, outZOffset, cullExtent, ctx)) {
     return false;
   }
   if (ctx.visFn != nullptr && !ctx.visFn(ctx.visUserData, wx, wy, ctx.visLayer)) {
@@ -507,16 +553,13 @@ void EmitSingleParticleShadow(const BlockEmitContext& ctx, const std::uint16_t i
     return;
   }
 
-  const float zoom = ctx.hdr->isFixed ? 1.0F : ctx.vp.zoom;
-  const float camX = ctx.hdr->isFixed ? 0.0F : ctx.vp.camRect.x;
-  const float camY = ctx.hdr->isFixed ? 0.0F : ctx.vp.camRect.y;
-  float screenX = (blk.x[i] - camX) * zoom;
-  float screenGroundY = (blk.y[i] - camY) * zoom;
+  float screenX = (blk.x[i] - ctx.camX) * ctx.zoom;
+  float screenGroundY = (blk.y[i] - ctx.camY) * ctx.zoom;
   if (layer.snapToPixel) {
     screenX = std::floor(screenX + 0.5F);
     screenGroundY = std::floor(screenGroundY + 0.5F);
   }
-  EmitShadowQuad(layer, screenX, screenGroundY, halfWorldW * zoom, z, bodyAlpha, out);
+  EmitShadowQuad(layer, screenX, screenGroundY, halfWorldW * ctx.zoom, z, bodyAlpha, out);
 }
 
 void EmitHollowRingVertices(const float cx, const float cy, const float halfW, const float halfH, const float rot,
@@ -605,19 +648,16 @@ void EmitSingleParticleBody(const BlockEmitContext& ctx, const std::uint16_t i, 
     return;
   }
 
-  const float zoom = ctx.hdr->isFixed ? 1.0F : ctx.vp.zoom;
-  const float camX = ctx.hdr->isFixed ? 0.0F : ctx.vp.camRect.x;
-  const float camY = ctx.hdr->isFixed ? 0.0F : ctx.vp.camRect.y;
-  float screenX = (blk.x[i] - camX) * zoom;
-  float screenBodyY = ((blk.y[i] - zOffset) - camY) * zoom;
+  float screenX = (blk.x[i] - ctx.camX) * ctx.zoom;
+  float screenBodyY = ((blk.y[i] - zOffset) - ctx.camY) * ctx.zoom;
   if (layer.snapToPixel) {
     screenX = std::floor(screenX + 0.5F);
     screenBodyY = std::floor(screenBodyY + 0.5F);
   }
 
   if (layer.renderMode == ParticleRenderMode::Ring && layer.materialId == 0U && !ctx.hasTexture) {
-    EmitHollowRingVertices(screenX, screenBodyY, halfWorldW * zoom, halfWorldH * zoom, blk.rot[i], layer.snapToPixel,
-                           color, out);
+    EmitHollowRingVertices(screenX, screenBodyY, halfWorldW * ctx.zoom, halfWorldH * ctx.zoom, blk.rot[i],
+                           layer.snapToPixel, color, out);
     return;
   }
 
@@ -625,7 +665,8 @@ void EmitSingleParticleBody(const BlockEmitContext& ctx, const std::uint16_t i, 
   float ay = 0.0F;
   float bx = 0.0F;
   float by = 0.0F;
-  ComputeQuadAxes(layer, halfWorldW * zoom, halfWorldH * zoom, blk.rot[i], blk.vx[i], blk.vy[i], ax, ay, bx, by);
+  ComputeQuadAxes(layer, halfWorldW * ctx.zoom, halfWorldH * ctx.zoom, blk.rot[i], blk.vx[i], blk.vy[i], ax, ay, bx,
+                  by);
   if (!AreQuadBoundsFinite(screenX, screenBodyY, ax, ay, bx, by)) {
     return;
   }
@@ -652,12 +693,14 @@ void EmitSingleParticleBody(const BlockEmitContext& ctx, const std::uint16_t i, 
   const bool reducedFlash = world.ReducedFlash();
 
   outCtx = BlockEmitContext{};
+  if (!ResolveBlockViewport(hdr.isFixed, vp, outCtx)) {
+    return false;
+  }
   outCtx.layer = &layer;
   outCtx.hdr = &hdr;
   outCtx.blk = &world.Blocks2D()[ref.blockIdx];
   outCtx.hBlk =
       (hdr.heightBlockIdx != ParticleWorld::kInvalidBlock) ? &world.BlocksHeight()[hdr.heightBlockIdx] : nullptr;
-  outCtx.vp = vp;
   outCtx.visFn = world.VisibilityPredicate();
   outCtx.visUserData = world.VisibilityUserData();
   outCtx.visLayer = ref.renderLayer;
@@ -817,12 +860,13 @@ std::uint32_t SubmitStagedParticleBatches(const ParticleRenderStaging& staging, 
 
 void RenderParticleWorld(ParticleWorld& world, Registry& registry, RenderQueue& renderQueue, const bool rendererIsGpu) {
   const Uint64 startNs = SDL_GetTicksNS();
-  world.EnsureVertexScratchCapacity();
 
   if (world.ActiveBlockCount() == 0U) {
     world.RecordRenderTelemetry(static_cast<double>(SDL_GetTicksNS() - startNs) * 1e-3, 0U);
     return;
   }
+
+  world.EnsureVertexScratchCapacity(world.EstimateRequiredVertexQuads());
 
   ParticleRenderOptions options{};
   options.viewport = ResolveRenderViewport(registry);

@@ -141,6 +141,11 @@ void TestTilemapWorldCoordBoundsAndSafeOptionalInts(sol::state& lua) {
     local _ = tilemap.get_tile_at(0/0, 1/0)
     local _ = tilemap.is_solid_at(1e15, 0, 0/0)
     local _ = tilemap.is_solid_at(0, 0, -1/0)
+    assert(tilemap.is_padded_solid_at(1e15, 0, 16, 0/0) == false)
+    assert(tilemap.is_padded_solid_at(0, 0, 0/0, -1/0) == false)
+    assert(tilemap.is_padded_solid_at(0, 0, 1/0) == false)
+    assert(tilemap.is_padded_solid_at(0, 0, -1/0) == false)
+    assert(tilemap.is_padded_solid_at(9.99999e6, 0, 1e5) == false)
     local _, _, _, _, _, _, _ = tilemap.raycast(1e15, -1e15, 1/0, 0/0, 0/0)
     local _, _ = tilemap.resolve_circle(1e15, -1e15, 10, 0/0)
     local _, _ = tilemap.resolve_aabb(1e15, -1e15, 10, 10, 1/0)
@@ -200,6 +205,58 @@ void TestSafeGetOptionalValueUsertype(sol::state& lua, Registry* registry) {
   registry->ValidateInvariants();
 }
 
+void TestRegistryIsAliveRawCFunctionSafety(sol::state& lua, Registry* registry) {
+  std::cout << "[Lua fuzz regression: registry.is_alive raw lua_CFunction safety]\n";
+
+  const Entity liveEnt = registry->CreateEntityWithBundle(PositionComponent{glm::vec2(1.0F, 2.0F)});
+  const Entity deadEnt = registry->CreateEntity();
+  registry->BlamEntity(deadEnt);
+  registry->Update(0.016F);
+  const Entity recycledEnt = registry->CreateEntity();
+
+  lua["alive_probe_live"] = liveEnt;
+  lua["alive_probe_dead"] = deadEnt;
+  lua["alive_probe_recycled"] = recycledEnt;
+
+  // Push a raw full userdata with NO metatable and a lightuserdata to test adversarial inputs.
+  lua_State* L = lua.lua_state();
+  lua_newuserdatauv(L, 16, 0);
+  lua_setglobal(L, "alive_probe_raw_ud");
+  int dummyAnchor = 0;
+  lua_pushlightuserdata(L, &dummyAnchor);
+  lua_setglobal(L, "alive_probe_light_ud");
+
+  const auto res = lua.safe_script(R"LUA(
+    assert(registry.is_alive(alive_probe_live) == true)
+    assert(registry.is_alive(alive_probe_live, "extra_ignored") == true)
+    assert(registry.is_alive(alive_probe_dead) == false)
+    assert(registry.is_alive(alive_probe_recycled) == true)
+    assert(registry.is_alive() == false)
+    assert(registry.is_alive(nil) == false)
+    assert(registry.is_alive(12345) == false)
+    assert(registry.is_alive(0/0) == false)
+    assert(registry.is_alive("not_an_entity") == false)
+    assert(registry.is_alive(true) == false)
+    assert(registry.is_alive({}) == false)
+    assert(registry.is_alive(vec2.new(1, 2)) == false)
+    assert(registry.is_alive(registry.try_get_position(alive_probe_live)) == false)
+    assert(registry.is_alive(alive_probe_raw_ud) == false)
+    assert(registry.is_alive(alive_probe_light_ud) == false)
+    alive_probe_live = nil
+    alive_probe_dead = nil
+    alive_probe_recycled = nil
+    alive_probe_raw_ud = nil
+    alive_probe_light_ud = nil
+  )LUA",
+                                   sol::script_pass_on_error);
+  Check(res.valid(), "registry.is_alive raw lua_CFunction handles valid, stale, nil, missing, and adversarial args");
+
+  registry->BlamEntity(liveEnt);
+  registry->BlamEntity(recycledEnt);
+  registry->Update(0.016F);
+  registry->ValidateInvariants();
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(LuaBindingsFuzzRegressionTest) {
@@ -223,6 +280,7 @@ OCTARINE_TEST_SUITE(LuaBindingsFuzzRegressionTest) {
   TestLuaEntityLoaderCyclicAndMalformedTrees(lua, game.GetRegistry());
   TestTilemapWorldCoordBoundsAndSafeOptionalInts(lua);
   TestSafeGetOptionalValueUsertype(lua, game.GetRegistry());
+  TestRegistryIsAliveRawCFunctionSafety(lua, game.GetRegistry());
 
   return octarine::test::ReportSummary("LuaBindingsFuzzRegressionTest");
 }

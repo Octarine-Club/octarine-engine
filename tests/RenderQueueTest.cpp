@@ -1158,6 +1158,77 @@ void TestParticleBatchSoftwareRendering() {
   SDL_DestroySurface(surf);
 }
 
+void TestInitialCapacityAutoGrowAndPermuteScratch() {
+  std::cout << "[mem05] RenderQueue 32k initial capacity, permute_scratch_ sizing, and grow-past-32k\n";
+  CheckEq(Constants::kInitialRenderQueueCapacity, static_cast<size_t>(32768),
+          "kInitialRenderQueueCapacity lowered to 32,768");
+
+  RenderQueue rq;
+  CheckEq(rq.Capacity(), static_cast<size_t>(32768), "Default RenderQueue starts at 32,768 capacity");
+  CheckEq(rq.PermuteScratchCapacity(), static_cast<size_t>(0), "permute_scratch_ starts empty");
+
+  // Small frame (128 cmds): permute_scratch_ must size to n (not 32,768) and render_keys_ must not shrink.
+  for (int i = 0; i < 128; ++i) {
+    auto& sp = rq.EmplaceSprite(static_cast<unsigned int>(127 - i), 0.0f);
+    sp.destX = static_cast<float>(i);
+  }
+  rq.Sort();
+  CheckEq(rq.Size(), static_cast<size_t>(128), "128 commands sorted cleanly");
+  CheckEq(rq.Capacity(), static_cast<size_t>(32768), "Sort preserves full render_keys_ capacity");
+  Check(rq.PermuteScratchCapacity() >= 128U && rq.PermuteScratchCapacity() < 1024U,
+        "permute_scratch_ allocates O(n) instead of full RenderQueue capacity");
+  CheckEq(rq.begin()->payload.sprite.destX, 127.0f, "Smallest layer key sorted to front");
+
+  // Next frame with more commands (512 > 128) must NOT overflow after previous small-n Sort.
+  rq.Clear();
+  for (int i = 0; i < 512; ++i) {
+    auto& sp = rq.EmplaceSprite(static_cast<unsigned int>(511 - i), 0.0f);
+    sp.destX = static_cast<float>(i);
+  }
+  Check(!rq.HasOverflowed(), "512 commands after 128-command Sort do not overflow");
+  rq.Sort();
+  CheckEq(rq.Size(), static_cast<size_t>(512), "512 commands sorted cleanly");
+  Check(rq.PermuteScratchCapacity() >= 512U && rq.PermuteScratchCapacity() < 4096U,
+        "permute_scratch_ grows smoothly to 512 without jumping to 32,768");
+
+  // Burst past 32,768 (40,000 commands): frame 1 clamps safely, Clear() auto-grows to 65,536, frame 2 keeps all 40,000.
+  rq.Clear();
+  constexpr size_t kBurstCount = 40000;
+  for (size_t i = 0; i < kBurstCount; ++i) {
+    auto& sp = rq.EmplaceSprite(static_cast<unsigned int>(kBurstCount - 1U - i), 0.0f);
+    sp.destX = static_cast<float>(i);
+  }
+  Check(rq.HasOverflowed(), "40,000 commands on 32,768 capacity triggers overflow flag on burst frame");
+  CheckEq(rq.Size(), static_cast<size_t>(32768), "Burst frame clamps safely to current capacity");
+  rq.Sort();
+  CheckEq(rq.Size(), static_cast<size_t>(32768), "Sort succeeds safely on burst frame");
+
+  rq.Clear();
+  Check(!rq.HasOverflowed(), "Clear resets overflow flag after auto-growth");
+  CheckEq(rq.Capacity(), static_cast<size_t>(65536), "Clear auto-grows capacity from 32,768 to 65,536");
+
+  for (size_t i = 0; i < kBurstCount; ++i) {
+    auto& sp = rq.EmplaceSprite(static_cast<unsigned int>((kBurstCount - 1U - i) & 0xFFU), static_cast<float>(i));
+    sp.destX = static_cast<float>(i);
+  }
+  Check(!rq.HasOverflowed(), "Post-growth frame holds all 40,000 commands without overflow");
+  CheckEq(rq.Size(), kBurstCount, "Post-growth Size() == 40,000");
+  rq.Sort();
+  CheckEq(rq.Size(), kBurstCount, "Post-growth Sort() preserves all 40,000 commands");
+  bool monotonic = true;
+  std::uint64_t prevKey = 0;
+  size_t seen = 0;
+  for (const RenderKey& key : rq) {
+    if (seen > 0 && key.sortKey < prevKey) {
+      monotonic = false;
+      break;
+    }
+    prevKey = key.sortKey;
+    ++seen;
+  }
+  Check(monotonic && seen == kBurstCount, "All 40,000 sorted keys are monotonic after grow-past-32k");
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(RenderQueueTest) {
@@ -1574,6 +1645,7 @@ OCTARINE_TEST_SUITE(RenderQueueTest) {
   TestExtremeDepthAndNegativeLayerClamp();
   TestParticleBatchSortAndBlendPremultiplied();
   TestParticleBatchSoftwareRendering();
+  TestInitialCapacityAutoGrowAndPermuteScratch();
 
   std::cout << "[render_queue] ClearGeneration increments on Clear and survives move\n";
   {

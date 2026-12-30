@@ -43,12 +43,14 @@ class RenderSpriteSystem {
     }
 
     // Single-threaded cache warm: walk sprite entities and validate both TextureGeneration() and
-    // assetId hash in the flat entity-slot vector so operator() can perform lock-free array reads.
+    // assetId hash in the flat entity-slot vector so operator() can perform lock-free array reads
+    // without hashing sprite.assetId a second time.
     if (!warmingQuery_) {
       warmingQuery_ = registry->CreateQuery<SpriteComponent>();
     }
     warmingQuery_->Update();
-    const auto assetGen = assetManager_->TextureGeneration();
+    textureGen_ = assetManager_->TextureGeneration();
+    const auto assetGen = textureGen_;
     warmingQuery_->ForEach([this, assetGen](Entity entity, const SpriteComponent& sprite) {
       const std::uint64_t idHash = SpriteRenderCache::HashAssetId(sprite.assetId);
       if (spriteCache_->LookupByHash(entity, assetGen, idHash) == nullptr) {
@@ -77,8 +79,9 @@ class RenderSpriteSystem {
 
     PROFILE_COUNTER_INC(emplacedCounter_);
 
-    const SpriteRenderCache::Entry* entry =
-        spriteCache_->Lookup(entity, assetManager_->TextureGeneration(), sprite.assetId);
+    // Prepare() already validated textureGen_ and sprite.assetId hash for every active sprite
+    // this frame, so look up the pre-validated slot directly without re-hashing sprite.assetId.
+    const SpriteRenderCache::Entry* entry = spriteCache_->Lookup(entity, textureGen_);
     SDL_Texture* texture = entry ? entry->texture : nullptr;
     const SDL_FRect atlasOffset = entry ? entry->atlasOffset : SDL_FRect{0, 0, 0, 0};
 
@@ -119,6 +122,7 @@ class RenderSpriteSystem {
   RenderQueue* renderQueue_ = nullptr;
   SpriteRenderCache* spriteCache_ = nullptr;
   std::unique_ptr<ComponentQuery<SpriteComponent>> warmingQuery_;
+  std::uint64_t textureGen_ = 0;
   std::uint32_t sweep_counter_ = 0;
   float windowWidth_ = 0;
   float windowHeight_ = 0;

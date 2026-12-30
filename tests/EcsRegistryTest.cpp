@@ -6,13 +6,16 @@
 // benchmark target. Uses local POD component structs (same approach as EntityPoolBenchmark.cpp)
 // so the test is independent of the real Components/ headers.
 
+#include <atomic>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "ECS/CommandBuffer.h"
 #include "ECS/Query.h"  // full ComponentQuery definition for CreateQuery / ForEach
 #include "ECS/Registry.h"
+#include "General/ThreadPool.h"
 #include "TestHarness.h"
 
 using octarine::test::Check;
@@ -28,6 +31,25 @@ struct Velocity {
 };
 struct Health {
   int hp = 0;
+};
+
+struct HighThresholdSystem {
+  static constexpr size_t kParallelSerialThreshold = 32768;
+  std::thread::id callerId{};
+  std::atomic<size_t>* count = nullptr;
+  std::atomic<bool>* ranOffCallerThread = nullptr;
+
+  void operator()(Position& pos) const {
+    pos.x += 1.0f;
+    count->fetch_add(1, std::memory_order_relaxed);
+    if (std::this_thread::get_id() != callerId) {
+      ranOffCallerThread->store(true, std::memory_order_relaxed);
+    }
+  }
+};
+
+struct DefaultThresholdSystem {
+  void operator()(Position&) const {}
 };
 }  // namespace
 
@@ -774,6 +796,72 @@ OCTARINE_TEST_SUITE(EcsRegistryTest) {
       rootHits = seen;
     });
     Check(rootHits == 1, "Registry::ForEachHierarchyRoot accepts inline mutable lambda");
+    registry.ValidateInvariants();
+  }
+
+  // Parallel threshold unification (Query == ArchetypeQuery == Registry == 8192),
+  // per-system kParallelSerialThreshold trait, and ParallelForEachChunkIndexed parity.
+  {
+    Check(ComponentQuery<Position>::kDefaultSerialBelowEntities == 8192U,
+          "ComponentQuery::kDefaultSerialBelowEntities unified to 8192");
+    Check(
+        ComponentQuery<Position>::kDefaultSerialBelowEntities == ArchetypeQuery<Position>::kDefaultSerialBelowEntities,
+        "ComponentQuery and ArchetypeQuery share identical default serial cutoff");
+    Check(Registry::kDefaultParallelSerialThreshold == 8192U, "Registry::kDefaultParallelSerialThreshold matches 8192");
+
+    Check(Registry::DefaultParallelSerialThreshold<HighThresholdSystem>() == 32768U,
+          "DefaultParallelSerialThreshold reads system kParallelSerialThreshold trait");
+    Check(Registry::DefaultParallelSerialThreshold<DefaultThresholdSystem>() == 8192U,
+          "DefaultParallelSerialThreshold falls back to 8192 when trait absent");
+
+    Registry registry;
+    constexpr size_t kEntityCount = 10000;
+    for (size_t i = 0; i < kEntityCount; ++i) {
+      static_cast<void>(registry.CreateEntityWithBundle(Position{static_cast<float>(i), 0.0f}));
+    }
+
+    std::atomic<size_t> visited{0};
+    std::atomic<bool> offThread{false};
+    HighThresholdSystem sys{std::this_thread::get_id(), &visited, &offThread};
+    registry.RegisterParallelSystem<Position>(sys);
+
+    struct ScopedForceSerial {
+      bool prev;
+      explicit ScopedForceSerial(const bool value) : prev(ThreadPool::IsForceSerial()) {
+        ThreadPool::SetForceSerial(value);
+      }
+      ~ScopedForceSerial() { ThreadPool::SetForceSerial(prev); }
+    } forceParallel(false);
+    registry.Update(1.0f / 60.0f);
+    Check(visited.load() == kEntityCount, "High-threshold parallel system visits all 10,000 entities");
+    Check(!offThread.load(), "32,768 serial cutoff keeps 10,000 entities on calling thread");
+
+    // Verify ParallelForEachChunkIndexed deterministic batch merge matches serial ForEach.
+    auto q = registry.CreateQuery<Position>();
+    std::vector<double> batchSums(ComponentQuery<Position>::kMaxParallelBatches, 0.0);
+    std::vector<size_t> batchCounts(ComponentQuery<Position>::kMaxParallelBatches, 0U);
+    const size_t numBatches = q->ParallelForEachChunkIndexed(
+        [&](const size_t batchIdx, const size_t count, const Entity*, const Position* positions) {
+          double localSum = 0.0;
+          for (size_t i = 0; i < count; ++i) {
+            localSum += static_cast<double>(positions[i].x);
+          }
+          batchSums[batchIdx] += localSum;
+          batchCounts[batchIdx] += count;
+        },
+        /*serialBelowEntities=*/1U);
+    Check(numBatches >= 1U && numBatches <= ComponentQuery<Position>::kMaxParallelBatches,
+          "ParallelForEachChunkIndexed returns valid batch count");
+    size_t mergedCount = 0;
+    double mergedSum = 0.0;
+    for (size_t b = 0; b < numBatches; ++b) {
+      mergedCount += batchCounts[b];
+      mergedSum += batchSums[b];
+    }
+    double serialSum = 0.0;
+    q->ForEach([&](const Position& p) { serialSum += static_cast<double>(p.x); });
+    Check(mergedCount == kEntityCount, "ParallelForEachChunkIndexed visits exact entity count");
+    Check(mergedSum == serialSum, "ParallelForEachChunkIndexed batch sum matches serial ForEach");
     registry.ValidateInvariants();
   }
 

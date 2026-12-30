@@ -151,7 +151,10 @@ std::size_t GetEntityCountState(LuaBindingContext& ctx) {
   return reg != nullptr ? reg->GetUserEntityCount() : 0;
 }
 
-std::uint64_t GetMemoryUsageState(LuaBindingContext& ctx) {
+std::uint64_t GetMemoryUsageState(LuaBindingContext& ctx, const sol::optional<bool> live) {
+  if (live.value_or(false)) {
+    return PerformanceTracker::GetLiveMemoryBytes();
+  }
   const auto* stats = GetPerfStatsFromCtx(ctx);
   return stats != nullptr ? stats->memoryBytes : 0;
 }
@@ -215,8 +218,9 @@ void BindDiagnostics(sol::state& lua, LuaBindingContext& ctx) {
   LuaSchemaRegistry::SetFunction(lua, "get_avg_fps", [&ctx]() -> float { return GetAvgFpsState(ctx); });
   LuaSchemaRegistry::SetFunction(lua, "get_frame_time", [&ctx]() -> float { return GetFrameTimeState(ctx); });
   LuaSchemaRegistry::SetFunction(lua, "get_entity_count", [&ctx]() -> std::size_t { return GetEntityCountState(ctx); });
-  LuaSchemaRegistry::SetFunction(lua, "get_memory_usage",
-                                 [&ctx]() -> std::uint64_t { return GetMemoryUsageState(ctx); });
+  LuaSchemaRegistry::SetFunction(
+      lua, "get_memory_usage",
+      [&ctx](const sol::optional<bool> live) -> std::uint64_t { return GetMemoryUsageState(ctx, live); }, {"live"});
   LuaSchemaRegistry::SetFunction(lua, "get_perf_stats",
                                  [&ctx](sol::this_state ts) -> sol::table { return GetPerfStatsTable(ts, ctx); });
 #ifdef OCTARINE_SHIPPED

@@ -96,12 +96,14 @@ class MaterialRegistry {
 
   // World-only post-process pass executed inside Renderer::DrawQueue right before the first
   // render command whose layer exceeds `maxWorldLayer` (leaving HUD/UI layers untouched).
-  void SetWorldPostProcess(MaterialId id, unsigned int maxWorldLayer = 97U) noexcept {
-    world_post_material_id_ = id;
-    world_post_max_layer_ = maxWorldLayer;
-  }
+  void SetWorldPostProcess(MaterialId id, unsigned int maxWorldLayer = 97U) noexcept;
   [[nodiscard]] MaterialId GetWorldPostProcessMaterial() const noexcept { return world_post_material_id_; }
   [[nodiscard]] unsigned int GetWorldPostProcessMaxLayer() const noexcept { return world_post_max_layer_; }
+
+  static constexpr float kMinBloomResolutionScale = 0.125F;
+  static constexpr float kMaxBloomResolutionScale = 1.0F;
+  static constexpr float kDefaultBloomResolutionScale = 0.5F;
+  [[nodiscard]] static float SanitizeBloomScale(float scale) noexcept;
 
   struct BloomConfig {
     MaterialId extractMat = kDefaultMaterialId;
@@ -109,16 +111,24 @@ class MaterialRegistry {
     MaterialId blurVMat = kDefaultMaterialId;
     MaterialId compositeMat = kDefaultMaterialId;
     unsigned int maxWorldLayer = 97U;
-    float resolutionScale = 0.5F;
+    float resolutionScale = kDefaultBloomResolutionScale;
     bool enabled = false;
+    bool fuseWithWorldPost = false;
+    std::uint8_t worldPostBloomSlot = 0U;
   };
   void SetBloomConfig(const BloomConfig& cfg) noexcept;
   void SetBloomEnabled(bool enabled) noexcept;
   [[nodiscard]] const BloomConfig& GetBloomConfig() const noexcept { return bloom_config_; }
+  [[nodiscard]] bool HasBloomFilterStages() const noexcept {
+    return bloom_config_.extractMat != kDefaultMaterialId && bloom_config_.blurHMat != kDefaultMaterialId &&
+           bloom_config_.blurVMat != kDefaultMaterialId;
+  }
+  [[nodiscard]] bool IsBloomFusedWithWorldPost() const noexcept {
+    return bloom_config_.fuseWithWorldPost && world_post_material_id_ != kDefaultMaterialId;
+  }
   [[nodiscard]] bool IsBloomConfigured() const noexcept {
-    return bloom_config_.enabled && bloom_config_.extractMat != kDefaultMaterialId &&
-           bloom_config_.blurHMat != kDefaultMaterialId && bloom_config_.blurVMat != kDefaultMaterialId &&
-           bloom_config_.compositeMat != kDefaultMaterialId;
+    const bool hasComposite = (bloom_config_.compositeMat != kDefaultMaterialId) || IsBloomFusedWithWorldPost();
+    return bloom_config_.enabled && HasBloomFilterStages() && hasComposite;
   }
 
   // Binds an extra sampler texture at extraSlotIndex (0..3 -> shader sampler slot 1..4).

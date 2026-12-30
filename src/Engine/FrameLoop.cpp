@@ -189,11 +189,11 @@ std::optional<SDL_FRect> PrepareSceneTargetForWindow(Renderer& renderer, SDL_Ren
   const PresentationMode framingMode = ResolveFramingModeForPreview(gameConfig, registry);
   const SDL_FRect compositeRect = Renderer::ComputeCompositeRect(gameConfig.windowWidth, gameConfig.windowHeight,
                                                                  outPixelW, outPixelH, framingMode);
-  const int targetW = std::max(1, static_cast<int>(std::lround(compositeRect.w)));
-  const int targetH = std::max(1, static_cast<int>(std::lround(compositeRect.h)));
+  const auto [targetW, targetH] =
+      Renderer::ComputeSceneTargetSize(gameConfig.windowWidth, gameConfig.windowHeight, compositeRect, framingMode);
   renderer.EnsureSceneTargetSize(sdlRenderer, targetW, targetH);
-  return SDL_FRect{std::round(compositeRect.x), std::round(compositeRect.y), static_cast<float>(targetW),
-                   static_cast<float>(targetH)};
+  return SDL_FRect{std::round(compositeRect.x), std::round(compositeRect.y),
+                   std::max(1.0F, std::round(compositeRect.w)), std::max(1.0F, std::round(compositeRect.h))};
 }
 
 void SyncViewportRectFromWindow(SDL_Window* window, SDL_Renderer* sdlRenderer, const GameConfig& config,

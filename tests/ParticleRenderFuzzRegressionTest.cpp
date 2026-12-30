@@ -445,6 +445,61 @@ void TestPostBurstHotReloadDisableAndCapacityEdgeCases() {
   CheckEq(staging.batches.size(), std::size_t{0U}, "Disabled hot-reloaded effect emits 0 batches");
 }
 
+void TestHoistedViewportCheckAndFloatSqrtSpeedPath() {
+  constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+  constexpr float kInf = std::numeric_limits<float>::infinity();
+
+  ParticleWorld world(8U, 4U);
+  ParticleRenderStaging staging{};
+  staging.ResetCapacity(256U);
+
+  // 1. Fixed UI block still renders when world camera camRect / zoom are non-finite.
+  EmitterLayerDef fixedLayer = EmitterLayerDef::MakeDefault();
+  fixedLayer.isFixed = true;
+  fixedLayer.size = {12.0F, 12.0F};
+  fixedLayer.renderMode = ParticleRenderMode::Stretched;
+  fixedLayer.minStretch = 1.0F;
+  fixedLayer.maxStretch = 6.0F;
+  fixedLayer.stretchScale = 0.01F;
+  fixedLayer.vertexColorMode = VertexColorMode::ShaderData;
+  fixedLayer.materialId = 2U;
+  fixedLayer.shaderSpeedRef = 500.0F;
+  const EffectId fxFixed = world.Effects().UpsertEffect("fixed_speed", MakeSingleLayer(fixedLayer));
+
+  BurstParams bp{};
+  bp.x = 200.0F;
+  bp.y = 200.0F;
+  bp.explicitCount = 2U;
+  static_cast<void>(world.Burst(fxFixed, bp));
+  const std::uint16_t blkIdx = world.ActiveBlocks()[0];
+  // Particle 0: exact 3-4-5 triangle (speed = 500.0 -> speedNorm = 1.0, float sqrt fast path).
+  world.Blocks2D()[blkIdx].vx[0] = 300.0F;
+  world.Blocks2D()[blkIdx].vy[0] = 400.0F;
+  // Particle 1: near-FLT_MAX velocity whose float sum of squares overflows (double fallback path).
+  world.Blocks2D()[blkIdx].vx[1] = 3.4e38F;
+  world.Blocks2D()[blkIdx].vy[1] = 3.4e38F;
+
+  ParticleRenderOptions opts{};
+  opts.rendererIsGpu = true;
+  opts.viewport.camRect = {kNaN, kInf, kNaN, kNaN};
+  opts.viewport.zoom = kInf;
+  opts.viewport.winW = 1280.0F;
+  opts.viewport.winH = 720.0F;
+  BuildParticleRenderStaging(world, opts, staging);
+  Check(AllStagedVerticesFiniteAndValid(staging),
+        "Fixed particles survive NaN world camera and overflow velocities cleanly");
+  CheckEq(staging.vertexCount, std::size_t{8U}, "Both fixed particles render despite non-finite world camera");
+  Check(std::abs(staging.vertices[0].color.b - 1.0F) < 1e-4F,
+        "Float sqrt fast path computes exact 3-4-5 speedNorm == 1.0");
+  Check(std::abs(staging.vertices[4].color.b - 1.0F) < 1e-4F,
+        "Overflow fallback clamps extreme finite velocity speedNorm to 1.0");
+
+  // 2. Non-finite winW culls fixed block at block level cleanly.
+  opts.viewport.winW = kNaN;
+  BuildParticleRenderStaging(world, opts, staging);
+  CheckEq(staging.vertexCount, std::size_t{0U}, "Non-finite winW culls fixed particle block cleanly");
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(ParticleRenderFuzzRegressionTest) {
@@ -455,5 +510,6 @@ OCTARINE_TEST_SUITE(ParticleRenderFuzzRegressionTest) {
   TestFlipbookUvBoundsAndNonFiniteSanitization();
   TestSubmitStagedBatchesWrapAroundAndInvalidGuards();
   TestPostBurstHotReloadDisableAndCapacityEdgeCases();
+  TestHoistedViewportCheckAndFloatSqrtSpeedPath();
   return octarine::test::ReportSummary("ParticleRenderFuzzRegressionTest");
 }

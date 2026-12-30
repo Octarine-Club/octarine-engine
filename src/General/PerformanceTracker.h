@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 struct PerformanceStats {
@@ -20,10 +21,20 @@ struct PerformanceStats {
 
 class PerformanceTracker {
  public:
+  using MemorySampler = std::function<std::uint64_t()>;
+
   PerformanceTracker();
+  explicit PerformanceTracker(MemorySampler memorySampler);
 
   // Call once per rendered frame with the elapsed delta time and active user entity count.
   void RecordFrame(float deltaTime, std::size_t entityCount);
+
+  // Immediately refreshes cached memoryBytes and memoryMb bypassing the kMemoryRefreshSeconds
+  // throttle, resets the refresh timer, and returns the updated byte count.
+  std::uint64_t RefreshMemoryNow();
+
+  // Unthrottled live OS resident memory query in bytes (does not mutate cached stats).
+  [[nodiscard]] static std::uint64_t GetLiveMemoryBytes();
 
   [[nodiscard]] const PerformanceStats& GetStats() const { return stats_; }
 
@@ -34,6 +45,7 @@ class PerformanceTracker {
   static constexpr float kRefreshSeconds = 0.1F;
   static constexpr float kMemoryRefreshSeconds = 0.5F;
 
+  MemorySampler memory_sampler_{};
   std::vector<float> fps_samples_{};
   std::vector<float> ms_samples_{};
   std::vector<float> scratchpad_{};
