@@ -323,7 +323,10 @@ class LuaProfiler {
   void SetSolTimingEnabled(bool /*enabled*/) noexcept {}
   [[nodiscard]] static constexpr bool IsSolTimingEnabled() noexcept { return false; }
   void SetOutputPath(const std::string& /*path*/) noexcept {}
-  [[nodiscard]] std::string GetOutputPath() const { return {}; }
+  [[nodiscard]] std::string GetOutputPath() const {
+    std::string out;
+    return out;
+  }
 
   void Reset() noexcept {}
   void BeginFrame(lua_State* /*L*/) noexcept {}
@@ -341,8 +344,14 @@ class LuaProfiler {
   static void RecordSolCallFast(std::uint32_t /*slotId*/, std::uint64_t /*elapsedNs*/) noexcept {}
 
   [[nodiscard]] bool HasRecordedData() const noexcept { return false; }
-  [[nodiscard]] std::string FormatJson(std::size_t /*topSolLimit*/ = kDefaultTopSolLimit) const { return {}; }
-  [[nodiscard]] std::string FormatSummary(std::size_t /*topSolLimit*/ = kDefaultTopSolLimit) const { return {}; }
+  [[nodiscard]] std::string FormatJson(std::size_t /*topSolLimit*/ = kDefaultTopSolLimit) const {
+    std::string out;
+    return out;
+  }
+  [[nodiscard]] std::string FormatSummary(std::size_t /*topSolLimit*/ = kDefaultTopSolLimit) const {
+    std::string out;
+    return out;
+  }
   [[nodiscard]] bool DumpJson(const std::string& /*path*/,
                               std::size_t /*topSolLimit*/ = kDefaultTopSolLimit) const noexcept {
     return false;

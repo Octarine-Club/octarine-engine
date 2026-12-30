@@ -24,6 +24,10 @@
 
 class TransformSystem {
  public:
+  // The flat per-entity body is only a handful of copies, so the ~25.5 us ThreadPool wake cliff
+  // outweighs parallel savings at 10k-20k entities. Stay serial below 32,768 entities.
+  static constexpr size_t kFlatSerialBelowEntities = 32768;
+
   void operator()(const ContextFacade& ctx) {
     auto* registry = ctx.GetRegistry();
     EnsureInitialized(registry);
@@ -93,11 +97,6 @@ class TransformSystem {
     squareEntity_ = registry->Component<SquarePrimitiveComponent>();
     colliderEntity_ = registry->Component<BoxColliderComponent>();
   }
-
-  // The per-entity body is a handful of copies, so thread-pool dispatch (~13.5 us fixed) only
-  // pays for itself near the measured serial/parallel crossover of ~16k entities. Half that,
-  // to stay parallel where the win is real and serial where dispatch dominates.
-  static constexpr size_t kFlatSerialBelowEntities = 8192;
 
   // Each entity's global is its local (identity for missing slots), in a single parallel pass.
   // Final for everything outside a hierarchy, and the seed value for hierarchy roots.

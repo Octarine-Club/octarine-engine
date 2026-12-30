@@ -233,7 +233,35 @@ endif ()
 target_link_libraries(octarine_systems PRIVATE nlohmann_json::nlohmann_json)
 
 # -----------------------------------------------------------------------------
-# octarine_lua — sol2 component/module bindings + EmmyLua API manifest + hot reload.
+# octarine_lua_hot - per-frame hot Lua binding TUs compiled with full Release
+# optimization (no -Os) using the default octarine_pch_anchor to avoid Clang
+# -Os vs -O3 PCH mismatches while keeping SOL_ALL_SAFETIES_ON=1 intact.
+# Embedded as OBJECTs directly inside octarine_lua to avoid static link cycles.
+# -----------------------------------------------------------------------------
+set(OCTARINE_LUA_HOT_SOURCES
+        Lua/Bindings/RegisterRenderBindings.cpp
+        Lua/Bindings/RegisterTransformCoreBindings.cpp
+        Lua/Modules/EntityModuleLuaBinding.cpp
+        Lua/Modules/TilemapModuleLuaBinding.cpp
+)
+add_library(octarine_lua_hot OBJECT ${OCTARINE_LUA_HOT_SOURCES})
+octarine_apply_target_flags(octarine_lua_hot)
+if (OCTARINE_ENABLE_PCH AND NOT OCTARINE_ENABLE_LINTING)
+    if (TARGET octarine_pch_anchor)
+        target_precompile_headers(octarine_lua_hot REUSE_FROM octarine_pch_anchor)
+    else ()
+        target_precompile_headers(octarine_lua_hot PRIVATE "${PROJECT_SOURCE_DIR}/src/General/OctarinePch.h")
+    endif ()
+endif ()
+target_link_libraries(octarine_lua_hot PRIVATE
+        octarine_core
+        octarine_assets
+        octarine_renderer
+        octarine_systems
+)
+
+# -----------------------------------------------------------------------------
+# octarine_lua - sol2 component/module bindings + EmmyLua API manifest + hot reload.
 # -----------------------------------------------------------------------------
 set(OCTARINE_LUA_SOURCES
         Lua/LuaApiManifest.cpp
@@ -241,9 +269,7 @@ set(OCTARINE_LUA_SOURCES
         Lua/LuaTableSerializer.cpp
         Lua/Bindings/InputSystemLuaBinding.cpp
         Lua/Bindings/RegisterAllBindings.cpp
-        Lua/Bindings/RegisterTransformCoreBindings.cpp
         Lua/Bindings/ParticleEmitterLuaBinding.cpp
-        Lua/Bindings/RegisterRenderBindings.cpp
         Lua/Bindings/RegisterPhysicsAudioScriptBindings.cpp
         Lua/Bindings/RegisterUIBindings.cpp
         Lua/HotReload/ParticleEffectHotReload.cpp
@@ -252,7 +278,6 @@ set(OCTARINE_LUA_SOURCES
         Lua/Modules/AssetsModuleLuaBinding.cpp
         Lua/Modules/AudioModuleLuaBinding.cpp
         Lua/Modules/DevModuleLuaBinding.cpp
-        Lua/Modules/EntityModuleLuaBinding.cpp
         Lua/Modules/GameModuleLuaBinding.cpp
         Lua/Modules/IoModuleLuaBinding.cpp
         Lua/Modules/LogModuleLuaBinding.cpp
@@ -261,7 +286,6 @@ set(OCTARINE_LUA_SOURCES
         Lua/Modules/RegisterAllModules.cpp
         Lua/Modules/SceneModuleLuaBinding.cpp
         Lua/Modules/StorageModuleLuaBinding.cpp
-        Lua/Modules/TilemapModuleLuaBinding.cpp
         Lua/Modules/UIModuleLuaBinding.cpp
         UI/UIRuntime.cpp
 )
@@ -273,7 +297,10 @@ if (NOT OCTARINE_SHIPPED)
             UI/UIPreviewerPresets.cpp
     )
 endif ()
-octarine_library(octarine_lua PCH_ANCHOR ${_octarine_os_pch_anchor} ${OCTARINE_LUA_SOURCES})
+octarine_library(octarine_lua PCH_ANCHOR ${_octarine_os_pch_anchor}
+        ${OCTARINE_LUA_SOURCES}
+        $<TARGET_OBJECTS:octarine_lua_hot>
+)
 target_link_libraries(octarine_lua PUBLIC
         octarine_core
         octarine_assets

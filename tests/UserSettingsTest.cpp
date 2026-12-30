@@ -476,6 +476,10 @@ void TestGameConfigAndCompositeRect() {
   Check(s219.first == 2560 && s219.second == 1080,
         "ComputeLogicalSceneSize Expand 21:9 UW-FHD uses k=1 native grid (2560x1080)");
 
+  const auto sRetina32 = Renderer::ComputeLogicalSceneSize(1280, 720, 2256, 1504, PresentationMode::Expand);
+  Check(sRetina32.first == 1128 && sRetina32.second == 752,
+        "ComputeLogicalSceneSize Expand 2256x1504 3:2 Retina picks k=2 (1128x752)");
+
   const auto s1440p = Renderer::ComputeLogicalSceneSize(1280, 720, 2560, 1440, PresentationMode::Expand);
   Check(s1440p.first == 1280 && s1440p.second == 720, "ComputeLogicalSceneSize Expand 1440p picks k=2 (1280x720)");
 

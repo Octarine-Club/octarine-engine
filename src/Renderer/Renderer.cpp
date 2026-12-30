@@ -7,7 +7,9 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <numbers>
 #include <optional>
 #include <string>
@@ -24,6 +26,7 @@
 #include "General/AngleUnit.h"
 #include "General/Constants.h"
 #include "General/Logger.h"
+#include "General/MemoryReport.h"
 #include "General/PerfUtils.h"
 #include "General/Rotation2D.h"
 #include "Renderer/MaterialRegistry.h"
@@ -33,6 +36,94 @@ constexpr Uint8 kSceneClearGrey = 24;
 constexpr Uint8 kWindowClearBlack = 0;
 constexpr int kMaxRenderTargetDim = 8192;
 constexpr float kHairlineScaleThreshold = 1.05F;
+constexpr const char* kRendererMemoryProviderName = "renderer_render_targets";
+
+struct RendererMemoryRegistry {
+  std::mutex mutex{};
+  std::vector<const Renderer*> instances{};
+};
+
+RendererMemoryRegistry& GetRendererMemoryRegistry() {
+  static RendererMemoryRegistry registry{};
+  return registry;
+}
+
+void CollectRendererMemoryEntries(std::vector<octarine::MemoryReportEntry>& outEntries) {
+  auto& reg = GetRendererMemoryRegistry();
+  const std::scoped_lock lock(reg.mutex);
+  if (reg.instances.empty()) {
+    return;
+  }
+  std::uint64_t totalBytes = 0ULL;
+  std::size_t activeRenderers = 0U;
+  for (const Renderer* inst : reg.instances) {
+    if (inst == nullptr) {
+      continue;
+    }
+    const std::uint64_t bytes = inst->GetEstimatedRenderTargetBytes();
+    totalBytes += bytes;
+    if (bytes > 0ULL) {
+      ++activeRenderers;
+    }
+  }
+  outEntries.push_back(octarine::MemoryReportEntry{
+      kRendererMemoryProviderName,
+      "engine_renderer",
+      totalBytes,
+      std::to_string(activeRenderers) + " active renderer(s)",
+  });
+}
+
+[[nodiscard]] std::uint64_t ComputeRgba8SurfaceBytes(const int width, const int height) noexcept {
+  constexpr std::uint64_t kBytesPerPixelRgba8 = 4ULL;
+  if (width <= 0 || height <= 0) {
+    return 0ULL;
+  }
+  return static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * kBytesPerPixelRgba8;
+}
+
+void DestroyTrackedTexture(SDL_Texture*& tex, MaterialRegistry* materials) noexcept {
+  if (tex == nullptr) {
+    return;
+  }
+  if (materials != nullptr) {
+    materials->InvalidateRawTexture(tex);
+  }
+  SDL_DestroyTexture(tex);
+  tex = nullptr;
+}
+
+void QuerySoftwareBackbufferSize(SDL_Renderer* sdlRenderer, bool& outIsSoftware, int& outW, int& outH) noexcept {
+  outW = 0;
+  outH = 0;
+  const char* rendererName = SDL_GetRendererName(sdlRenderer);
+  outIsSoftware = (rendererName != nullptr && std::string_view(rendererName) == "software");
+  if (!outIsSoftware) {
+    return;
+  }
+  int w = 0;
+  int h = 0;
+  if (SDL_GetRenderOutputSize(sdlRenderer, &w, &h) && w > 0 && h > 0) {
+    outW = w;
+    outH = h;
+  }
+}
+
+[[nodiscard]] int ResolveExpandIntegerScale(const int baseW, const int baseH, const int availW,
+                                            const int availH) noexcept {
+  int k = std::max(1, std::min(availW / baseW, availH / baseH));
+  const int nextK = k + 1;
+  const int nextW = availW / nextK;
+  const int nextH = availH / nextK;
+  constexpr float kMinAxisCoverageRatio = 0.80F;
+  const bool oneAxisCoversBase = (nextW >= baseW) || (nextH >= baseH);
+  const bool bothAxesNearBase = (static_cast<float>(nextW) >= static_cast<float>(baseW) * kMinAxisCoverageRatio) &&
+                                (static_cast<float>(nextH) >= static_cast<float>(baseH) * kMinAxisCoverageRatio);
+  if (oneAxisCoversBase && bothAxesNearBase) {
+    k = nextK;
+  }
+  return k;
+}
 
 #ifndef OCTARINE_SHIPPED
 bool ReadRendererEnvFlagNoexcept(const char* name) noexcept {
@@ -132,6 +223,54 @@ bool HasPngExtension(std::string_view path) {
 }
 }  // namespace
 
+Renderer::Renderer() {
+  {
+    auto& reg = GetRendererMemoryRegistry();
+    const std::scoped_lock lock(reg.mutex);
+    reg.instances.push_back(this);
+  }
+  octarine::MemoryReport::RegisterProvider(kRendererMemoryProviderName, CollectRendererMemoryEntries);
+}
+
+Renderer::~Renderer() {
+  try {
+    bool becameEmpty = false;
+    {
+      auto& reg = GetRendererMemoryRegistry();
+      const std::scoped_lock lock(reg.mutex);
+      std::erase(reg.instances, this);
+      becameEmpty = reg.instances.empty();
+    }
+    if (becameEmpty) {
+      octarine::MemoryReport::UnregisterProvider(kRendererMemoryProviderName);
+    }
+  } catch (...) {
+    static_cast<void>(std::fputs("Renderer::~Renderer: failed to unregister memory provider\n", stderr));
+  }
+}
+
+std::uint64_t Renderer::GetEstimatedRenderTargetBytes() const noexcept {
+  std::uint64_t total = 0ULL;
+  const std::uint64_t sceneBytes = ComputeRgba8SurfaceBytes(target_width_, target_height_);
+  if (scene_texture_ != nullptr) {
+    total += sceneBytes;
+  }
+  if (post_scene_texture_ != nullptr) {
+    total += sceneBytes;
+  }
+  const std::uint64_t bloomBytes = ComputeRgba8SurfaceBytes(bloom_width_, bloom_height_);
+  if (bloom_tex_a_ != nullptr) {
+    total += bloomBytes;
+  }
+  if (bloom_tex_b_ != nullptr) {
+    total += bloomBytes;
+  }
+  if (is_software_renderer_) {
+    total += ComputeRgba8SurfaceBytes(software_backbuffer_width_, software_backbuffer_height_);
+  }
+  return total;
+}
+
 bool Renderer::CreateScene(SDL_Renderer* sdlRenderer, const int width, const int height) {
   if (sdlRenderer == nullptr) return false;
   logical_width_ = std::max(1, width);
@@ -145,6 +284,10 @@ bool Renderer::EnsureSceneTargetSize(SDL_Renderer* sdlRenderer, const int target
   const int clampedW = std::clamp(targetPixelW, 1, kMaxRenderTargetDim);
   const int clampedH = std::clamp(targetPixelH, 1, kMaxRenderTargetDim);
   if (scene_texture_ != nullptr && clampedW == target_width_ && clampedH == target_height_) {
+    if (is_software_renderer_) {
+      QuerySoftwareBackbufferSize(sdlRenderer, is_software_renderer_, software_backbuffer_width_,
+                                  software_backbuffer_height_);
+    }
     return true;
   }
   SDL_Texture* newTex =
@@ -155,17 +298,14 @@ bool Renderer::EnsureSceneTargetSize(SDL_Renderer* sdlRenderer, const int target
   }
   SDL_SetTextureScaleMode(newTex, SDL_SCALEMODE_NEAREST);
   SDL_SetTextureBlendMode(newTex, SDL_BLENDMODE_NONE);
-  if (scene_texture_ != nullptr) {
-    SDL_DestroyTexture(scene_texture_);
-  }
-  if (post_scene_texture_ != nullptr) {
-    SDL_DestroyTexture(post_scene_texture_);
-    post_scene_texture_ = nullptr;
-  }
+  DestroyTrackedTexture(scene_texture_, material_registry_);
+  DestroyTrackedTexture(post_scene_texture_, material_registry_);
   DestroyBloomTargets();
   scene_texture_ = newTex;
   target_width_ = clampedW;
   target_height_ = clampedH;
+  QuerySoftwareBackbufferSize(sdlRenderer, is_software_renderer_, software_backbuffer_width_,
+                              software_backbuffer_height_);
   render_scale_x_ = logical_width_ > 0 ? static_cast<float>(target_width_) / static_cast<float>(logical_width_) : 1.0F;
   render_scale_y_ =
       logical_height_ > 0 ? static_cast<float>(target_height_) / static_cast<float>(logical_height_) : 1.0F;
@@ -209,20 +349,17 @@ void Renderer::DestroyBloomTargets() const noexcept {
 
 void Renderer::DestroyScene() {
   DestroyBloomTargets();
-  if (scene_texture_ != nullptr) {
-    SDL_DestroyTexture(scene_texture_);
-    scene_texture_ = nullptr;
-  }
-  if (post_scene_texture_ != nullptr) {
-    SDL_DestroyTexture(post_scene_texture_);
-    post_scene_texture_ = nullptr;
-  }
+  DestroyTrackedTexture(scene_texture_, material_registry_);
+  DestroyTrackedTexture(post_scene_texture_, material_registry_);
   if (white_texture_ != nullptr) {
     SDL_DestroyTexture(white_texture_);
     white_texture_ = nullptr;
   }
   target_width_ = 0;
   target_height_ = 0;
+  software_backbuffer_width_ = 0;
+  software_backbuffer_height_ = 0;
+  is_software_renderer_ = false;
   render_scale_x_ = 1.0F;
   render_scale_y_ = 1.0F;
 }
@@ -383,12 +520,13 @@ void Renderer::RunBloomPass(SDL_Renderer* sdlRenderer) const {
   runPass(bloom_tex_a_, bloom_tex_b_, cfg.blurHMat);
   runPass(bloom_tex_b_, bloom_tex_a_, cfg.blurVMat);
   material_registry_->SetMaterialRawTexture(cfg.compositeMat, 0U, bloom_tex_a_, SDL_SCALEMODE_LINEAR);
-  ApplyFullscreenPass(sdlRenderer, cfg.compositeMat);
-  SDL_SetRenderTarget(sdlRenderer, scene_texture_);
+  if (!ApplyFullscreenPass(sdlRenderer, cfg.compositeMat)) {
+    SDL_SetRenderTarget(sdlRenderer, scene_texture_);
 #ifdef OCTARINE_PROFILING
-  ++frame_stats_.rtSwitches;
+    ++frame_stats_.rtSwitches;
 #endif
-  SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
+    SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
+  }
 }
 
 void Renderer::RunWorldPostPasses(SDL_Renderer* sdlRenderer, const bool runBloom, const bool runWorldPost) const {
@@ -426,10 +564,6 @@ void Renderer::RunWorldPostPasses(SDL_Renderer* sdlRenderer, const bool runBloom
     }
   }
   material_registry_->ResetMaterial(sdlRenderer);
-  SDL_SetRenderTarget(sdlRenderer, scene_texture_);
-#ifdef OCTARINE_PROFILING
-  ++frame_stats_.rtSwitches;
-#endif
   SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
 }
 
@@ -479,15 +613,15 @@ bool Renderer::ApplyFullscreenPass(SDL_Renderer* sdlRenderer, const std::uint8_t
   SDL_RenderTexture(sdlRenderer, scene_texture_, nullptr, nullptr);
   material_registry_->ResetMaterial(sdlRenderer);
 
-  SDL_SetRenderTarget(sdlRenderer, scene_texture_);
-  SDL_RenderTexture(sdlRenderer, post_scene_texture_, nullptr, nullptr);
+  // Ping-pong: post_scene_texture_ is already bound as the active render target with the pass output.
+  std::swap(scene_texture_, post_scene_texture_);
   SDL_SetRenderScale(sdlRenderer, render_scale_x_, render_scale_y_);
 #ifdef OCTARINE_PROFILING
-  frame_stats_.rtSwitches += 2U;
+  ++frame_stats_.rtSwitches;
   ++frame_stats_.rtClears;
-  frame_stats_.sdlDrawTexture += 2U;
-  frame_stats_.fullscreenPasses += 2U;
-  frame_stats_.coveredPixels += 2.0 * static_cast<double>(target_width_) * static_cast<double>(target_height_);
+  ++frame_stats_.sdlDrawTexture;
+  ++frame_stats_.fullscreenPasses;
+  frame_stats_.coveredPixels += static_cast<double>(target_width_) * static_cast<double>(target_height_);
 #endif
   return true;
 }
@@ -653,7 +787,7 @@ std::pair<int, int> Renderer::ComputeLogicalSceneSize(const int baseW, const int
   }
 
   if (availW >= baseW && availH >= baseH) {
-    const int k = std::max(1, std::min(availW / baseW, availH / baseH));
+    const int k = ResolveExpandIntegerScale(baseW, baseH, availW, availH);
     return {std::max(1, availW / k), std::max(1, availH / k)};
   }
 
@@ -668,6 +802,19 @@ std::pair<int, int> Renderer::ComputeLogicalSceneSize(const int baseW, const int
     logicalH = RoundToEven(static_cast<float>(baseW) / targetAspect);
   }
   return {std::max(1, logicalW), std::max(1, logicalH)};
+}
+
+std::pair<int, int> Renderer::ComputeSceneTargetSize(const int logicalW, const int logicalH,
+                                                     const SDL_FRect& compositeRect,
+                                                     const PresentationMode mode) noexcept {
+  const int compW = std::max(1, static_cast<int>(std::lround(compositeRect.w)));
+  const int compH = std::max(1, static_cast<int>(std::lround(compositeRect.h)));
+  if (mode == PresentationMode::Expand) {
+    const int safeLogicalW = std::max(1, logicalW);
+    const int safeLogicalH = std::max(1, logicalH);
+    return {std::min(compW, safeLogicalW), std::min(compH, safeLogicalH)};
+  }
+  return {compW, compH};
 }
 
 void Renderer::Present(SDL_Renderer* sdlRenderer) const { SDL_RenderPresent(sdlRenderer); }
@@ -1751,9 +1898,9 @@ struct ScopedSuspendClipRect {
 
 void Renderer::RunPostScenePasses(SDL_Renderer* sdlRenderer) const {
   if (post_scene_passes_.empty()) return;
-  const RenderPassContext passCtx{sdlRenderer,   scene_texture_, material_registry_, logical_width_, logical_height_,
-                                  target_width_, target_height_, render_scale_x_,    render_scale_y_};
   for (const auto& pass : post_scene_passes_) {
+    const RenderPassContext passCtx{sdlRenderer,   scene_texture_, material_registry_, logical_width_, logical_height_,
+                                    target_width_, target_height_, render_scale_x_,    render_scale_y_};
     pass(passCtx);
   }
   if (material_registry_ != nullptr) {

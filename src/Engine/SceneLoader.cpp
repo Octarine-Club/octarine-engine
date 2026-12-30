@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <iomanip>
+#include <lua.hpp>
 #include <set>
 #include <sstream>
 #include <string>
@@ -455,6 +456,12 @@ void SceneLoader::clearSceneEntities() {
   ClearSceneRenderAndWorldCaches(*registry_);
   ClearSceneAudioTilemapAndDebugState(*registry_);
   game_module::InvokeOnSceneUnload(*registry_);
+
+  if (lua_State* const luaState = lua_.lua_state(); luaState != nullptr) {
+    // Sweep dead scene closures, tables, and userdata refs now so GC debt does not carry
+    // into the next scene's frames.
+    lua_gc(luaState, LUA_GCCOLLECT, 0);
+  }
 }
 
 void SceneLoader::TrackSceneAssets(const std::vector<std::string>& assetIds) {
@@ -486,7 +493,7 @@ void SceneLoader::stopSceneImmediate() {
 
   // Release the assets this scene acquired. (LoadScene sequences acquire-before-release itself
   // and does not route through here; this is the explicit-stop path.)
-  if (!current_scene_assets_.empty()) {
+  if (registry_ != nullptr && !current_scene_assets_.empty()) {
     if (auto* assetManager = registry_->TryGet<AssetManager>()) {
       assetManager->ReleaseAll(current_scene_assets_);
     }

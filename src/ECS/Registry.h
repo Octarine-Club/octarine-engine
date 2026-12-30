@@ -419,11 +419,26 @@ class Registry {
   }
 
   // Registers a system running per-entity callbacks in parallel across chunks on ThreadPool.
+  // System types may opt into a custom serial cutoff via `static constexpr size_t kParallelSerialThreshold`.
   static constexpr size_t kDefaultParallelSerialThreshold = 8192;
 
+  template <typename StoredFunc>
+  static constexpr size_t DefaultParallelSerialThreshold() noexcept {
+    if constexpr (requires { StoredFunc::kParallelSerialThreshold; }) {
+      return static_cast<size_t>(StoredFunc::kParallelSerialThreshold);
+    } else {
+      return kDefaultParallelSerialThreshold;
+    }
+  }
+
   template <typename... TArgs, typename Func>
-  SystemHandle<std::decay_t<Func>> RegisterParallelSystem(
-      Func&& func, const size_t serialBelowEntities = kDefaultParallelSerialThreshold) {
+  SystemHandle<std::decay_t<Func>> RegisterParallelSystem(Func&& func) {
+    return RegisterParallelSystem<TArgs...>(std::forward<Func>(func),
+                                            DefaultParallelSerialThreshold<std::decay_t<Func>>());
+  }
+
+  template <typename... TArgs, typename Func>
+  SystemHandle<std::decay_t<Func>> RegisterParallelSystem(Func&& func, const size_t serialBelowEntities) {
     using StoredFunc = std::decay_t<Func>;
     static_assert(
         std::is_invocable_v<StoredFunc, Entity, float, Internal::resolve_yield_t<TArgs>...> ||

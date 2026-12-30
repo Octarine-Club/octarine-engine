@@ -32,13 +32,19 @@
 #include "AssetManager/GlyphAtlas.h"
 #include "AssetManager/TextureStore.h"
 #include "Components/PositionComponent.h"
+#include "Components/ScriptComponent.h"
 #include "ECS/Registry.h"
+#include "Engine/SceneLoader.h"
+#include "Game/EngineContext.h"
 #include "General/EnvVar.h"
 #include "General/FrameAllocTracker.h"
 #include "General/Logger.h"
 #include "General/MemoryReport.h"
+#include "General/PerformanceTracker.h"
 #include "General/SystemMemory.h"
+#include "Lua/LuaBindingContext.h"
 #include "Lua/LuaTableSaveCodec.h"
+#include "Lua/Modules/GameModuleLuaBinding.h"
 #include "Renderer/RenderQueue.h"
 #include "Systems/Particles/ParticleWorld.h"
 #include "Systems/TilemapSystem.h"
@@ -667,6 +673,243 @@ void TestFrameAllocEnvSummaryAndOverloads() {
   FrameAllocTracker::Reset();
 }
 
+class MinimalMemoryBindingContext final : public LuaBindingContext {
+ public:
+  explicit MinimalMemoryBindingContext(Registry* registry) : registry_(registry) {}
+
+  [[nodiscard]] Registry* GetRegistry() const override { return registry_; }
+  [[nodiscard]] SDL_Renderer* GetRenderer() const override { return nullptr; }
+  [[nodiscard]] EngineContext& GetContext() override { return registry_->Get<EngineContext>(); }
+  void LoadScene(const std::string& /*scenePath*/) override {}
+  void ReloadScene() override {}
+  void StopScene() override {}
+  void TrackSceneAssets(const std::vector<std::string>& /*assetIds*/) override {}
+  [[nodiscard]] bool IsBakeMode() const override { return false; }
+  void RecordBakeValidationFailures(int /*failures*/) override {}
+  [[nodiscard]] std::string GetProjectPath() const override { return {}; }
+  std::string GetSaveDataPath() override { return {}; }
+  void RequestQuit() override {}
+
+ private:
+  Registry* registry_;
+};
+
+void TestPerformanceTrackerLiveMemory() {
+  std::cout << "[PerformanceTracker] RefreshMemoryNow throttle bypass and GetLiveMemoryBytes\n";
+  constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
+  std::uint64_t fakeRss = 100ULL * kMiB;
+  int sampleCalls = 0;
+
+  PerformanceTracker tracker([&]() {
+    ++sampleCalls;
+    return fakeRss;
+  });
+  CheckEq(tracker.GetStats().memoryBytes, std::uint64_t{0U}, "fresh tracker starts at 0 cached memoryBytes");
+
+  // First RecordFrame triggers initial sample and arms the 0.5s throttle.
+  tracker.RecordFrame(0.016F, 12U);
+  CheckEq(sampleCalls, 1, "first RecordFrame samples memory once");
+  CheckEq(tracker.GetStats().memoryBytes, 100ULL * kMiB, "first RecordFrame caches 100 MiB");
+  CheckEq(tracker.GetStats().memoryMb, 100.0, "first RecordFrame caches 100.0 MiB");
+
+  // Within the 0.5s window, RecordFrame stays throttled.
+  fakeRss = 200ULL * kMiB;
+  tracker.RecordFrame(0.016F, 12U);
+  CheckEq(sampleCalls, 1, "second RecordFrame within 0.5s does not re-sample");
+  CheckEq(tracker.GetStats().memoryBytes, 100ULL * kMiB, "throttled stats retain previous 100 MiB");
+
+  // RefreshMemoryNow immediately bypasses the 0.5s throttle and updates cached stats.
+  const std::uint64_t refreshed = tracker.RefreshMemoryNow();
+  CheckEq(sampleCalls, 2, "RefreshMemoryNow immediately invokes sampler");
+  CheckEq(refreshed, 200ULL * kMiB, "RefreshMemoryNow returns fresh 200 MiB");
+  CheckEq(tracker.GetStats().memoryBytes, 200ULL * kMiB, "RefreshMemoryNow updates stats.memoryBytes");
+  CheckEq(tracker.GetStats().memoryMb, 200.0, "RefreshMemoryNow updates stats.memoryMb");
+
+  // RefreshMemoryNow resets the throttle window until another >= 0.5s elapses.
+  fakeRss = 300ULL * kMiB;
+  tracker.RecordFrame(0.016F, 12U);
+  CheckEq(sampleCalls, 2, "RecordFrame right after RefreshMemoryNow remains throttled");
+  CheckEq(tracker.GetStats().memoryBytes, 200ULL * kMiB, "stats stay at 200 MiB while throttled");
+
+  tracker.RecordFrame(0.5F, 12U);
+  CheckEq(sampleCalls, 3, "RecordFrame refreshes once >= 0.5s elapses");
+  CheckEq(tracker.GetStats().memoryBytes, 300ULL * kMiB, "RecordFrame updates stats to 300 MiB after window");
+
+  // Default sampler and static GetLiveMemoryBytes query live OS RSS.
+  PerformanceTracker osTracker;
+  const std::uint64_t osRefreshed = osTracker.RefreshMemoryNow();
+  Check(osRefreshed > 0U, "default PerformanceTracker::RefreshMemoryNow reads OS RSS > 0");
+  CheckEq(osTracker.GetStats().memoryBytes, osRefreshed, "osTracker stats.memoryBytes matches RefreshMemoryNow");
+  Check(PerformanceTracker::GetLiveMemoryBytes() > 0U, "PerformanceTracker::GetLiveMemoryBytes reads OS RSS > 0");
+}
+
+void TestLuaGetMemoryUsageBinding() {
+  std::cout << "[Lua get_memory_usage] cached default and live=true OS query\n";
+  sol::state lua;
+  lua.open_libraries(sol::lib::base);
+  Registry registry;
+  MinimalMemoryBindingContext bindingCtx(&registry);
+  LuaModuleBinding<GameModule>::install(lua, bindingCtx);
+
+  // Without EngineContext / perfStats attached: default returns 0, live=true reads OS RSS.
+  CheckEq(lua.script("return get_memory_usage()").get<std::uint64_t>(), std::uint64_t{0U},
+          "get_memory_usage() returns 0 without perfStats");
+  CheckEq(lua.script("return get_memory_usage(false)").get<std::uint64_t>(), std::uint64_t{0U},
+          "get_memory_usage(false) returns 0 without perfStats");
+  CheckEq(lua.script("return get_memory_usage(nil)").get<std::uint64_t>(), std::uint64_t{0U},
+          "get_memory_usage(nil) returns 0 without perfStats");
+  Check(lua.script("return get_memory_usage(true)").get<std::uint64_t>() > 0U,
+        "get_memory_usage(true) returns live OS RSS > 0 without perfStats");
+
+  // With cached PerformanceStats attached: default/false/nil return cached value, live=true bypasses it.
+  PerformanceStats cachedStats{};
+  cachedStats.memoryBytes = 123456789ULL;
+  EngineContext engineCtx{};
+  engineCtx.perfStats = &cachedStats;
+  registry.Set<EngineContext>(engineCtx);
+
+  CheckEq(lua.script("return get_memory_usage()").get<std::uint64_t>(), cachedStats.memoryBytes,
+          "get_memory_usage() returns cached perfStats.memoryBytes");
+  CheckEq(lua.script("return get_memory_usage(false)").get<std::uint64_t>(), cachedStats.memoryBytes,
+          "get_memory_usage(false) returns cached perfStats.memoryBytes");
+  CheckEq(lua.script("return get_memory_usage(nil)").get<std::uint64_t>(), cachedStats.memoryBytes,
+          "get_memory_usage(nil) returns cached perfStats.memoryBytes");
+  const auto liveBytes = lua.script("return get_memory_usage(true)").get<std::uint64_t>();
+  Check(liveBytes > 0U && liveBytes != cachedStats.memoryBytes,
+        "get_memory_usage(true) bypasses cached perfStats and returns live OS RSS");
+
+  // Non-boolean arg falls back safely via pcall/sol::optional without crashing.
+  const sol::protected_function_result nonBoolRes = lua.safe_script("return pcall(get_memory_usage, 'bad')");
+  Check(nonBoolRes.valid(), "get_memory_usage with non-boolean arg executes safely under pcall");
+}
+
+void TestSceneLoaderClearRunsLuaGc() {
+  std::cout << "[SceneLoader] clearSceneEntities runs full Lua GC sweep and handles null Lua state\n";
+  // 1. Active Lua state: dead scene table held only by ScriptComponent is collected on StopScene().
+  {
+    sol::state lua;
+    lua.open_libraries(sol::lib::base, sol::lib::table);
+    Registry registry;
+    SceneLoader loader(&registry, lua);
+
+    lua.script(R"LUA(
+      weak_scene_refs = setmetatable({}, { __mode = "v" })
+      gc_finalizer_hits = 0
+      function make_scene_script_table()
+        local marker = { payload = "scene_only_marker" }
+        local fin = setmetatable({}, {
+          __gc = function()
+            gc_finalizer_hits = gc_finalizer_hits + 1
+          end,
+        })
+        weak_scene_refs.marker = marker
+        return { marker = marker, fin = fin }
+      end
+    )LUA");
+
+    const Entity e = registry.CreateEntity();
+    sol::table sceneTbl = lua["make_scene_script_table"]();
+    registry.AddComponent(e, ScriptComponent(sceneTbl));
+    sceneTbl = sol::lua_nil;  // Only ScriptComponent roots the table now.
+
+    Check(lua.script("return weak_scene_refs.marker ~= nil").get<bool>(),
+          "scene marker stays alive while ScriptComponent entity exists");
+    CheckEq(lua["gc_finalizer_hits"].get<int>(), 0, "finalizer has not run before StopScene");
+
+    loader.StopScene();
+
+    CheckEq(registry.GetUserEntityCount(), std::size_t{0U}, "StopScene clears user entities");
+    Check(lua.script("return weak_scene_refs.marker == nil").get<bool>(),
+          "clearSceneEntities full Lua GC sweep collects dead scene tables immediately");
+    CheckEq(lua["gc_finalizer_hits"].get<int>(), 1,
+            "clearSceneEntities full Lua GC sweep invokes dead scene __gc finalizers");
+
+    // Repeated StopScene (idempotent shutdown path) and deferred FlushPendingSceneLoad path.
+    loader.StopScene();
+    loader.FlushPendingSceneLoad();
+    loader.StopScene();
+    loader.FlushPendingSceneLoad();
+    Check(!loader.IsSceneRunning(), "repeated and deferred StopScene remain safe and idempotent");
+  }
+
+  // 2. Bare sol::state (no Lua stdlibs opened, matching early Game::Destroy() before Setup())
+  //    and null Registry* both tear down without crashing.
+  {
+    sol::state bareLua;
+    Registry registry;
+    const Entity e = registry.CreateEntity();
+    registry.AddComponent(e, PositionComponent{glm::vec2{4.0F, 8.0F}});
+    SceneLoader bareLoader(&registry, bareLua);
+    bareLoader.StopScene();
+    CheckEq(registry.GetUserEntityCount(), std::size_t{0U},
+            "SceneLoader::StopScene clears entities and runs lua_gc safely on bare sol::state");
+
+    SceneLoader nullRegistryLoader(nullptr, bareLua);
+    nullRegistryLoader.StopScene();
+    Check(!nullRegistryLoader.IsSceneRunning(), "SceneLoader::StopScene is safe when registry is null");
+  }
+}
+
+void TestMemoryReportCustomProviders() {
+  std::cout << "[MemoryReport] Custom provider accounting (renderer_render_targets), JSON, text, and clamp\n";
+  octarine::MemoryReport::ClearProviders();
+
+  const auto baseline = octarine::MemoryReport::Capture(nullptr, nullptr);
+  CheckEq(baseline.customEntries.size(), std::size_t{0U}, "baseline capture has 0 custom entries");
+
+  constexpr std::uint64_t kRtBytes = 12ULL * 1024ULL * 1024ULL;
+  octarine::MemoryReport::RegisterProvider("renderer_render_targets",
+                                           [](std::vector<octarine::MemoryReportEntry>& out) {
+                                             out.push_back(octarine::MemoryReportEntry{
+                                                 "renderer_render_targets",
+                                                 "engine_renderer",
+                                                 kRtBytes,
+                                                 "scene+post+bloom RTs",
+                                             });
+                                           });
+
+  const auto withRt = octarine::MemoryReport::Capture(nullptr, nullptr);
+  CheckEq(withRt.customEntries.size(), std::size_t{1U}, "capture includes registered renderer_render_targets provider");
+  CheckEq(withRt.accountedBytes, baseline.accountedBytes + kRtBytes,
+          "accountedBytes adds renderer_render_targets provider bytes exactly");
+
+  const nlohmann::json j = withRt.ToJson();
+  CheckEq(j["custom_entries"].size(), std::size_t{1U}, "ToJson custom_entries has 1 renderer entry");
+  CheckEq(j["custom_entries"][0]["name"].get<std::string>(), std::string("renderer_render_targets"),
+          "ToJson preserves renderer_render_targets name");
+  CheckEq(j["custom_entries"][0]["category"].get<std::string>(), std::string("engine_renderer"),
+          "ToJson preserves engine_renderer category");
+  CheckEq(j["custom_entries"][0]["bytes"].get<std::uint64_t>(), kRtBytes, "ToJson preserves exact bytes");
+  CheckEq(j["summary"]["accounted_bytes"].get<std::uint64_t>(), withRt.accountedBytes,
+          "ToJson summary.accounted_bytes matches snapshot accountedBytes");
+
+  const std::string text = withRt.FormatText();
+  Check(text.find("renderer_render_targets [engine_renderer]") != std::string::npos,
+        "FormatText renders renderer_render_targets with category");
+  Check(text.find("scene+post+bloom RTs") != std::string::npos, "FormatText renders provider detail");
+
+  // Re-registering the same provider name replaces in place without duplicating entries,
+  // and accountedBytes exceeding process RSS clamps unaccountedRssBytes cleanly to 0.
+  constexpr std::uint64_t kHugeBytes = 1024ULL * 1024ULL * 1024ULL * 1024ULL;
+  octarine::MemoryReport::RegisterProvider("renderer_render_targets",
+                                           [](std::vector<octarine::MemoryReportEntry>& out) {
+                                             out.push_back(octarine::MemoryReportEntry{
+                                                 "renderer_render_targets",
+                                                 "engine_renderer",
+                                                 kHugeBytes,
+                                                 "replaced provider",
+                                             });
+                                           });
+  const auto replaced = octarine::MemoryReport::Capture(nullptr, nullptr);
+  CheckEq(replaced.customEntries.size(), std::size_t{1U}, "re-registering provider name replaces without duplicating");
+  CheckEq(replaced.unaccountedRssBytes, std::uint64_t{0U},
+          "unaccountedRssBytes clamps to 0 when accountedBytes exceeds RSS");
+
+  Check(octarine::MemoryReport::UnregisterProvider("renderer_render_targets"),
+        "UnregisterProvider removes renderer_render_targets");
+  octarine::MemoryReport::ClearProviders();
+}
+
 }  // namespace
 
 int main() {
@@ -675,6 +918,10 @@ int main() {
     SDL_Init(0);
     TestSystemMemorySnapshot();
     TestStoreEstimatesAndMemoryReport();
+    TestMemoryReportCustomProviders();
+    TestPerformanceTrackerLiveMemory();
+    TestLuaGetMemoryUsageBinding();
+    TestSceneLoaderClearRunsLuaGc();
     TestFrameAllocTracker();
     TestFrameAllocEnvSummaryAndOverloads();
     SDL_Quit();

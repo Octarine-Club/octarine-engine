@@ -9,6 +9,7 @@
 #include "AssetManager/AssetManager.h"
 #include "Audio/AudioGainRegistry.h"
 #include "Components/CameraComponents.h"
+#include "Components/PositionComponent.h"
 #include "Components/SpriteComponent.h"
 #include "Components/TextLabelComponent.h"
 #include "Components/UINineSliceComponent.h"
@@ -24,6 +25,7 @@
 #include "General/FileSandbox.h"
 #include "General/Logger.h"
 #include "General/SaveStore.h"
+#include "Lua/Bindings/LuaComponentRegistry.h"
 #include "Lua/Bindings/RegisterAllBindings.h"
 #include "Lua/HotReload/ScriptHotReload.h"
 #include "Lua/LuaSchemaRegistry.h"
@@ -1424,6 +1426,202 @@ void TestSafeEcsAccessAndFromLua(sol::state& lua, Game& game) {
   reg->ValidateInvariants();
 }
 
+void TestInlineBorrowGuardSemantics(sol::state& lua, Game& game) {
+  std::cout << "[Lua: inline borrow guard (zero weak tables, write/remove/cross-scene/wrong-registry)]\n";
+  auto* reg = game.GetRegistry();
+
+#ifndef OCTARINE_SHIPPED
+  // Confirm zero legacy weak-key ephemeron tables exist in LUA_REGISTRYINDEX.
+  lua_State* L = lua.lua_state();
+  for (const char* legacyKey :
+       {"__octarine_borrow_epoch", "__octarine_borrow_entity", "__octarine_borrow_ptr", "__octarine_borrow_reg"}) {
+    lua_getfield(L, LUA_REGISTRYINDEX, legacyKey);
+    const bool isNil = lua_isnil(L, -1);
+    lua_pop(L, 1);
+    Check(isNil, std::string("legacy weak-key table absent from LUA_REGISTRYINDEX: ") + legacyKey);
+  }
+#endif
+
+  // Read/write through live borrow, write-after-relocation rejection, remove rejection, and cross-scene
+  // ClearUserEntities.
+  Check(RunLua(lua, R"LUA(
+    local e1 = load_entity({ name = "borrow_rw", components = { transform = { position = { x = 3, y = 4 } } } })
+    local pos1 = registry.try_get_position(e1)
+    pos1.x = 77
+    pos1.y = 88
+    bg_rw_x = pos1.x
+    bg_rw_y = pos1.y
+
+    -- Relocate via add_rotation: both read and write on stale borrow must fail in non-shipped builds.
+    registry.add_rotation(e1, 30)
+    bg_reloc_write_ok, bg_reloc_write_err = pcall(function() pos1.x = 99 end)
+
+    -- Re-fetch then remove_position: read must fail in non-shipped builds.
+    local pos1_fresh = registry.try_get_position(e1)
+    bg_removed = registry.remove_position(e1)
+    bg_remove_read_ok, bg_remove_read_err = pcall(function() return pos1_fresh.x end)
+
+    -- Cross-scene entity kept alive for ClearUserEntities test below.
+    bg_scene_ent = load_entity({ name = "borrow_scene", components = { transform = { position = { x = 5, y = 6 } } } })
+    bg_scene_pos = registry.try_get_position(bg_scene_ent)
+  )LUA"),
+        "inline borrow read/write/relocation/removal checks execute");
+
+  Check(std::abs(lua["bg_rw_x"].get<float>() - 77.0F) < 1e-4F, "live borrowed write updates x");
+  Check(std::abs(lua["bg_rw_y"].get<float>() - 88.0F) < 1e-4F, "live borrowed write updates y");
+  CheckEq(lua["bg_removed"].get<bool>(), true, "remove_position succeeds");
+
+  // Simulate scene unload via ClearUserEntities and immediately spawn a replacement entity in the recycled slot.
+  reg->ClearUserEntities();
+  Check(RunLua(lua, R"LUA(
+    local replacement = load_entity({ name = "borrow_replacement", components = { transform = { position = { x = 9, y = 10 } } } })
+    bg_replacement_alive = registry.is_alive(replacement)
+    bg_scene_stale_ok, bg_scene_stale_err = pcall(function() return bg_scene_pos.x end)
+    bg_scene_ent = nil
+    bg_scene_pos = nil
+    blam(replacement)
+  )LUA"),
+        "cross-scene ClearUserEntities stale borrow check executes");
+  reg->Update(0.016F);
+
+  CheckEq(lua["bg_replacement_alive"].get<bool>(), true, "replacement entity alive after ClearUserEntities");
+
+#ifndef OCTARINE_SHIPPED
+  CheckEq(lua["bg_reloc_write_ok"].get<bool>(), false, "relocated component write raises luaL_error");
+  Check(lua["bg_reloc_write_err"].get<std::string>().find("Stale borrowed component 'position'") != std::string::npos,
+        "relocated component write error message is descriptive");
+  CheckEq(lua["bg_remove_read_ok"].get<bool>(), false, "removed component borrow raises luaL_error");
+  Check(lua["bg_remove_read_err"].get<std::string>().find("Stale borrowed component 'position'") != std::string::npos,
+        "removed component borrow error message is descriptive");
+  CheckEq(lua["bg_scene_stale_ok"].get<bool>(), false, "cross-scene ClearUserEntities invalidates prior borrow");
+  Check(lua["bg_scene_stale_err"].get<std::string>().find("Stale borrowed component 'position'") != std::string::npos,
+        "cross-scene borrow error message is descriptive");
+#endif
+  // Verify registry.is_alive fallback path handles const Entity* (std::cref) for live entities.
+  {
+    const Entity liveConstEnt = reg->CreateEntity();
+    lua["bg_live_const_ref"] = std::cref(liveConstEnt);
+    Check(RunLua(lua, "bg_live_const_ref_alive = registry.is_alive(bg_live_const_ref)"),
+          "registry.is_alive accepts live const Entity* via fallback");
+    CheckEq(lua["bg_live_const_ref_alive"].get<bool>(), true, "registry.is_alive returns true for live const Entity*");
+    lua["bg_live_const_ref"] = sol::lua_nil;
+    reg->BlamEntity(liveConstEnt);
+    reg->Update(0.016F);
+  }
+  reg->ValidateInvariants();
+}
+
+void TestInlineBorrowGuardIsolation(sol::state& lua) {
+  std::cout << "[Lua: inline borrow guard non-borrowed pointer and wrong-registry isolation]\n";
+
+  // Non-borrowed raw sol2 pointer userdata shares the guarded T* metatable and must remain readable cleanly.
+  PositionComponent standalonePos{glm::vec2(12.5F, 34.5F)};
+  lua["bg_unborrowed_pos"] = &standalonePos;
+  Check(RunLua(lua, R"LUA(
+    bg_unborrowed_x = bg_unborrowed_pos.x
+    bg_unborrowed_pos.y = 56.5
+    bg_unborrowed_pos = nil
+  )LUA"),
+        "non-borrowed PositionComponent* userdata works cleanly through guarded metatable");
+  Check(std::abs(lua["bg_unborrowed_x"].get<float>() - 12.5F) < 1e-4F, "non-borrowed userdata read succeeds");
+  Check(std::abs(standalonePos.value.y - 56.5F) < 1e-4F, "non-borrowed userdata write succeeds");
+
+  // Wrong-registry isolation: two separate registries bound into two Lua tables in the same Lua state.
+  Registry regA;
+  Registry regB;
+  sol::table tblA = lua.create_table();
+  sol::table tblB = lua.create_table();
+  const auto* posEntry = LuaComponentRegistry::find("position");
+  Check(posEntry != nullptr, "LuaComponentRegistry::find('position') succeeds");
+  if (posEntry == nullptr) {
+    return;
+  }
+  posEntry->bindRegistryAccessors(tblA, &regA);
+  posEntry->bindRegistryAccessors(tblB, &regB);
+  lua["bg_reg_a"] = tblA;
+  lua["bg_reg_b"] = tblB;
+
+  const Entity entA = regA.CreateEntityWithBundle(PositionComponent{glm::vec2(101.0F, 202.0F)});
+  const Entity entB = regB.CreateEntityWithBundle(PositionComponent{glm::vec2(303.0F, 404.0F)});
+  lua["bg_ent_a"] = entA;
+  lua["bg_ent_b"] = entB;
+
+  Check(RunLua(lua, R"LUA(
+    bg_pos_a = bg_reg_a.try_get_position(bg_ent_a)
+    bg_pos_a_initial = bg_pos_a.x
+  )LUA"),
+        "borrow from regA succeeds");
+
+  // Mutate regB only; borrow from regA must stay valid.
+  regB.BlamEntity(entB);
+  regB.Update(0.016F);
+  Check(RunLua(lua, "bg_pos_a_after_b = bg_pos_a.x"), "mutating regB does not invalidate regA borrow");
+
+  // Destroy entA in regA; borrow from regA must invalidate even though regB is untouched.
+  regA.BlamEntity(entA);
+  regA.Update(0.016F);
+  Check(RunLua(lua, R"LUA(
+    bg_pos_a_after_a_ok, bg_pos_a_after_a_err = pcall(function() return bg_pos_a.x end)
+    bg_pos_a = nil
+    bg_reg_a = nil
+    bg_reg_b = nil
+    bg_ent_a = nil
+    bg_ent_b = nil
+  )LUA"),
+        "destroying entA in regA triggers check on regA borrow");
+
+  Check(std::abs(lua["bg_pos_a_initial"].get<float>() - 101.0F) < 1e-4F, "regA borrow initial read matches");
+  Check(std::abs(lua["bg_pos_a_after_b"].get<float>() - 101.0F) < 1e-4F, "regA borrow unaffected by regB mutation");
+#ifndef OCTARINE_SHIPPED
+  CheckEq(lua["bg_pos_a_after_a_ok"].get<bool>(), false, "regA borrow invalidated when entA destroyed in regA");
+  Check(lua["bg_pos_a_after_a_err"].get<std::string>().find("Stale borrowed component 'position'") != std::string::npos,
+        "regA borrow error names component");
+
+  // Re-registering the usertype after a prior borrow must re-guard __index/__newindex on both
+  // existing and newly borrowed userdata.
+  const Entity entRebind = regA.CreateEntityWithBundle(PositionComponent{glm::vec2(77.0F, 88.0F)});
+  lua["bg_reg_a"] = tblA;
+  lua["bg_ent_rebind"] = entRebind;
+  Check(RunLua(lua, "bg_pos_pre_rebind = bg_reg_a.try_get_position(bg_ent_rebind)"),
+        "borrow before bindUsertype re-registration succeeds");
+  posEntry->bindUsertype(lua);
+  Check(RunLua(lua, "bg_pos_post_rebind = bg_reg_a.try_get_position(bg_ent_rebind)"),
+        "borrow after bindUsertype re-registration succeeds");
+  regA.BlamEntity(entRebind);
+  regA.Update(0.016F);
+  Check(RunLua(lua, R"LUA(
+    bg_rebind_pre_ok, bg_rebind_pre_err = pcall(function() return bg_pos_pre_rebind.x end)
+    bg_rebind_post_ok, bg_rebind_post_err = pcall(function() return bg_pos_post_rebind.x end)
+    bg_pos_pre_rebind = nil
+    bg_pos_post_rebind = nil
+    bg_reg_a = nil
+    bg_ent_rebind = nil
+  )LUA"),
+        "stale borrow checks execute cleanly after bindUsertype re-registration");
+  CheckEq(lua["bg_rebind_pre_ok"].get<bool>(), false,
+          "pre-rebind borrow remains guarded after bindUsertype re-registration");
+  CheckEq(lua["bg_rebind_post_ok"].get<bool>(), false,
+          "post-rebind borrow remains guarded after bindUsertype re-registration");
+#endif
+
+  // Verify registry.is_alive fallback path handles const Entity* (std::cref) cleanly.
+  const Entity entConstRef = regA.CreateEntity();
+  lua["bg_const_entity_ref"] = std::cref(entConstRef);
+  lua["bg_alive_tbl"] = tblA;
+  // Bind entity module table into a scratch table or check via global registry if bound.
+  if (lua["registry"].valid() && lua["registry"]["is_alive"].valid()) {
+    Check(RunLua(lua, "bg_const_ref_alive = registry.is_alive(bg_const_entity_ref)"),
+          "registry.is_alive handles const Entity* fallback without throwing");
+    CheckEq(lua["bg_const_ref_alive"].get<bool>(), false,
+            "registry.is_alive returns false for foreign-registry const Entity*");
+  }
+  lua["bg_const_entity_ref"] = sol::lua_nil;
+  lua["bg_alive_tbl"] = sol::lua_nil;
+
+  regA.ValidateInvariants();
+  regB.ValidateInvariants();
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(LuaModulesTest) {
@@ -1486,6 +1684,8 @@ OCTARINE_TEST_SUITE(LuaModulesTest) {
   TestDottedImportAndHotReload(lua, game);
   TestLuaSingletonBinder(lua, game);
   TestSafeEcsAccessAndFromLua(lua, game);
+  TestInlineBorrowGuardSemantics(lua, game);
+  TestInlineBorrowGuardIsolation(lua);
 
   std::filesystem::remove_all(testSaveDir);
   return octarine::test::ReportSummary("OctarineLuaModulesTest");

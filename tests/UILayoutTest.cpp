@@ -2751,8 +2751,9 @@ void TestGlyphAtlasIntegerScaleAndRenderTextTwoLevelCache() {
       CheckEq(texH, 16.0f, "2x pixelart UI GlyphAtlas composes 1x texture (texH=16)");
     }
 
-    // Overflow L2 (> 512 unique strings) across multiple steps WITHOUT clearing RenderQueue in between:
-    // evicted textures defer destruction in retired_textures_ until RenderQueue::Clear() increments generation.
+    // Overflow L2 (> kMaxContentCacheEntries unique strings) across multiple steps WITHOUT clearing
+    // RenderQueue in between: evicted textures defer destruction in retired_textures_ until
+    // RenderQueue::Clear() increments generation.
     const Entity swapEnt =
         registry.CreateEntityWithBundle(UIRectComponent{10.0f, 150.0f, 100.0f, 40.0f, 1},
                                         TextLabelComponent{{0.0f, 0.0f}, 1, "KeepAlive0", "atlas-16"});
@@ -2762,17 +2763,19 @@ void TestGlyphAtlasIntegerScaleAndRenderTextTwoLevelCache() {
             "No retired textures before L2 cache capacity is reached");
 
     auto& swapLbl = registry.GetComponent<TextLabelComponent>(swapEnt);
-    for (int i = 1; i <= 540; ++i) {
+    constexpr int kOverflowIters = static_cast<int>(TextRenderCache::kMaxContentCacheEntries) + 28;
+    constexpr int kLastClearIter = static_cast<int>(TextRenderCache::kMaxContentCacheEntries) - 24;
+    for (int i = 1; i <= kOverflowIters; ++i) {
       swapLbl.text = "Evict_" + std::to_string(i);
       registry.Update(0.016f);
-      if (i % 100 == 0 && i < 500) {
+      if (i % 100 == 0 && i < kLastClearIter) {
         registry.Get<RenderQueue>().Clear();
       }
     }
     Check(rtsHandle.Func().RetiredTextureCount() > 0,
           "Evicted L2 textures defer destruction until RenderQueue::ClearGeneration advances");
-    CheckEq(rtsHandle.Func().ContentCacheSize(), static_cast<std::size_t>(512),
-            "L2 content cache stays bounded at 512 entries");
+    CheckEq(rtsHandle.Func().ContentCacheSize(), TextRenderCache::kMaxContentCacheEntries,
+            "L2 content cache stays bounded at kMaxContentCacheEntries (1024) entries");
 
     registry.Get<RenderQueue>().Clear();
     registry.Update(0.016f);

@@ -78,6 +78,8 @@ static_assert(alignof(ParticleBlockHeight) == 64U);
 class ParticleWorld {
  public:
   static constexpr std::uint32_t kBlockSize = 256U;
+  static constexpr std::uint32_t kInitialBlockCount = 64U;         // 16,384 particles (~0.56 MiB initial)
+  static constexpr std::uint32_t kBlockGrowthIncrement = 64U;      // Grow blocks2D_ on demand in 64-block steps
   static constexpr std::uint32_t kDefaultBlockCount = 256U;        // 65,536 particles
   static constexpr std::uint32_t kMaxBlockCount = 400U;            // 102,400 particles
   static constexpr std::uint32_t kDefaultHeightBlockCount = 128U;  // 32,768 2.5D height particles
@@ -92,6 +94,7 @@ class ParticleWorld {
   static constexpr int kMaxBatchVerts = kMaxParticleBatchVerts;
   static constexpr int kMaxBatchQuads = kMaxBatchVerts / 4;
   static constexpr int kMaxBatchIndices = kMaxBatchQuads * 6;
+  static constexpr std::uint32_t kVertexScratchQuadIncrement = 4096U;
   static constexpr std::uint32_t kDefaultMaxQuads = 65536U + 16384U;  // 81,920 quads (2.5D shadow headroom)
   static constexpr std::uint32_t kDefaultSeed = 0x9E3779B9U;
 
@@ -303,12 +306,16 @@ class ParticleWorld {
   [[nodiscard]] std::uint32_t ActiveBlockCount() const noexcept {
     return static_cast<std::uint32_t>(activeBlocks_.size());
   }
+  [[nodiscard]] std::uint32_t AllocatedBlockCount() const noexcept {
+    return static_cast<std::uint32_t>(blocks2D_.size());
+  }
   [[nodiscard]] std::uint32_t ActiveHeightBlockCount() const noexcept {
     return maxHeightBlockCount_ - static_cast<std::uint32_t>(freeHeightBlocks_.size());
   }
-  [[nodiscard]] std::uint32_t MaxVertexQuads() const noexcept {
+  [[nodiscard]] std::uint32_t AllocatedVertexQuads() const noexcept {
     return static_cast<std::uint32_t>(vertexScratch_.size() / 4U);
   }
+  [[nodiscard]] std::uint32_t MaxVertexQuads() const noexcept { return desiredVertexQuads_; }
   [[nodiscard]] std::uint32_t DroppedBursts() const noexcept { return droppedBursts_.load(std::memory_order_relaxed); }
   [[nodiscard]] std::uint32_t PendingDelayedBurstCount() const noexcept { return delayedBurstCount_; }
   [[nodiscard]] std::uint32_t DroppedQuads() const noexcept { return droppedQuads_; }
@@ -409,6 +416,8 @@ class ParticleWorld {
   [[nodiscard]] std::vector<SDL_Vertex>& VertexScratch() noexcept { return vertexScratch_; }
   [[nodiscard]] const std::vector<SDL_Vertex>& VertexScratch() const noexcept { return vertexScratch_; }
   [[nodiscard]] std::vector<RenderBlockRef>& RenderBlockRefs() noexcept { return renderBlockRefs_; }
+  [[nodiscard]] std::uint32_t EstimateRequiredVertexQuads() const noexcept;
+  void EnsureVertexScratchCapacity(std::uint32_t requiredQuads);
   void EnsureVertexScratchCapacity();
 
   std::uint32_t DrainPendingBursts() noexcept;
@@ -441,6 +450,7 @@ class ParticleWorld {
 
  private:
   void AllocateArenas(std::uint32_t maxBlocks, std::uint32_t maxHeightBlocks);
+  [[nodiscard]] bool GrowBlocks2D() noexcept;
   [[nodiscard]] EmitterSlot* ResolveEmitter(ParticleHandle handle) noexcept;
   [[nodiscard]] const EmitterSlot* ResolveEmitter(ParticleHandle handle) const noexcept;
   [[nodiscard]] std::uint16_t AcquireBlock(EffectId effectId, const ParticleEffectDef& effect, std::uint16_t layerIdx,

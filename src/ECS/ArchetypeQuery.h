@@ -79,6 +79,19 @@ class ArchetypeQuery {
     ParallelForEachImpl(f, serialBelowEntities);
   }
 
+  // Process matching chunks in parallel batches, passing batchIdx in [0, numBatches) to func:
+  // void(size_t batchIdx, size_t count, const Entity* entities, PtrT... ptrs) or
+  // void(size_t batchIdx, size_t count, PtrT... ptrs).
+  // Returns the number of batches executed (0 if empty, 1 if serial, <= kMaxParallelBatches).
+  template <typename Func>
+  size_t ParallelForEachChunkIndexed(Func&& func,
+                                     const size_t serialBelowEntities = kDefaultSerialBelowEntities) const {
+    auto&& f = std::forward<Func>(func);
+    return DispatchChunkBatches(serialBelowEntities, [&](const size_t batchIdx, const size_t begin, const size_t end) {
+      ProcessChunkArraysRange(chunk_work_scratch_, batchIdx, begin, end, f);
+    });
+  }
+
  private:
   template <typename Func>
   void ForEachImpl(Func& func) const {
@@ -112,23 +125,23 @@ class ArchetypeQuery {
     }
   }
 
-  template <typename Func>
-  void ParallelForEachImpl(Func& func, const size_t serialBelowEntities) const {
+  template <typename BatchFn>
+  size_t DispatchChunkBatches(const size_t serialBelowEntities, const BatchFn& batchFn) const {
     const size_t totalEntities = CollectChunkWork(chunk_work_scratch_);
     const auto& work = chunk_work_scratch_;
-    if (work.empty()) return;
+    if (work.empty()) return 0;
 
     if (ThreadPool::IsForceSerial() || (serialBelowEntities > 0 && totalEntities < serialBelowEntities)) {
       PROFILE_COUNTER_ADD("ParallelForEach: SerialGated", 1);
-      ProcessChunks(work, 0, work.size(), func);
-      return;
+      batchFn(static_cast<size_t>(0), static_cast<size_t>(0), work.size());
+      return 1;
     }
 
     const size_t maxBatches =
         std::min({work.size(), ThreadPool::Instance().AvailableConcurrency(), kMaxParallelBatches});
     if (maxBatches <= 1) {
-      ProcessChunks(work, 0, work.size(), func);
-      return;
+      batchFn(static_cast<size_t>(0), static_cast<size_t>(0), work.size());
+      return 1;
     }
 
     std::array<BatchRange, kMaxParallelBatches> batches{};
@@ -136,25 +149,23 @@ class ArchetypeQuery {
     PROFILE_COUNTER_ADD("ParallelForEach: Batches", static_cast<long long>(num_batches));
     PROFILE_COUNTER_ADD("ParallelForEach: Chunks", static_cast<long long>(work.size()));
     if (num_batches <= 1) {
-      ProcessChunks(work, 0, work.size(), func);
-      return;
+      batchFn(static_cast<size_t>(0), static_cast<size_t>(0), work.size());
+      return 1;
     }
 
     // Dispatch batches to pool; caller runs the final batch inline.
     BatchBarrier barrier(num_batches - 1);
     struct DispatchContext {
-      const ArchetypeQuery* self;
-      const std::vector<ChunkWork>* work;
       const std::array<BatchRange, kMaxParallelBatches>* batches;
       BatchBarrier* barrier;
-      Func* func;
-    } ctx{this, &work, &batches, &barrier, &func};
+      const BatchFn* batchFn;
+    } ctx{&batches, &barrier, &batchFn};
 
     ThreadPool::Instance().SubmitBatch(num_batches - 1, [&ctx](const size_t t) {
       return [&ctx, t] {
         const auto [begin, end] = (*ctx.batches)[t];
         if (begin < end) {
-          ctx.self->ProcessChunks(*ctx.work, begin, end, *ctx.func);
+          (*ctx.batchFn)(t, begin, end);
         }
         ctx.barrier->Signal();
       };
@@ -164,7 +175,7 @@ class ArchetypeQuery {
     std::exception_ptr inline_exception = nullptr;
     if (inline_begin < inline_end) {
       try {
-        ProcessChunks(work, inline_begin, inline_end, func);
+        batchFn(num_batches - 1, inline_begin, inline_end);
       } catch (...) {
         inline_exception = std::current_exception();
       }
@@ -175,6 +186,15 @@ class ArchetypeQuery {
     if (inline_exception) {
       std::rethrow_exception(inline_exception);
     }
+    return num_batches;
+  }
+
+  template <typename Func>
+  void ParallelForEachImpl(Func& func, const size_t serialBelowEntities) const {
+    static_cast<void>(
+        DispatchChunkBatches(serialBelowEntities, [&](const size_t /*batchIdx*/, const size_t begin, const size_t end) {
+          ProcessChunks(chunk_work_scratch_, begin, end, func);
+        }));
   }
   struct ChunkWork {
     Archetype* archetype;
@@ -312,6 +332,22 @@ class ArchetypeQuery {
     for (size_t i = begin; i < end; ++i) {
       const auto& w = work[i];
       ProcessChunk(w.archetype, *w.offsets, w.chunkIdx, w.entityCount, func);
+    }
+  }
+
+  template <typename Func>
+  void ProcessChunkArraysRange(const std::vector<ChunkWork>& work, const size_t batchIdx, const size_t begin,
+                               const size_t end, Func& func) const {
+    for (size_t i = begin; i < end; ++i) {
+      const auto& w = work[i];
+      const auto arrays = ResolveChunkArrays(w.archetype, *w.offsets, w.chunkIdx);
+      if constexpr (std::is_invocable_v<Func&, size_t, size_t, const Entity*,
+                                        Internal::resolve_pointer_t<TComponents>...>) {
+        const Entity* entities = w.archetype->chunks_[w.chunkIdx].GetEntityArray();
+        std::apply([&](auto*... ptrs) { func(batchIdx, w.entityCount, entities, ptrs...); }, arrays);
+      } else {
+        std::apply([&](auto*... ptrs) { func(batchIdx, w.entityCount, ptrs...); }, arrays);
+      }
     }
   }
 

@@ -346,6 +346,8 @@ void TestPerformanceTelemetryBindings(sol::state& lua, Registry* reg) {
     fallback_frame_time = get_frame_time()
     fallback_entity_count = get_entity_count()
     fallback_memory_usage = get_memory_usage()
+    fallback_memory_usage_cached = get_memory_usage(false)
+    fallback_memory_usage_live = get_memory_usage(true)
     fallback_stats = get_perf_stats()
   )LUA"),
         "Lua telemetry getters execute with null stats");
@@ -355,6 +357,10 @@ void TestPerformanceTelemetryBindings(sol::state& lua, Registry* reg) {
   CheckEq(lua["fallback_frame_time"].get<float>(), 0.0F, "fallback get_frame_time is 0");
   CheckEq(lua["fallback_memory_usage"].get<std::uint64_t>(), static_cast<std::uint64_t>(0),
           "fallback get_memory_usage is 0");
+  CheckEq(lua["fallback_memory_usage_cached"].get<std::uint64_t>(), static_cast<std::uint64_t>(0),
+          "fallback get_memory_usage(false) is 0");
+  Check(lua["fallback_memory_usage_live"].get<std::uint64_t>() > 0U,
+        "fallback get_memory_usage(true) queries live OS RSS > 0");
   Check(lua["fallback_stats"].is<sol::table>(), "fallback get_perf_stats returns table");
 
   // 2. Populated telemetry behavior when EngineContext carries active PerformanceStats.
@@ -368,7 +374,7 @@ void TestPerformanceTelemetryBindings(sol::state& lua, Registry* reg) {
   dummyStats.avgFrameTimeMs = 6.97F;
   dummyStats.p95FrameTimeMs = 7.15F;
   dummyStats.entityCount = 42;
-  dummyStats.memoryBytes = 1024ULL * 1024ULL * 256ULL;
+  dummyStats.memoryBytes = (1024ULL * 1024ULL * 256ULL) + 7ULL;
   dummyStats.memoryMb = 256.0;
 
   EngineContext ctx{};
@@ -381,6 +387,9 @@ void TestPerformanceTelemetryBindings(sol::state& lua, Registry* reg) {
     live_frame_time = get_frame_time()
     live_entity_count = get_entity_count()
     live_memory_usage = get_memory_usage()
+    live_memory_usage_cached = get_memory_usage(false)
+    live_memory_usage_nil = get_memory_usage(nil)
+    live_memory_usage_direct = get_memory_usage(true)
     live_stats = get_perf_stats()
   )LUA"),
         "Lua telemetry getters execute with active stats");
@@ -390,6 +399,13 @@ void TestPerformanceTelemetryBindings(sol::state& lua, Registry* reg) {
   CheckEq(lua["live_frame_time"].get<float>(), 6.94F, "live get_frame_time is 6.94");
   CheckEq(lua["live_entity_count"].get<std::size_t>(), static_cast<std::size_t>(42), "live get_entity_count is 42");
   CheckEq(lua["live_memory_usage"].get<std::uint64_t>(), dummyStats.memoryBytes, "live get_memory_usage matches");
+  CheckEq(lua["live_memory_usage_cached"].get<std::uint64_t>(), dummyStats.memoryBytes,
+          "get_memory_usage(false) matches cached perfStats");
+  CheckEq(lua["live_memory_usage_nil"].get<std::uint64_t>(), dummyStats.memoryBytes,
+          "get_memory_usage(nil) matches cached perfStats");
+  const auto directRssBytes = lua["live_memory_usage_direct"].get<std::uint64_t>();
+  Check(directRssBytes > 0U && directRssBytes != dummyStats.memoryBytes,
+        "get_memory_usage(true) bypasses cached perfStats and reads live OS RSS");
 
   const sol::table stats = lua["live_stats"];
   Check(stats.valid(), "live get_perf_stats returns valid table");

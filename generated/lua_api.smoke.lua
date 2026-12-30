@@ -2083,8 +2083,9 @@ function get_master_volume() end
 ---@return number
 function get_max_frame_dt() end
 
+---@param live? boolean
 ---@return integer
-function get_memory_usage() end
+function get_memory_usage(live) end
 
 ---@return integer
 function get_monotonic_ns() end
@@ -4292,6 +4293,13 @@ function tilemap.get_ysort_material() end
 
 ---@return boolean
 function tilemap.is_loaded() end
+
+---@param wx number
+---@param wy number
+---@param pad number
+---@param mask? integer
+---@return boolean
+function tilemap.is_padded_solid_at(wx, wy, pad, mask) end
 
 ---@param arg1 integer
 ---@param arg2 integer

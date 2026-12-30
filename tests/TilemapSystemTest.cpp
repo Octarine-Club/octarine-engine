@@ -2058,6 +2058,102 @@ void TestParsedCacheExternalLevelsAndOnReload() {
   reg.ValidateInvariants();
 }
 
+void TestLuaPaddedSolidAt() {
+  std::cout << "[lua-padded-solid] tilemap.is_padded_solid_at 5-point center+cardinal, masks, and finite guards\n";
+
+  Registry reg;
+  reg.Set<GameConfig>(GameConfig{});
+  sol::state lua;
+  lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::table);
+  TestLuaBindingContext ctx(&reg);
+  LuaModuleBinding<TilemapModule>::install(lua, ctx);
+
+  const auto res = lua.safe_script(R"LUA(
+    -- Unloaded tilemap always returns false.
+    assert(tilemap.is_padded_solid_at(24, 24, 16) == false, "unloaded tilemap should return false")
+
+    -- 5x5 grid of 16px tiles (80x80 px):
+    -- Row 0: 1 1 1 1 1
+    -- Row 1: 1 0 0 0 1
+    -- Row 2: 1 0 0 2 1   (cell (3,2) is TILE_CHASM=2)
+    -- Row 3: 1 0 0 0 1
+    -- Row 4: 1 1 1 1 1
+    local ok = tilemap.load_data({
+      tile_size = 16,
+      chunk_grid_width = 5,
+      chunk_grid_height = 5,
+      templates = {
+        {
+          id = "PadArena",
+          collisions = {
+            1, 1, 1, 1, 1,
+            1, 0, 0, 0, 1,
+            1, 0, 0, 2, 1,
+            1, 0, 0, 0, 1,
+            1, 1, 1, 1, 1,
+          },
+        },
+      },
+    }, { stitch_mode = "arena_fixed", load_radius = 0, unload_radius = 1 })
+    assert(ok == true, "load_data for padded solid test failed")
+
+    -- Center solid (cell (0,0) -> (8,8)): true even with pad <= 0.
+    assert(tilemap.is_padded_solid_at(8, 8, 0) == true, "center solid with pad=0")
+    assert(tilemap.is_padded_solid_at(8, 8, -4) == true, "center solid with negative pad")
+
+    -- Center open (cell (2,2) -> (40,40)): open with pad=4, hits chasm on +X at pad=10 with default mask.
+    assert(tilemap.is_padded_solid_at(40, 40, 0) == false, "center open with pad=0")
+    assert(tilemap.is_padded_solid_at(40, 40, 4) == false, "center open with small pad=4")
+    assert(tilemap.is_padded_solid_at(40, 40, 10) == true, "+X probe hits chasm under default MASK_GROUND_BLOCKED")
+    assert(tilemap.is_padded_solid_at(40, 40, 10, tilemap.MASK_SOLID) == false, "chasm ignored under MASK_SOLID")
+    assert(tilemap.is_padded_solid_at(40, 40, 10, tilemap.MASK_CHASM) == true, "chasm matched under MASK_CHASM")
+
+    -- Test each individual cardinal direction hitting wall (row/col 0 and 4):
+    -- (-X) near left wall: (20, 40) is in open cell (1,2); x-6=14 hits wall cell (0,2).
+    assert(tilemap.is_padded_solid_at(20, 40, 2) == false, "(-X) open before reaching wall")
+    assert(tilemap.is_padded_solid_at(20, 40, 6) == true, "(-X) probe hits left wall")
+    -- (+X) near right wall: (60, 24) is in open cell (3,1); x+6=66 hits wall cell (4,1).
+    assert(tilemap.is_padded_solid_at(60, 24, 2) == false, "(+X) open before reaching wall")
+    assert(tilemap.is_padded_solid_at(60, 24, 6) == true, "(+X) probe hits right wall")
+    -- (-Y) near top wall: (40, 20) is in open cell (2,1); y-6=14 hits wall cell (2,0).
+    assert(tilemap.is_padded_solid_at(40, 20, 2) == false, "(-Y) open before reaching wall")
+    assert(tilemap.is_padded_solid_at(40, 20, 6) == true, "(-Y) probe hits top wall")
+    -- (+Y) near bottom wall: (40, 60) is in open cell (2,3); y+6=66 hits wall cell (2,4).
+    assert(tilemap.is_padded_solid_at(40, 60, 2) == false, "(+Y) open before reaching wall")
+    assert(tilemap.is_padded_solid_at(40, 60, 6) == true, "(+Y) probe hits bottom wall")
+
+    -- Exact equivalence against manual 5-point is_solid_at across a sample grid.
+    local pad = 12
+    local mask = tilemap.MASK_GROUND_BLOCKED
+    for gx = 4, 76, 8 do
+      for gy = 4, 76, 8 do
+        local expected = tilemap.is_solid_at(gx, gy, mask)
+          or tilemap.is_solid_at(gx + pad, gy, mask)
+          or tilemap.is_solid_at(gx - pad, gy, mask)
+          or tilemap.is_solid_at(gx, gy + pad, mask)
+          or tilemap.is_solid_at(gx, gy - pad, mask)
+        local got = tilemap.is_padded_solid_at(gx, gy, pad, mask)
+        assert(got == expected, "5-point parity mismatch at " .. gx .. "," .. gy)
+      end
+    end
+
+    -- Non-finite and out-of-range coordinates/pads return false safely.
+    assert(tilemap.is_padded_solid_at(0/0, 40, 8) == false)
+    assert(tilemap.is_padded_solid_at(40, 1/0, 8) == false)
+    assert(tilemap.is_padded_solid_at(40, 40, 0/0) == false)
+    assert(tilemap.is_padded_solid_at(40, 40, 1/0) == false)
+    assert(tilemap.is_padded_solid_at(1e15, 40, 8) == false)
+    tilemap.unload()
+  )LUA",
+                                   sol::script_pass_on_error);
+  Check(res.valid(), "tilemap.is_padded_solid_at Lua test suite executed cleanly");
+  if (!res.valid()) {
+    const sol::error err = res;
+    std::cerr << "  Lua error: " << err.what() << "\n";
+  }
+  reg.ValidateInvariants();
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(TilemapSystemTest) {
@@ -2081,5 +2177,6 @@ OCTARINE_TEST_SUITE(TilemapSystemTest) {
   TestExternalLdtklPakAndAtlasTilesetLifecycle();
   TestTilemapMaterialLuaBindings();
   TestParsedCacheExternalLevelsAndOnReload();
+  TestLuaPaddedSolidAt();
   return octarine::test::ReportSummary("TilemapSystemTest");
 }

@@ -792,8 +792,8 @@ bool Game::CreateOffscreenGpuScene(const bool projectLoaded, GameConfig& gameCon
   gameConfig.windowHeight = logicalH;
   const SDL_FRect compositeRect =
       Renderer::ComputeCompositeRect(logicalW, logicalH, targetW, targetH, opts.presentationMode);
-  const int scenePixelW = std::max(1, static_cast<int>(std::lround(compositeRect.w)));
-  const int scenePixelH = std::max(1, static_cast<int>(std::lround(compositeRect.h)));
+  const auto [scenePixelW, scenePixelH] =
+      Renderer::ComputeSceneTargetSize(logicalW, logicalH, compositeRect, opts.presentationMode);
   if (!renderer_->CreateScene(runtime_.SdlRenderer(), logicalW, logicalH) ||
       !renderer_->EnsureSceneTargetSize(runtime_.SdlRenderer(), scenePixelW, scenePixelH)) {
     SetFatalErrorMessage("Graphics Initialization Error",

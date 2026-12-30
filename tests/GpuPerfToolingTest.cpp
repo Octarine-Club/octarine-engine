@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <sol/sol.hpp>
 #include <string>
@@ -27,6 +28,7 @@
 #include "Game/Game.h"
 #include "Game/GameConfig.h"
 #include "General/BlendMode.h"
+#include "General/MemoryReport.h"
 #include "General/PerfUtils.h"
 #include "Renderer/MaterialRegistry.h"
 #include "Renderer/RenderQueue.h"
@@ -383,6 +385,61 @@ void TestRenderFrameStatsAndRenderQueueStatsAggregation() {
 }
 
 #ifndef OCTARINE_SHIPPED
+void VerifyOffscreenGpuBloomAndPost(EngineRuntime& runtime, Renderer& renderer, MaterialRegistry& matReg,
+                                    const MaterialRegistry::MaterialId tintMat, const std::filesystem::path& tempDir) {
+  const auto compPath = tempDir / "bloom_comp.frag.msl";
+  {
+    std::ofstream out(compPath, std::ios::binary);
+    out << "#include <metal_stdlib>\nusing namespace metal;\n"
+        << "struct main0_out { float4 color [[color(0)]]; };\n"
+        << "struct main0_in { float4 c [[user(locn0)]]; float2 uv [[user(locn1)]]; };\n"
+        << "fragment main0_out main0(main0_in in [[stage_in]], texture2d<float> t0 [[texture(0)]], "
+        << "sampler s0 [[sampler(0)]], texture2d<float> t1 [[texture(1)]], sampler s1 [[sampler(1)]]) {\n"
+        << "  float4 a = t0.sample(s0, in.uv); float4 b = t1.sample(s1, in.uv);\n"
+        << "  main0_out o = {}; o.color = float4(max(a.r, b.r * 0.5), max(a.g, b.g * 0.5), a.b, 1.0); return o;\n}\n";
+  }
+  ShaderLoadOptions compOpts;
+  compOpts.path = compPath.string();
+  compOpts.numSamplers = 2;
+  compOpts.numUniformBuffers = 0;
+  const auto compSh = matReg.LoadShader("bloom_comp", compOpts);
+  const auto compMat = matReg.CreateMaterial(compSh);
+  Check(compSh != 0U && compMat != 0U, "Loaded 2-sampler bloom composite MSL shader");
+
+  constexpr std::uint64_t kGpuSceneBytes = 320ULL * 180ULL * 4ULL;
+  CheckEq(renderer.GetEstimatedRenderTargetBytes(), kGpuSceneBytes * 2ULL,
+          "Offscreen GPU Renderer reports scene + post_scene RT bytes (no software backbuffer)");
+
+  matReg.SetBloomConfig(MaterialRegistry::BloomConfig{tintMat, tintMat, tintMat, compMat, 50U, 0.5F, true});
+  matReg.SetWorldPostProcess(tintMat, 50U);
+  RenderQueue splitRq(16);
+  auto& worldSq = splitRq.EmplaceSquare(10, 0.0F);
+  worldSq.destRect = {32.0F, 32.0F, 64.0F, 64.0F};
+  worldSq.color = {240, 80, 40, 255};
+  auto& hudSq = splitRq.EmplaceSquare(100, 0.0F);
+  hudSq.destRect = {160.0F, 32.0F, 48.0F, 48.0F};
+  hudSq.color = {40, 220, 120, 255};
+  splitRq.Sort();
+
+  renderer.BeginScene(runtime.SdlRenderer());
+  renderer.DrawQueue(splitRq, runtime.SdlRenderer());
+  Check(renderer.CompositeSceneOffscreen(runtime.SdlRenderer()),
+        "CompositeSceneOffscreen runs after bloom + world post ping-pong");
+#ifdef OCTARINE_PROFILING
+  const RenderFrameStats& splitStats = renderer.GetFrameStats();
+  CheckEq(splitStats.rtSwitches, std::uint64_t{7},
+          "Ping-pong bloom + world_post + access_post uses 7 RT switches (down from 11)");
+  CheckEq(splitStats.fullscreenPasses, std::uint64_t{6},
+          "Ping-pong bloom + world_post + access_post uses 6 fullscreen passes (down from 8)");
+#endif
+  constexpr std::uint64_t kGpuBloomBytes = 160ULL * 90ULL * 4ULL;
+  CheckEq(renderer.GetEstimatedRenderTargetBytes(), (kGpuSceneBytes * 2ULL) + (kGpuBloomBytes * 2ULL),
+          "Offscreen GPU Renderer includes bloom_tex_a_ + bloom_tex_b_ in RT bytes");
+
+  matReg.SetBloomEnabled(false);
+  matReg.SetWorldPostProcess(0U, 50U);
+}
+
 void TestLiveOffscreenGpuRenderer() {
   EngineRuntime runtime;
   if (!runtime.InitSubsystems(/*headless=*/false, /*gpuOffscreen=*/true)) {
@@ -476,6 +533,8 @@ void TestLiveOffscreenGpuRenderer() {
     CheckEq(matStats.uboUploads, std::uint64_t{1}, "MaterialRegistry records 1 uboUploads");
     CheckEq(matStats.uboUploadBytes, std::uint64_t{16}, "MaterialRegistry records 16 uboUploadBytes");
 #endif
+    VerifyOffscreenGpuBloomAndPost(runtime, renderer, matReg, mat, tempDir);
+
     Renderer::PostProcessAblationFlags ablateAccess{};
     ablateAccess.disableAccessPost = true;
     Renderer::SetPostProcessAblationsOverrideForTest(ablateAccess);
@@ -494,6 +553,225 @@ void TestLiveOffscreenGpuRenderer() {
 }
 #endif
 
+void TestRendererPingPongAndRtSwitches() {
+  std::cout << "[Renderer Ping-Pong: ApplyFullscreenPass swaps active target with 1 RT switch]\n";
+  SDL_Surface* surf = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+  SDL_Renderer* swRen = (surf != nullptr) ? SDL_CreateSoftwareRenderer(surf) : nullptr;
+  Check(swRen != nullptr, "Created software SDL_Renderer for ping-pong test");
+  if (swRen == nullptr) {
+    if (surf != nullptr) SDL_DestroySurface(surf);
+    return;
+  }
+
+  MaterialRegistry matReg(swRen, nullptr);
+  const auto sh = matReg.LoadShader("ping_pong_stub", "shaders/ping_pong_stub");
+  const auto mat = matReg.CreateMaterial(sh);
+  Check(mat != 0U, "Created stub material for ping-pong test");
+
+  Renderer renderer;
+  renderer.SetMaterialRegistry(&matReg);
+  Check(renderer.CreateScene(swRen, 64, 64), "CreateScene(64, 64) succeeded");
+  SDL_Texture* tex0 = renderer.GetSceneTexture();
+  Check(tex0 != nullptr, "Initial scene_texture_ is non-null");
+
+  RenderQueue rq(16);
+  auto& sq = rq.EmplaceSquare(0, 0.0F);
+  sq.destRect = {8.0F, 8.0F, 32.0F, 32.0F};
+  sq.color = {240, 80, 40, 255};
+  sq.blendMode = SDL_BLENDMODE_NONE;
+  rq.Sort();
+
+  renderer.BeginScene(swRen);
+  renderer.DrawQueue(rq, swRen);
+
+  Check(renderer.ApplyFullscreenPass(swRen, mat), "First ApplyFullscreenPass succeeded");
+  SDL_Texture* tex1 = renderer.GetSceneTexture();
+  Check(tex1 != nullptr && tex1 != tex0, "First ApplyFullscreenPass ping-pongs active scene_texture_");
+  Check(SDL_GetRenderTarget(swRen) == tex1, "Active SDL render target stays bound to swapped scene_texture_");
+
+#ifdef OCTARINE_PROFILING
+  const RenderFrameStats afterFirst = renderer.GetFrameStats();
+  CheckEq(afterFirst.rtSwitches, std::uint64_t{2},
+          "BeginScene (1) + 1 ping-pong ApplyFullscreenPass (1) == 2 RT switches");
+  CheckEq(afterFirst.fullscreenPasses, std::uint64_t{1},
+          "Ping-pong ApplyFullscreenPass records 1 fullscreen pass (no copyback)");
+  CheckEq(afterFirst.sdlDrawTexture, std::uint64_t{1},
+          "Ping-pong ApplyFullscreenPass records 1 SDL_RenderTexture draw");
+#endif
+
+  Check(renderer.ApplyFullscreenPass(swRen, mat), "Second ApplyFullscreenPass succeeded");
+  SDL_Texture* tex2 = renderer.GetSceneTexture();
+  Check(tex2 == tex0, "Second ApplyFullscreenPass ping-pongs cleanly back to original texture");
+  Check(SDL_GetRenderTarget(swRen) == tex2, "Active SDL render target matches second swapped scene_texture_");
+
+  // Verify rendered quad survived both ping-pong passes cleanly.
+  SDL_Surface* readback = SDL_RenderReadPixels(swRen, nullptr);
+  Check(readback != nullptr, "Readback from swapped active scene_texture_ succeeded");
+  if (readback != nullptr) {
+    Uint8 r = 0;
+    Uint8 g = 0;
+    Uint8 b = 0;
+    Uint8 a = 0;
+    Check(SDL_ReadSurfacePixel(readback, 20, 20, &r, &g, &b, &a), "Pixel readback inside quad succeeded");
+    Check(r >= 230 && g >= 70 && g <= 90 && b >= 30 && b <= 50 && a >= 250,
+          "Quad color (240, 80, 40, 255) preserved across 2 ping-pong passes");
+    SDL_DestroySurface(readback);
+  }
+
+  renderer.EndScene(swRen, false);
+  renderer.DestroyScene();
+  matReg.Shutdown();
+  SDL_DestroyRenderer(swRen);
+  SDL_DestroySurface(surf);
+}
+
+void TestHiDpiExpandClampedTargetSizing() {
+  std::cout << "[HiDPI Expand: logical k rounding and clamped scene RT target sizing]\n";
+  struct ExpandCase {
+    const char* name;
+    int winW;
+    int winH;
+    int expLogicalW;
+    int expLogicalH;
+    int expCompW;
+    int expCompH;
+    int expRtW;
+    int expRtH;
+  };
+  const std::vector<ExpandCase> cases = {
+      {"1280x720 base", 1280, 720, 1280, 720, 1280, 720, 1280, 720},
+      {"1280x800 Steam Deck", 1280, 800, 1280, 800, 1280, 800, 1280, 800},
+      {"1920x1080 FHD", 1920, 1080, 1920, 1080, 1920, 1080, 1920, 1080},
+      {"2256x1504 Retina 3:2", 2256, 1504, 1128, 752, 2256, 1504, 1128, 752},
+      {"2560x1440 QHD", 2560, 1440, 1280, 720, 2560, 1440, 1280, 720},
+      {"3840x2160 4K", 3840, 2160, 1280, 720, 3840, 2160, 1280, 720},
+  };
+  for (const auto& c : cases) {
+    const auto [logW, logH] = Renderer::ComputeLogicalSceneSize(1280, 720, c.winW, c.winH, PresentationMode::Expand);
+    CheckEq(logW, c.expLogicalW, std::string(c.name) + ": logical width");
+    CheckEq(logH, c.expLogicalH, std::string(c.name) + ": logical height");
+
+    const SDL_FRect comp = Renderer::ComputeCompositeRect(logW, logH, c.winW, c.winH, PresentationMode::Expand);
+    CheckEq(static_cast<int>(std::lround(comp.w)), c.expCompW, std::string(c.name) + ": composite width");
+    CheckEq(static_cast<int>(std::lround(comp.h)), c.expCompH, std::string(c.name) + ": composite height");
+
+    const auto [rtW, rtH] = Renderer::ComputeSceneTargetSize(logW, logH, comp, PresentationMode::Expand);
+    CheckEq(rtW, c.expRtW, std::string(c.name) + ": clamped scene RT width");
+    CheckEq(rtH, c.expRtH, std::string(c.name) + ": clamped scene RT height");
+  }
+
+  // Non-Expand Letterbox keeps physical composite dimensions for HiDPI crisp scaling.
+  const SDL_FRect lbComp = Renderer::ComputeCompositeRect(1280, 720, 2560, 1440, PresentationMode::Letterbox);
+  const auto [lbRtW, lbRtH] = Renderer::ComputeSceneTargetSize(1280, 720, lbComp, PresentationMode::Letterbox);
+  CheckEq(lbRtW, 2560, "Letterbox scene RT keeps physical composite width");
+  CheckEq(lbRtH, 1440, "Letterbox scene RT keeps physical composite height");
+}
+
+void TestRendererMemoryReportProvider() {
+  std::cout << "[MemoryReport: Renderer GetEstimatedRenderTargetBytes and multi-instance provider lifecycle]\n";
+  octarine::MemoryReport::ClearProviders();
+
+  auto findRendererEntry = [](const octarine::MemoryReportSnapshot& snap) -> const octarine::MemoryReportEntry* {
+    for (const auto& entry : snap.customEntries) {
+      if (entry.name == "renderer_render_targets") {
+        return &entry;
+      }
+    }
+    return nullptr;
+  };
+
+  {
+    const auto emptySnap = octarine::MemoryReport::Capture(nullptr);
+    Check(findRendererEntry(emptySnap) == nullptr,
+          "No renderer_render_targets entry registered when zero Renderer instances exist");
+  }
+
+  SDL_Surface* surf1 = SDL_CreateSurface(128, 64, SDL_PIXELFORMAT_RGBA32);
+  SDL_Renderer* swRen1 = (surf1 != nullptr) ? SDL_CreateSoftwareRenderer(surf1) : nullptr;
+  SDL_Surface* surf2 = SDL_CreateSurface(64, 32, SDL_PIXELFORMAT_RGBA32);
+  SDL_Renderer* swRen2 = (surf2 != nullptr) ? SDL_CreateSoftwareRenderer(surf2) : nullptr;
+  Check(swRen1 != nullptr && swRen2 != nullptr, "Created software renderers for MemoryReport test");
+  if (swRen1 == nullptr || swRen2 == nullptr) {
+    if (swRen1 != nullptr) SDL_DestroyRenderer(swRen1);
+    if (swRen2 != nullptr) SDL_DestroyRenderer(swRen2);
+    if (surf1 != nullptr) SDL_DestroySurface(surf1);
+    if (surf2 != nullptr) SDL_DestroySurface(surf2);
+    return;
+  }
+
+  MaterialRegistry matReg(swRen1, nullptr);
+  const auto sh = matReg.LoadShader("mem_stub", "shaders/mem_stub");
+  const auto mat = matReg.CreateMaterial(sh);
+
+  auto r1 = std::make_unique<Renderer>();
+  CheckEq(r1->GetEstimatedRenderTargetBytes(), std::uint64_t{0}, "Renderer reports 0 RT bytes before CreateScene");
+  r1->SetMaterialRegistry(&matReg);
+  Check(r1->CreateScene(swRen1, 128, 64), "r1 CreateScene(128, 64) succeeded");
+  constexpr std::uint64_t kSurf1Bytes = 128ULL * 64ULL * 4ULL;
+  CheckEq(r1->GetEstimatedRenderTargetBytes(), kSurf1Bytes * 2ULL,
+          "Software Renderer reports scene_texture_ + software backbuffer bytes");
+
+  Check(r1->ApplyFullscreenPass(swRen1, mat), "r1 ApplyFullscreenPass allocates post_scene_texture_");
+  CheckEq(r1->GetEstimatedRenderTargetBytes(), kSurf1Bytes * 3ULL,
+          "Renderer adds post_scene_texture_ bytes once allocated");
+
+  {
+    const auto snap1 = octarine::MemoryReport::Capture(nullptr);
+    const auto* entry = findRendererEntry(snap1);
+    Check(entry != nullptr, "MemoryReport includes renderer_render_targets entry");
+    if (entry != nullptr) {
+      CheckEq(entry->category, std::string("engine_renderer"), "Entry category is engine_renderer");
+      CheckEq(entry->bytes, kSurf1Bytes * 3ULL, "MemoryReport bytes match r1 GetEstimatedRenderTargetBytes()");
+      Check(snap1.accountedBytes >= entry->bytes, "MemoryReport accountedBytes includes renderer_render_targets");
+    }
+  }
+
+  // Second instance: verify aggregation and out-of-order destruction (destroy r1 before r2).
+  auto r2 = std::make_unique<Renderer>();
+  Check(r2->CreateScene(swRen2, 64, 32), "r2 CreateScene(64, 32) succeeded");
+  constexpr std::uint64_t kSurf2Bytes = 64ULL * 32ULL * 4ULL;
+  CheckEq(r2->GetEstimatedRenderTargetBytes(), kSurf2Bytes * 2ULL,
+          "r2 reports 64x32 scene_texture_ + software backbuffer bytes");
+
+  {
+    const auto snapBoth = octarine::MemoryReport::Capture(nullptr);
+    const auto* entry = findRendererEntry(snapBoth);
+    Check(entry != nullptr, "MemoryReport includes aggregated renderer_render_targets for 2 instances");
+    if (entry != nullptr) {
+      CheckEq(entry->bytes, (kSurf1Bytes * 3ULL) + (kSurf2Bytes * 2ULL),
+              "MemoryReport sums bytes across both live Renderer instances");
+    }
+  }
+
+  r1->DestroyScene();
+  CheckEq(r1->GetEstimatedRenderTargetBytes(), std::uint64_t{0}, "DestroyScene resets r1 RT bytes to 0");
+  r1.reset();  // Destroy first-created renderer while r2 is still live!
+
+  {
+    const auto snapOnlyR2 = octarine::MemoryReport::Capture(nullptr);
+    const auto* entry = findRendererEntry(snapOnlyR2);
+    Check(entry != nullptr, "Provider remains active for surviving r2 after r1 destruction");
+    if (entry != nullptr) {
+      CheckEq(entry->bytes, kSurf2Bytes * 2ULL, "MemoryReport safely reports only r2 bytes after r1 destroyed");
+    }
+  }
+
+  r2->DestroyScene();
+  r2.reset();
+
+  {
+    const auto snapAfterAll = octarine::MemoryReport::Capture(nullptr);
+    Check(findRendererEntry(snapAfterAll) == nullptr,
+          "Provider unregisters cleanly once last Renderer instance is destroyed");
+  }
+
+  matReg.Shutdown();
+  SDL_DestroyRenderer(swRen1);
+  SDL_DestroyRenderer(swRen2);
+  SDL_DestroySurface(surf1);
+  SDL_DestroySurface(surf2);
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(GpuPerfToolingTest) {
@@ -504,6 +782,9 @@ OCTARINE_TEST_SUITE(GpuPerfToolingTest) {
 #endif
   TestRenderTimingSnapshotDefaultsAndUpdate();
   TestRenderFrameStatsAndRenderQueueStatsAggregation();
+  TestRendererPingPongAndRtSwitches();
+  TestHiDpiExpandClampedTargetSizing();
+  TestRendererMemoryReportProvider();
 #ifndef OCTARINE_SHIPPED
   TestLiveOffscreenGpuRenderer();
 #endif

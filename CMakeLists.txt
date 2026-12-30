@@ -540,8 +540,8 @@ endif ()
 
 if (OCTARINE_ENABLE_LINTING)
     if (CLANG_TIDY_EXE)
-        foreach (_tgt octarine_log octarine_core octarine_assets octarine_renderer octarine_lua octarine_systems
-                octarine_engine octarine_game_module ${PROJECT_NAME})
+        foreach (_tgt octarine_log octarine_core octarine_assets octarine_renderer octarine_lua_hot octarine_lua
+                octarine_systems octarine_engine octarine_game_module ${PROJECT_NAME})
             if (TARGET ${_tgt})
                 if (_tgt STREQUAL "octarine_game_module")
                     set(_game_module_tidy "${CLANG_TIDY_EXE}" ${_game_module_tidy_args})

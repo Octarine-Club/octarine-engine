@@ -10,10 +10,13 @@
 #include <type_traits>
 #include <vector>
 
+#include "AssetManager/AssetManager.h"
+#include "Components/AnimationComponent.h"
 #include "Components/CameraComponents.h"
 #include "Components/GlobalTransformComponent.h"
 #include "Components/ParticleEmitterAttachment.h"
 #include "Components/PositionComponent.h"
+#include "Components/SpriteComponent.h"
 #include "Components/ViewportInfo.h"
 #include "ECS/Context.h"
 #include "ECS/Registry.h"
@@ -24,12 +27,18 @@
 #include "General/SimRandom.h"
 #include "General/ThreadPool.h"
 #include "Renderer/RenderQueue.h"
+#include "Renderer/SpriteRenderCache.h"
+#include "Systems/AnimationSystem.h"
 #include "Systems/InputSystem.h"
 #include "Systems/Particles/ParticleEffectDef.h"
 #include "Systems/Particles/ParticleTypes.h"
 #include "Systems/Particles/ParticleWorld.h"
 #include "Systems/Particles/ParticleWorldRender.h"
 #include "Systems/Particles/ParticleWorldSim.h"
+#include "Systems/RenderPrimitiveSystem.h"
+#include "Systems/RenderSpriteSystem.h"
+#include "Systems/TransformSystem.h"
+#include "Systems/VelocityIntegrationSystem.h"
 #include "TestHarness.h"
 
 namespace {
@@ -1371,6 +1380,260 @@ void TestBurstParamsSpeedScale() {
   Check(NearlyEqual(world.Blocks2D()[bEdge].vx[2], 100.0F), "NaN speedScale falls back to 1.0");
 }
 
+void TestLazyBlocksAndVertexScratchGrowth() {
+  Registry registry;
+  SetupCameraAndConfig(registry);
+  RenderQueue rq(256U);
+  rq.SetLayerYSort(5U, false);
+
+  // 1. Default ParticleWorld starts with 0 vertexScratch_ bytes and 64 blocks2D_ blocks (0.56 MiB).
+  ParticleWorld world;
+  world.SetSeed(2026U);
+  CheckEq(world.VertexScratch().size(), std::size_t{0U}, "ParticleWorld starts with 0 vertexScratch_ vertices");
+  CheckEq(world.VertexScratch().capacity(), std::size_t{0U}, "ParticleWorld starts with 0 vertexScratch_ capacity");
+  CheckEq(world.AllocatedVertexQuads(), 0U, "ParticleWorld starts with 0 allocated vertex quads");
+  CheckEq(world.MaxVertexQuads(), ParticleWorld::kDefaultMaxQuads, "MaxVertexQuads reports 81,920 quad cap");
+  CheckEq(world.Blocks2D().size(), std::size_t{ParticleWorld::kInitialBlockCount},
+          "ParticleWorld starts with 64 blocks2D_ blocks");
+  CheckEq(world.Blocks2D().capacity(), std::size_t{ParticleWorld::kInitialBlockCount},
+          "ParticleWorld starts with exact 64-block capacity (0.56 MiB)");
+  CheckEq(world.AllocatedBlockCount(), ParticleWorld::kInitialBlockCount, "AllocatedBlockCount starts at 64");
+  CheckEq(world.Capacity(), ParticleWorld::kDefaultBlockCount * ParticleWorld::kBlockSize,
+          "Logical Capacity remains 65,536 particles");
+
+  const std::size_t bootMemBytes = world.GetEstimatedMemoryBytes();
+  Check(bootMemBytes < std::size_t{2U} * std::size_t{1024U} * std::size_t{1024U},
+        "Default ParticleWorld initial memory estimate is < 2 MiB (lazy vertexScratch + 64 blocks)");
+
+  // 2. Rendering with 0 active blocks keeps vertexScratch_ at 0 bytes.
+  RenderParticleWorld(world, registry, rq, false);
+  CheckEq(world.VertexScratch().capacity(), std::size_t{0U},
+          "RenderParticleWorld with 0 active particles does not allocate vertexScratch_");
+  CheckEq(world.GetEstimatedMemoryBytes(), bootMemBytes, "Idle render leaves GetEstimatedMemoryBytes unchanged");
+
+  // 3. Small burst (100 particles) keeps blocks2D_ at 64 and grows vertexScratch_ to 4,096 quads.
+  EmitterLayerDef layer = EmitterLayerDef::MakeDefault();
+  layer.layer = 5;
+  layer.size = {6.0F, 6.0F};
+  layer.lifetime = {2.0F, 2.0F};
+  layer.speed = {20.0F, 40.0F};
+  const EffectId fx = world.Effects().UpsertEffect("lazy_fx", MakeSingleLayerEffect(layer));
+
+  BurstParams bp{};
+  bp.x = 640.0F;
+  bp.y = 360.0F;
+  bp.explicitCount = 100U;
+  CheckEq(world.Burst(fx, bp), 100U, "Small burst spawns 100 particles");
+  CheckEq(world.AllocatedBlockCount(), 64U, "Small burst does not grow blocks2D_ past 64");
+
+  const float savedX0 = world.Blocks2D()[0].x[0];
+  const float savedY0 = world.Blocks2D()[0].y[0];
+  const float savedVx0 = world.Blocks2D()[0].vx[0];
+
+  RenderParticleWorld(world, registry, rq, false);
+  CheckEq(world.AllocatedVertexQuads(), ParticleWorld::kVertexScratchQuadIncrement,
+          "Small render grows vertexScratch_ by one 4,096-quad increment");
+  CheckEq(world.VertexScratch().capacity(), std::size_t{ParticleWorld::kVertexScratchQuadIncrement} * 4U,
+          "vertexScratch_ capacity matches exact 4,096-quad increment");
+  const std::size_t afterSmallRenderBytes = world.GetEstimatedMemoryBytes();
+  CheckEq(afterSmallRenderBytes, bootMemBytes + (std::size_t{4096U} * 4U * sizeof(SDL_Vertex)),
+          "GetEstimatedMemoryBytes increases by exact 4,096-quad vertexScratch_ bytes");
+
+  // 4. Burst past 16,384 particles (total 20,000) grows blocks2D_ cleanly (64 -> 128) preserving existing data.
+  bp.explicitCount = 19900U;
+  CheckEq(world.Burst(fx, bp), 19900U, "Large burst emits 19,900 additional particles past 16,384 boundary");
+  CheckEq(world.ActiveParticleCount(), 20000U, "ActiveParticleCount reaches 20,000");
+  CheckEq(world.ActiveBlockCount(), 79U, "20,000 particles occupy 79 blocks");
+  CheckEq(world.AllocatedBlockCount(), 128U, "blocks2D_ grows cleanly from 64 to 128 blocks");
+  CheckEq(world.Blocks2D().capacity(), std::size_t{128U}, "blocks2D_ capacity is exact 128 blocks");
+  Check(world.Blocks2D()[0].x[0] == savedX0 && world.Blocks2D()[0].y[0] == savedY0 &&
+            world.Blocks2D()[0].vx[0] == savedVx0,
+        "Existing block 0 particle data stays bit-exact after blocks2D_ growth");
+
+  rq.Clear();
+  RenderParticleWorld(world, registry, rq, false);
+  CheckEq(world.AllocatedVertexQuads(), 20480U, "20,000 quads rounds up to 5 * 4,096 = 20,480 quads in vertexScratch_");
+  CheckEq(world.DroppedQuads(), 0U, "20,000 quads render with 0 dropped quads");
+  CheckEq(rq.Size(), std::size_t{1U}, "20,000 flat-layer particles coalesce into 1 batch");
+  CheckEq(rq.begin()->payload.particleBatch.vertexCount, 80000, "All 20,000 quads (80,000 verts) emitted");
+  CheckEq(world.GetEstimatedMemoryBytes(),
+          afterSmallRenderBytes + (std::size_t{64U} * sizeof(ParticleBlock2D)) +
+              (std::size_t{16384U} * 4U * sizeof(SDL_Vertex)),
+          "GetEstimatedMemoryBytes accurately tracks both blocks2D_ and vertexScratch_ growth");
+
+  // 5. ClearActive returns all active blocks to freeBlocks_ and re-burst reuses grown arena cleanly.
+  world.ClearActive();
+  CheckEq(world.ActiveParticleCount(), 0U, "ClearActive zeroes active particles after growth");
+  CheckEq(world.ActiveBlockCount(), 0U, "ClearActive zeroes active blocks after growth");
+  bp.explicitCount = 20000U;
+  CheckEq(world.Burst(fx, bp), 20000U, "Re-burst of 20,000 particles after ClearActive succeeds");
+  CheckEq(world.AllocatedBlockCount(), 128U, "Re-burst reuses 128 allocated blocks without extra growth");
+
+  // 6. Cap enforcement: 65,536 particles with 2.5D shadows caps blocks2D_ at 256 and vertexScratch_ at 81,920 quads.
+  world.ClearActive();
+  EmitterLayerDef shadowed = layer;
+  shadowed.hasHeight = true;
+  shadowed.drawShadow = true;
+  shadowed.initialZ = {8.0F, 8.0F};
+  const EffectId shFx = world.Effects().UpsertEffect("lazy_cap_fx", MakeSingleLayerEffect(shadowed));
+  bp.explicitCount = 65536U;
+  // Default height blocks = 128 (32,768 particles) -> emit 32,768 shadowed + 32,768 non-shadowed = 65,536 particles
+  // (98,304 total quads needed > 81,920 quad cap).
+  CheckEq(world.Burst(shFx, bp), 32768U, "Shadowed burst fills all 128 height blocks (32,768 particles)");
+  CheckEq(world.Burst(fx, bp), 32768U, "2D burst fills remaining 128 blocks up to 65,536 cap");
+  CheckEq(world.ActiveParticleCount(), 65536U, "Total active particles hit full 256-block capacity");
+  CheckEq(world.AllocatedBlockCount(), 256U, "blocks2D_ grows up to exact 256 blocks");
+  CheckEq(world.Blocks2D().capacity(), std::size_t{256U}, "blocks2D_ capacity never exceeds maxBlockCount_ (256)");
+  rq.Clear();
+  RenderParticleWorld(world, registry, rq, false);
+  CheckEq(world.AllocatedVertexQuads(), ParticleWorld::kDefaultMaxQuads,
+          "vertexScratch_ caps strictly at 81,920 quads");
+  CheckEq(world.VertexScratch().capacity(), std::size_t{ParticleWorld::kDefaultMaxQuads} * 4U,
+          "vertexScratch_ capacity never overshoots 81,920 quads");
+
+  // 7. Hollow ring with non-zero unresolved textureSlot budgets 16 quads/particle and drops 0 quads.
+  {
+    ParticleWorld ringWorld;
+    EmitterLayerDef ringLayer = EmitterLayerDef::MakeDefault();
+    ringLayer.renderMode = ParticleRenderMode::Ring;
+    ringLayer.materialId = 0U;
+    ringLayer.textureSlot = 3U;  // Non-zero slot with no loaded SDL_Texture*
+    ringLayer.lifetime = {1.0F, 1.0F};
+    ringLayer.size = {20.0F, 20.0F};
+    const EffectId ringFx = ringWorld.Effects().UpsertEffect("unresolved_ring_fx", MakeSingleLayerEffect(ringLayer));
+    BurstParams ringBp{};
+    ringBp.x = 640.0F;
+    ringBp.y = 360.0F;
+    ringBp.explicitCount = 300U;  // 300 * 16 = 4,800 quads (> single 4,096-quad increment)
+    CheckEq(ringWorld.Burst(ringFx, ringBp), 300U, "Hollow ring burst emits 300 particles");
+    rq.Clear();
+    RenderParticleWorld(ringWorld, registry, rq, false);
+    Check(ringWorld.AllocatedVertexQuads() >= 4800U,
+          "Unresolved-texture hollow ring grows vertexScratch_ to cover 16 quads/particle");
+    CheckEq(ringWorld.DroppedQuads(), 0U, "Unresolved-texture hollow ring renders all 4,800 quads with 0 drops");
+  }
+  registry.ValidateInvariants();
+}
+
+void TestParallelThresholdAndSpriteSingleHash() {
+  // 1. Parallel vs serial bit-exact determinism above kParallelBlockThreshold (48 blocks = 12,288 particles).
+  ParticleWorld wSerial;
+  ParticleWorld wParallel;
+  wSerial.SetSeed(9001U);
+  wParallel.SetSeed(9001U);
+  EmitterLayerDef detLayer = EmitterLayerDef::MakeDefault();
+  detLayer.burstCount = 16384U;  // 64 blocks >= 48-block parallel threshold
+  detLayer.lifetime = {1.0F, 1.0F};
+  detLayer.speed = {40.0F, 120.0F};
+  detLayer.gravityY = 50.0F;
+  detLayer.drag = 0.75F;
+  const EffectId fxS = wSerial.Effects().UpsertEffect("det64", MakeSingleLayerEffect(detLayer));
+  const EffectId fxP = wParallel.Effects().UpsertEffect("det64", MakeSingleLayerEffect(detLayer));
+  BurstParams detBp{};
+  detBp.x = 640.0F;
+  detBp.y = 360.0F;
+  static_cast<void>(wSerial.Burst(fxS, detBp));
+  static_cast<void>(wParallel.Burst(fxP, detBp));
+
+  ThreadPool::SetForceSerial(true);
+  StepWithClocks(wSerial, 0.05F, 0.05F, &ThreadPool::Instance());
+  ThreadPool::SetForceSerial(false);
+  StepWithClocks(wParallel, 0.05F, 0.05F, &ThreadPool::Instance());
+
+  CheckEq(wSerial.ActiveParticleCount(), wParallel.ActiveParticleCount(),
+          "64-block parallel vs serial particle counts match");
+  bool allExact = (wSerial.ActiveBlockCount() == wParallel.ActiveBlockCount());
+  for (std::size_t b = 0U; allExact && b < wSerial.ActiveBlocks().size(); ++b) {
+    const std::uint16_t bs = wSerial.ActiveBlocks()[b];
+    const std::uint16_t bpIdx = wParallel.ActiveBlocks()[b];
+    const std::uint16_t cnt = wSerial.Headers()[bs].count;
+    if (cnt != wParallel.Headers()[bpIdx].count) {
+      allExact = false;
+      break;
+    }
+    for (std::uint16_t p = 0U; p < cnt; ++p) {
+      if (wSerial.Blocks2D()[bs].x[p] != wParallel.Blocks2D()[bpIdx].x[p] ||
+          wSerial.Blocks2D()[bs].y[p] != wParallel.Blocks2D()[bpIdx].y[p] ||
+          wSerial.Blocks2D()[bs].vx[p] != wParallel.Blocks2D()[bpIdx].vx[p] ||
+          wSerial.Blocks2D()[bs].vy[p] != wParallel.Blocks2D()[bpIdx].vy[p]) {
+        allExact = false;
+        break;
+      }
+    }
+  }
+  Check(allExact, "64-block parallel vs serial particle simulation is bit-exact identical");
+
+  // 2. Verify calibrated serial thresholds on trivial ECS systems and RenderSpriteSystem single-hash lookup.
+  Check(TransformSystem::kFlatSerialBelowEntities >= 32768U, "TransformSystem serial cutoff >= 32768");
+  Check(VelocityIntegrationSystem::kParallelSerialThreshold >= 32768U,
+        "VelocityIntegrationSystem serial cutoff >= 32768");
+  Check(AnimationSystem::kParallelSerialThreshold >= 32768U, "AnimationSystem serial cutoff >= 32768");
+  Check(RenderPrimitiveSystem::kParallelSerialThreshold >= 32768U, "RenderPrimitiveSystem serial cutoff >= 32768");
+  CheckEq(Registry::DefaultParallelSerialThreshold<VelocityIntegrationSystem>(),
+          VelocityIntegrationSystem::kParallelSerialThreshold,
+          "Registry picks up VelocityIntegrationSystem::kParallelSerialThreshold");
+  CheckEq(Registry::DefaultParallelSerialThreshold<AnimationSystem>(), AnimationSystem::kParallelSerialThreshold,
+          "Registry picks up AnimationSystem::kParallelSerialThreshold");
+  CheckEq(Registry::DefaultParallelSerialThreshold<RenderPrimitiveSystem>(),
+          RenderPrimitiveSystem::kParallelSerialThreshold,
+          "Registry picks up RenderPrimitiveSystem::kParallelSerialThreshold");
+
+  // Verify RenderSpriteSystem resolves texture changes cleanly across frames via Prepare() without double hashing.
+  SDL_Surface* surf = SDL_CreateSurface(32, 32, SDL_PIXELFORMAT_RGBA32);
+  SDL_Renderer* sdlRenderer = surf != nullptr ? SDL_CreateSoftwareRenderer(surf) : nullptr;
+  if (sdlRenderer != nullptr) {
+    Registry spriteReg;
+    SetupCameraAndConfig(spriteReg);
+    auto& am = spriteReg.Set<AssetManager>(AssetManager{});
+    auto& cache = spriteReg.Set<SpriteRenderCache>(SpriteRenderCache{});
+    auto& spriteRq = spriteReg.Set<RenderQueue>(RenderQueue(32U));
+    spriteReg.RegisterParallelSystem<GlobalTransformComponent, SpriteComponent>(RenderSpriteSystem());
+
+    SDL_Surface* sA = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface* sB = SDL_CreateSurface(16, 16, SDL_PIXELFORMAT_RGBA32);
+    SDL_Texture* rawA = SDL_CreateTextureFromSurface(sdlRenderer, sA);
+    SDL_Texture* rawB = SDL_CreateTextureFromSurface(sdlRenderer, sB);
+    SDL_DestroySurface(sA);
+    SDL_DestroySurface(sB);
+
+    const Entity e = spriteReg.CreateEntity();
+    GlobalTransformComponent xf{};
+    xf.position = {100.0F, 100.0F};
+    SpriteComponent sp{};
+    sp.assetId = "sprite_a";
+    sp.width = 8.0F;
+    sp.height = 8.0F;
+    spriteReg.AddComponent(e, xf);
+    spriteReg.AddComponent(e, sp);
+
+    const std::uint64_t texGen = am.TextureGeneration();
+    if (texGen != 0ULL) {
+      cache.Store(e, rawA, SDL_FRect{0, 0, 0, 0}, texGen, "sprite_a");
+      spriteReg.Update(1.0F / 60.0F);
+      CheckEq(spriteRq.Size(), std::size_t{1U}, "RenderSpriteSystem emits visible sprite");
+      CheckEq(spriteRq.begin()->payload.sprite.texture, rawA,
+              "RenderSpriteSystem operator() reads cached texture directly from Prepare()");
+
+      spriteReg.GetComponent<SpriteComponent>(e).assetId = "sprite_b";
+      cache.Store(e, rawB, SDL_FRect{2, 4, 0, 0}, texGen, "sprite_b");
+      spriteRq.Clear();
+      spriteReg.Update(1.0F / 60.0F);
+      CheckEq(spriteRq.begin()->payload.sprite.texture, rawB,
+              "RenderSpriteSystem picks up updated assetId texture and atlas offset cleanly");
+      Check(NearlyEqual(spriteRq.begin()->payload.sprite.srcRect.x, 2.0F) &&
+                NearlyEqual(spriteRq.begin()->payload.sprite.srcRect.y, 4.0F),
+            "RenderSpriteSystem applies cached atlasOffset");
+    }
+
+    SDL_DestroyTexture(rawA);
+    SDL_DestroyTexture(rawB);
+    SDL_DestroyRenderer(sdlRenderer);
+  }
+  if (surf != nullptr) {
+    SDL_DestroySurface(surf);
+  }
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(ParticleWorldV2Test) {
@@ -1391,5 +1654,7 @@ OCTARINE_TEST_SUITE(ParticleWorldV2Test) {
   TestHollowRingMaterialFallbackAndOverflow();
   TestHeight25DShadowLayerAndVisibilityCulling();
   TestBurstParamsSpeedScale();
+  TestLazyBlocksAndVertexScratchGrowth();
+  TestParallelThresholdAndSpriteSingleHash();
   return octarine::test::ReportSummary("ParticleWorldV2Test");
 }
