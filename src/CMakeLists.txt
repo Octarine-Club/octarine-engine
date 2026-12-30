@@ -197,6 +197,9 @@ target_link_libraries(octarine_renderer PUBLIC
 target_link_libraries(octarine_renderer PRIVATE
         nlohmann_json::nlohmann_json
 )
+if (APPLE)
+    target_link_libraries(octarine_renderer PUBLIC objc)
+endif ()
 
 # -----------------------------------------------------------------------------
 # octarine_systems — per-frame Update systems + event-driven systems.

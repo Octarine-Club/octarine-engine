@@ -19,6 +19,17 @@
 #include <string>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include <objc/message.h>
+#include <objc/runtime.h>
+
+#include <array>
+#include <unordered_map>
+#endif
+#endif
+
 #include "Components/ViewportInfo.h"
 #include "ECS/Registry.h"
 #include "Engine/EngineContext.h"
@@ -989,6 +1000,423 @@ void TestRendererMemoryReportProvider() {
   SDL_DestroySurface(surf2);
 }
 
+#if defined(__APPLE__) && TARGET_OS_OSX
+struct FakeMacWindowState {
+  id contentView = nullptr;
+};
+
+struct FakeMacViewState {
+  id layer = nullptr;
+  id subviews = nullptr;
+};
+
+struct FakeMacLayerState {
+  int callCount = 0;
+  bool lastValue = true;
+  bool supportsCompositing = true;
+};
+
+struct FakeMacObjcRegistry {
+  std::unordered_map<const void*, FakeMacWindowState*> windows;
+  std::unordered_map<const void*, FakeMacViewState*> views;
+  std::unordered_map<const void*, const std::vector<id>*> arrays;
+  std::unordered_map<const void*, FakeMacLayerState*> layers;
+};
+
+FakeMacObjcRegistry& GetFakeMacObjcRegistry() {
+  static FakeMacObjcRegistry registry{};
+  return registry;
+}
+
+id ObjcAllocInit(Class cls) {
+  using MsgSendClass = id (*)(Class, SEL);
+  using MsgSendId = id (*)(id, SEL);
+  id allocated = reinterpret_cast<MsgSendClass>(objc_msgSend)(cls, sel_registerName("alloc"));
+  if (allocated == nullptr) {
+    return nullptr;
+  }
+  return reinterpret_cast<MsgSendId>(objc_msgSend)(allocated, sel_registerName("init"));
+}
+
+struct ScopedObjcObject {
+  id obj = nullptr;
+  explicit ScopedObjcObject(id ptr) : obj(ptr) {}
+  ScopedObjcObject(const ScopedObjcObject&) = delete;
+  ScopedObjcObject& operator=(const ScopedObjcObject&) = delete;
+  ScopedObjcObject(ScopedObjcObject&&) = delete;
+  ScopedObjcObject& operator=(ScopedObjcObject&&) = delete;
+  ~ScopedObjcObject() {
+    if (obj != nullptr) {
+      using MsgSendVoid = void (*)(id, SEL);
+      reinterpret_cast<MsgSendVoid>(objc_msgSend)(obj, sel_registerName("release"));
+    }
+  }
+};
+
+id FakeWindowContentView(id self, SEL /*cmd*/) {
+  const auto& reg = GetFakeMacObjcRegistry().windows;
+  const auto it = reg.find(self);
+  return (it != reg.end() && it->second != nullptr) ? it->second->contentView : nullptr;
+}
+
+id FakeViewLayer(id self, SEL /*cmd*/) {
+  const auto& reg = GetFakeMacObjcRegistry().views;
+  const auto it = reg.find(self);
+  return (it != reg.end() && it->second != nullptr) ? it->second->layer : nullptr;
+}
+
+id FakeViewSubviews(id self, SEL /*cmd*/) {
+  const auto& reg = GetFakeMacObjcRegistry().views;
+  const auto it = reg.find(self);
+  return (it != reg.end() && it->second != nullptr) ? it->second->subviews : nullptr;
+}
+
+unsigned long FakeArrayCount(id self, SEL /*cmd*/) {
+  const auto& reg = GetFakeMacObjcRegistry().arrays;
+  const auto it = reg.find(self);
+  return (it != reg.end() && it->second != nullptr) ? static_cast<unsigned long>(it->second->size()) : 0UL;
+}
+
+id FakeArrayObjectAtIndex(id self, SEL /*cmd*/, const unsigned long index) {
+  const auto& reg = GetFakeMacObjcRegistry().arrays;
+  const auto it = reg.find(self);
+  if (it == reg.end() || it->second == nullptr || index >= it->second->size()) {
+    return nullptr;
+  }
+  return (*it->second)[index];
+}
+
+BOOL FakeLayerRespondsToSelector(id self, SEL /*cmd*/, SEL selector) {
+  const auto& reg = GetFakeMacObjcRegistry().layers;
+  const auto it = reg.find(self);
+  if (selector == sel_registerName("setAllowsDisplayCompositing:") && it != reg.end() && it->second != nullptr) {
+    return it->second->supportsCompositing ? YES : NO;
+  }
+  return class_respondsToSelector(object_getClass(self), selector) ? YES : NO;
+}
+
+void FakeLayerSetAllowsDisplayCompositing(id self, SEL /*cmd*/, const BOOL enabled) {
+  const auto& reg = GetFakeMacObjcRegistry().layers;
+  const auto it = reg.find(self);
+  if (it != reg.end() && it->second != nullptr) {
+    ++it->second->callCount;
+    it->second->lastValue = (enabled != NO);
+  }
+}
+
+struct FakeMacObjcClasses {
+  Class windowCls = nullptr;
+  Class viewCls = nullptr;
+  Class arrayCls = nullptr;
+  Class layerCls = nullptr;
+};
+
+struct ObjcMethodSpec {
+  const char* selector;
+  IMP impl;
+  const char* encoding;
+};
+
+Class EnsureFakeObjcSubclass(const char* name, Class superClass, const std::vector<ObjcMethodSpec>& methods) {
+  if (Class existing = objc_getClass(name); existing != nullptr) {
+    return existing;
+  }
+  if (superClass == nullptr) {
+    return nullptr;
+  }
+  Class cls = objc_allocateClassPair(superClass, name, 0);
+  if (cls == nullptr) {
+    return nullptr;
+  }
+  for (const auto& method : methods) {
+    class_addMethod(cls, sel_registerName(method.selector), method.impl, method.encoding);
+  }
+  objc_registerClassPair(cls);
+  return cls;
+}
+
+const char* ResolveObjcMethodEncoding(Class cls, const char* selector, const char* fallback) {
+  if (cls == nullptr) {
+    return fallback;
+  }
+  Method method = class_getInstanceMethod(cls, sel_registerName(selector));
+  return method != nullptr ? method_getTypeEncoding(method) : fallback;
+}
+
+FakeMacObjcClasses EnsureFakeMacObjcClasses() {
+  static const FakeMacObjcClasses classes = []() {
+    Class nsObject = objc_getClass("NSObject");
+    Class metalLayer = objc_getClass("CAMetalLayer");
+    const char* respondsEnc = ResolveObjcMethodEncoding(nsObject, "respondsToSelector:", "c@::");
+    const char* compositingEnc = ResolveObjcMethodEncoding(metalLayer, "setAllowsDisplayCompositing:", "v@:c");
+
+    FakeMacObjcClasses out{};
+    out.windowCls = EnsureFakeObjcSubclass("OctarineTestMacWindow", nsObject,
+                                           {{"contentView", reinterpret_cast<IMP>(FakeWindowContentView), "@@:"}});
+    out.viewCls = EnsureFakeObjcSubclass("OctarineTestMacView", nsObject,
+                                         {{"layer", reinterpret_cast<IMP>(FakeViewLayer), "@@:"},
+                                          {"subviews", reinterpret_cast<IMP>(FakeViewSubviews), "@@:"}});
+    out.arrayCls = EnsureFakeObjcSubclass("OctarineTestMacArray", nsObject,
+                                          {{"count", reinterpret_cast<IMP>(FakeArrayCount), "Q@:"},
+                                           {"objectAtIndex:", reinterpret_cast<IMP>(FakeArrayObjectAtIndex), "@@:Q"}});
+    out.layerCls = EnsureFakeObjcSubclass(
+        "OctarineTestMacMetalLayer", metalLayer,
+        {{"respondsToSelector:", reinterpret_cast<IMP>(FakeLayerRespondsToSelector), respondsEnc},
+         {"setAllowsDisplayCompositing:", reinterpret_cast<IMP>(FakeLayerSetAllowsDisplayCompositing),
+          compositingEnc}});
+    return out;
+  }();
+  return classes;
+}
+
+struct ScopedSdlVideoInit {
+  bool ownsVideoInit = false;
+  bool ready = false;
+
+  ScopedSdlVideoInit() {
+    if ((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) != 0U) {
+      ready = true;
+      return;
+    }
+    if (SDL_Init(SDL_INIT_VIDEO)) {
+      ownsVideoInit = true;
+      ready = true;
+    }
+  }
+  ScopedSdlVideoInit(const ScopedSdlVideoInit&) = delete;
+  ScopedSdlVideoInit& operator=(const ScopedSdlVideoInit&) = delete;
+  ScopedSdlVideoInit(ScopedSdlVideoInit&&) = delete;
+  ScopedSdlVideoInit& operator=(ScopedSdlVideoInit&&) = delete;
+  ~ScopedSdlVideoInit() {
+    if (ownsVideoInit) {
+      SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    }
+  }
+};
+
+struct ScopedTestAutoreleasePool {
+  id pool = nullptr;
+  ScopedTestAutoreleasePool() : pool(ObjcAllocInit(objc_getClass("NSAutoreleasePool"))) {}
+  ScopedTestAutoreleasePool(const ScopedTestAutoreleasePool&) = delete;
+  ScopedTestAutoreleasePool& operator=(const ScopedTestAutoreleasePool&) = delete;
+  ScopedTestAutoreleasePool(ScopedTestAutoreleasePool&&) = delete;
+  ScopedTestAutoreleasePool& operator=(ScopedTestAutoreleasePool&&) = delete;
+  ~ScopedTestAutoreleasePool() {
+    if (pool != nullptr) {
+      using MsgSendVoid = void (*)(id, SEL);
+      reinterpret_cast<MsgSendVoid>(objc_msgSend)(pool, sel_registerName("drain"));
+    }
+  }
+};
+
+struct ScopedCocoaWindowProperty {
+  SDL_PropertiesID props = 0;
+  void* originalWindow = nullptr;
+
+  explicit ScopedCocoaWindowProperty(const SDL_PropertiesID windowProps)
+      : props(windowProps),
+        originalWindow(SDL_GetPointerProperty(windowProps, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr)) {}
+  ScopedCocoaWindowProperty(const ScopedCocoaWindowProperty&) = delete;
+  ScopedCocoaWindowProperty& operator=(const ScopedCocoaWindowProperty&) = delete;
+  ScopedCocoaWindowProperty(ScopedCocoaWindowProperty&&) = delete;
+  ScopedCocoaWindowProperty& operator=(ScopedCocoaWindowProperty&&) = delete;
+  ~ScopedCocoaWindowProperty() {
+    if (props != 0) {
+      SDL_SetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, originalWindow);
+    }
+  }
+};
+
+struct MacMetalVSyncTestFixture {
+  // Member order guarantees reverse-order teardown: registryGuard -> ObjC objects -> stack state.
+  FakeMacWindowState winState{};
+  FakeMacViewState rootState{};
+  FakeMacViewState leafState{};
+  FakeMacViewState nonMetalState{};
+  FakeMacViewState containerState{};
+  FakeMacViewState metalViewState{};
+  FakeMacViewState cycleAState{};
+  FakeMacViewState cycleBState{};
+  FakeMacLayerState metalLayerState{};
+  std::vector<id> rootChildren{};
+  std::vector<id> nestedChildren{};
+  std::vector<id> cycleAChildren{};
+  std::vector<id> cycleBChildren{};
+
+  ScopedObjcObject fakeWindow;
+  ScopedObjcObject rootView;
+  ScopedObjcObject leafNoSubviews;
+  ScopedObjcObject nonMetalView;
+  ScopedObjcObject nonMetalLayer;
+  ScopedObjcObject childContainer;
+  ScopedObjcObject metalView;
+  ScopedObjcObject cycleViewA;
+  ScopedObjcObject cycleViewB;
+  ScopedObjcObject metalLayer;
+  ScopedObjcObject rootChildrenArr;
+  ScopedObjcObject childChildrenArr;
+  ScopedObjcObject cycleAChildrenArr;
+  ScopedObjcObject cycleBChildrenArr;
+
+  struct RegistryGuard {
+    MacMetalVSyncTestFixture* owner = nullptr;
+    ~RegistryGuard() {
+      if (owner == nullptr) return;
+      auto& reg = GetFakeMacObjcRegistry();
+      reg.windows.erase(owner->fakeWindow.obj);
+      reg.views.erase(owner->rootView.obj);
+      reg.views.erase(owner->leafNoSubviews.obj);
+      reg.views.erase(owner->nonMetalView.obj);
+      reg.views.erase(owner->childContainer.obj);
+      reg.views.erase(owner->metalView.obj);
+      reg.views.erase(owner->cycleViewA.obj);
+      reg.views.erase(owner->cycleViewB.obj);
+      reg.arrays.erase(owner->rootChildrenArr.obj);
+      reg.arrays.erase(owner->childChildrenArr.obj);
+      reg.arrays.erase(owner->cycleAChildrenArr.obj);
+      reg.arrays.erase(owner->cycleBChildrenArr.obj);
+      reg.layers.erase(owner->metalLayer.obj);
+    }
+  } registryGuard{this};
+
+  explicit MacMetalVSyncTestFixture(const FakeMacObjcClasses& classes)
+      : fakeWindow(ObjcAllocInit(classes.windowCls)),
+        rootView(ObjcAllocInit(classes.viewCls)),
+        leafNoSubviews(ObjcAllocInit(classes.viewCls)),
+        nonMetalView(ObjcAllocInit(classes.viewCls)),
+        nonMetalLayer(ObjcAllocInit(objc_getClass("NSObject"))),
+        childContainer(ObjcAllocInit(classes.viewCls)),
+        metalView(ObjcAllocInit(classes.viewCls)),
+        cycleViewA(ObjcAllocInit(classes.viewCls)),
+        cycleViewB(ObjcAllocInit(classes.viewCls)),
+        metalLayer(ObjcAllocInit(classes.layerCls)),
+        rootChildrenArr(ObjcAllocInit(classes.arrayCls)),
+        childChildrenArr(ObjcAllocInit(classes.arrayCls)),
+        cycleAChildrenArr(ObjcAllocInit(classes.arrayCls)),
+        cycleBChildrenArr(ObjcAllocInit(classes.arrayCls)) {}
+
+  [[nodiscard]] bool WireRegistry() {
+    const std::array<id, 14> objs = {
+        fakeWindow.obj,      rootView.obj,         leafNoSubviews.obj,    nonMetalView.obj,     nonMetalLayer.obj,
+        childContainer.obj,  metalView.obj,        cycleViewA.obj,        cycleViewB.obj,       metalLayer.obj,
+        rootChildrenArr.obj, childChildrenArr.obj, cycleAChildrenArr.obj, cycleBChildrenArr.obj};
+    for (id obj : objs) {
+      if (obj == nullptr) {
+        return false;
+      }
+    }
+    rootChildren = {leafNoSubviews.obj, nullptr, nonMetalView.obj, childContainer.obj};
+    nestedChildren = {metalView.obj};
+    cycleAChildren = {cycleViewB.obj};
+    cycleBChildren = {cycleViewA.obj};
+
+    nonMetalState.layer = nonMetalLayer.obj;
+    containerState.subviews = childChildrenArr.obj;
+    rootState.subviews = rootChildrenArr.obj;
+    cycleAState.subviews = cycleAChildrenArr.obj;
+    cycleBState.subviews = cycleBChildrenArr.obj;
+
+    auto& reg = GetFakeMacObjcRegistry();
+    reg.windows[fakeWindow.obj] = &winState;
+    reg.views[rootView.obj] = &rootState;
+    reg.views[leafNoSubviews.obj] = &leafState;
+    reg.views[nonMetalView.obj] = &nonMetalState;
+    reg.views[childContainer.obj] = &containerState;
+    reg.views[metalView.obj] = &metalViewState;
+    reg.views[cycleViewA.obj] = &cycleAState;
+    reg.views[cycleViewB.obj] = &cycleBState;
+    reg.arrays[rootChildrenArr.obj] = &rootChildren;
+    reg.arrays[childChildrenArr.obj] = &nestedChildren;
+    reg.arrays[cycleAChildrenArr.obj] = &cycleAChildren;
+    reg.arrays[cycleBChildrenArr.obj] = &cycleBChildren;
+    reg.layers[metalLayer.obj] = &metalLayerState;
+    return true;
+  }
+};
+
+void TestMacMetalLayerVSyncLookup() {
+  std::cout << "[macOS Metal VSync: nested CAMetalLayer view lookup and display compositing toggle]\n";
+  Renderer::ApplyVSync(nullptr, false);
+
+  const ScopedSdlVideoInit sdlVideo;
+  if (!sdlVideo.ready) {
+    std::cout << "[macOS Metal VSync: SKIPPED (SDL_INIT_VIDEO unavailable)]\n";
+    return;
+  }
+  SDL_Window* win = SDL_CreateWindow("OctarineMacMetalVSyncTest", 64, 64, SDL_WINDOW_HIDDEN);
+  SDL_Renderer* ren = (win != nullptr) ? SDL_CreateRenderer(win, "software") : nullptr;
+  Check(win != nullptr && ren != nullptr, "Created dummy window + software renderer for macOS VSync lookup test");
+  if (win == nullptr || ren == nullptr) {
+    if (ren != nullptr) SDL_DestroyRenderer(ren);
+    if (win != nullptr) SDL_DestroyWindow(win);
+    return;
+  }
+
+  const auto classes = EnsureFakeMacObjcClasses();
+  Check(classes.windowCls != nullptr && classes.viewCls != nullptr && classes.arrayCls != nullptr &&
+            classes.layerCls != nullptr,
+        "Registered fake Objective-C test classes and CAMetalLayer subclass");
+  if (classes.windowCls != nullptr && classes.viewCls != nullptr && classes.arrayCls != nullptr &&
+      classes.layerCls != nullptr) {
+    const ScopedTestAutoreleasePool autoreleasePool;
+    const SDL_PropertiesID props = SDL_GetWindowProperties(win);
+    const ScopedCocoaWindowProperty savedWindowProp(props);
+
+    // 1. No Cocoa window pointer set: safe no-op.
+    SDL_SetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
+    Renderer::ApplyVSync(ren, false);
+
+    MacMetalVSyncTestFixture fx(classes);
+    const bool wired = fx.WireRegistry();
+    Check(wired, "Allocated and registered fake Objective-C test hierarchy");
+    if (wired) {
+      SDL_SetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, fx.fakeWindow.obj);
+
+      // 2. Null contentView: safe no-op.
+      fx.winState.contentView = nullptr;
+      Renderer::ApplyVSync(ren, false);
+      CheckEq(fx.metalLayerState.callCount, 0, "Null contentView does not invoke setAllowsDisplayCompositing:");
+
+      // 3. View hierarchy without CAMetalLayer: walks subviews and leaves compositing untouched.
+      fx.winState.contentView = fx.rootView.obj;
+      fx.metalViewState.layer = nullptr;
+      Renderer::ApplyVSync(ren, false);
+      CheckEq(fx.metalLayerState.callCount, 0, "Hierarchy without CAMetalLayer leaves compositing untouched");
+
+      // 4. Direct CAMetalLayer on root contentView.
+      fx.rootState.layer = fx.metalLayer.obj;
+      Renderer::ApplyVSync(ren, false);
+      CheckEq(fx.metalLayerState.callCount, 1, "ApplyVSync(false) finds CAMetalLayer directly on root contentView");
+      Check(!fx.metalLayerState.lastValue, "Direct root CAMetalLayer disables display compositing");
+      fx.rootState.layer = nullptr;
+
+      // 5. Nested CAMetalLayer on child subview: ApplyVSync(false/true) toggles display compositing.
+      fx.metalViewState.layer = fx.metalLayer.obj;
+      Renderer::ApplyVSync(ren, true);
+      CheckEq(fx.metalLayerState.callCount, 2, "ApplyVSync(true) finds nested CAMetalLayer in child subview");
+      Check(fx.metalLayerState.lastValue, "ApplyVSync(true) re-enables CAMetalLayer display compositing");
+
+      Renderer::ApplyVSync(ren, false);
+      CheckEq(fx.metalLayerState.callCount, 3, "ApplyVSync(false) toggles nested CAMetalLayer off");
+      Check(!fx.metalLayerState.lastValue, "ApplyVSync(false) disables nested CAMetalLayer display compositing");
+
+      // 6. Layer reporting respondsToSelector: == NO skips setAllowsDisplayCompositing:.
+      fx.metalLayerState.supportsCompositing = false;
+      Renderer::ApplyVSync(ren, true);
+      CheckEq(fx.metalLayerState.callCount, 3, "respondsToSelector: == NO skips setAllowsDisplayCompositing:");
+
+      // 7. Cyclic subview graph terminates cleanly via bounded visit cap.
+      fx.winState.contentView = fx.cycleViewA.obj;
+      Renderer::ApplyVSync(ren, false);
+      CheckEq(fx.metalLayerState.callCount, 3, "Cyclic subview graph terminates cleanly without hanging");
+    }
+  }
+
+  SDL_DestroyRenderer(ren);
+  SDL_DestroyWindow(win);
+}
+#endif
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(GpuPerfToolingTest) {
@@ -1002,6 +1430,9 @@ OCTARINE_TEST_SUITE(GpuPerfToolingTest) {
   TestRendererPingPongAndRtSwitches();
   TestHiDpiExpandClampedTargetSizing();
   TestRendererMemoryReportProvider();
+#if defined(__APPLE__) && TARGET_OS_OSX
+  TestMacMetalLayerVSyncLookup();
+#endif
 #ifndef OCTARINE_SHIPPED
   TestLiveOffscreenGpuRenderer();
 #endif

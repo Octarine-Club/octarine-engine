@@ -190,7 +190,7 @@ class Renderer {
   void Present(SDL_Renderer* sdlRenderer) const;
 
   // Applies VSync state to the SDL renderer and configures platform-specific swapchain properties
-  // (such as CAMetalLayer direct-display compositing on macOS).
+  // (such as CAMetalLayer direct-display compositing on macOS). Must be called on the main thread.
   static void ApplyVSync(SDL_Renderer* sdlRenderer, bool enabled);
 
   // Convenience forwarding helper to configure per-layer Y-sorting on a RenderQueue.
