@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "Audio/AudioTrackCache.h"
+#include "BenchCommon.h"
 #include "Components/AudioListenerComponent.h"
 #include "Components/AudioSinkComponent.h"
 #include "Components/AudioSourceComponent.h"
@@ -22,7 +23,7 @@
 // Synthetic audio bench. Measures per-emitter cost of SpatialAudioSystem and DopplerSystem
 // at steady state: emitters in range, geometry / velocity unchanged frame-over-frame, so
 // the lastGain / lastPan / lastRatio dedup guards on AudioSinkComponent skip every MIX_Set*
-// call. What we're left with is the math + pointer load + sentinel compare — the dominant
+// call. What we're left with is the math + pointer load + sentinel compare - the dominant
 // cost when nothing is changing, which is the realistic 99% case.
 //
 // Transition-cost benches (in/out culling) are out of scope here; they'd profile SDL_mixer's
@@ -43,9 +44,9 @@ struct AudioBenchEnv {
 
   ~AudioBenchEnv() {
     for (MIX_Track* t : tracks_) {
-      if (t) MIX_DestroyTrack(t);
+      if (t != nullptr) MIX_DestroyTrack(t);
     }
-    if (mixer_) MIX_DestroyMixer(mixer_);
+    if (mixer_ != nullptr) MIX_DestroyMixer(mixer_);
     MIX_Quit();
     SDL_Quit();
   }
@@ -57,7 +58,7 @@ struct AudioBenchEnv {
 
   MIX_Track* AcquireTrack() {
     MIX_Track* t = MIX_CreateTrack(mixer_);
-    if (t) tracks_.push_back(t);
+    if (t != nullptr) tracks_.push_back(t);
     return t;
   }
 
@@ -77,9 +78,9 @@ struct BenchScene {
 };
 
 // Place N emitters in a square grid centered on the listener at (0,0). Spacing is sized
-// so every emitter sits inside the 1000-unit maxDistance — i.e. on the attenuation +
+// so every emitter sits inside the 1000-unit maxDistance - i.e. on the attenuation +
 // pan branch, the more expensive code path, rather than the early-out beyond maxDist.
-void BuildSceneCommon(BenchScene& scene, AudioBenchEnv& env, int n, bool withRigidBody) {
+void BuildSceneCommon(BenchScene& scene, AudioBenchEnv& env, const int n, const bool withRigidBody) {
   AudioListenerCache cache{};
   cache.valid = true;
   cache.position = glm::vec2(0.0f, 0.0f);
@@ -104,7 +105,7 @@ void BuildSceneCommon(BenchScene& scene, AudioBenchEnv& env, int n, bool withRig
       const float x = (static_cast<float>(col) - static_cast<float>(side) / 2.0f) * spacing;
       const float y = (static_cast<float>(row) - static_cast<float>(side) / 2.0f) * spacing;
 
-      Entity e = scene.registry.CreateEntity();
+      const Entity e = scene.registry.CreateEntity();
       scene.registry.AddComponent(e, GlobalTransformComponent{glm::vec2(x, y), glm::vec2(1.0f, 1.0f), 0.0});
       scene.registry.AddComponent(
           e, AudioSourceComponent("synthetic", 0.8f, 1.0f, true, false, false, true, 50.0f, 1000.0f, true));
@@ -124,17 +125,16 @@ void BuildSceneCommon(BenchScene& scene, AudioBenchEnv& env, int n, bool withRig
       scene.registry
           .CreateQuery<GlobalTransformComponent, RigidBodyComponent, AudioSourceComponent, AudioSinkComponent>();
 }
-}  // namespace
-
-static void BM_SpatialAudio_SteadyState(benchmark::State& state) {
+void BM_SpatialAudio_SteadyState(benchmark::State& state) {
   AudioBenchEnv env;
   if (!env.valid()) {
     state.SkipWithError("SDL3_mixer dummy-driver init failed");
     return;
   }
 
+  const auto n = static_cast<int>(state.range(0));
   BenchScene scene;
-  BuildSceneCommon(scene, env, static_cast<int>(state.range(0)), /*withRigidBody=*/false);
+  BuildSceneCommon(scene, env, n, /*withRigidBody=*/false);
   SpatialAudioSystem system;
   const ContextFacade ctx(&scene.registry, 0.016f, nullptr, nullptr);
 
@@ -143,24 +143,33 @@ static void BM_SpatialAudio_SteadyState(benchmark::State& state) {
   scene.spatialQuery->ForEach([&](const Entity e, const GlobalTransformComponent& tf, AudioSourceComponent& src,
                                   AudioSinkComponent& sink) { system(ctx, e, tf, src, sink); });
 
+  bench::AllocScope allocScope;
+  bench::HwCounterScope hwScope(static_cast<double>(n));
+
   for (auto _ : state) {
     scene.spatialQuery->ForEach([&](const Entity e, const GlobalTransformComponent& tf, AudioSourceComponent& src,
                                     AudioSinkComponent& sink) { system(ctx, e, tf, src, sink); });
   }
-  state.SetItemsProcessed(static_cast<int64_t>(state.iterations()) * state.range(0));
+
+  allocScope.Stop();
+  hwScope.Stop();
+  bench::ReportPerEntity(state, static_cast<double>(n));
+  allocScope.Report(state);
+  hwScope.Report(state);
 }
 
 BENCHMARK(BM_SpatialAudio_SteadyState)->Name("Misc/Audio/SpatialSteadyState")->Range(8, 1024);
 
-static void BM_Doppler_SteadyState(benchmark::State& state) {
+void BM_Doppler_SteadyState(benchmark::State& state) {
   AudioBenchEnv env;
   if (!env.valid()) {
     state.SkipWithError("SDL3_mixer dummy-driver init failed");
     return;
   }
 
+  const auto n = static_cast<int>(state.range(0));
   BenchScene scene;
-  BuildSceneCommon(scene, env, static_cast<int>(state.range(0)), /*withRigidBody=*/true);
+  BuildSceneCommon(scene, env, n, /*withRigidBody=*/true);
   DopplerSystem system;
   const ContextFacade ctx(&scene.registry, 0.016f, nullptr, nullptr);
 
@@ -168,12 +177,22 @@ static void BM_Doppler_SteadyState(benchmark::State& state) {
                                   AudioSourceComponent& src,
                                   AudioSinkComponent& sink) { system(ctx, e, tf, rb, src, sink); });
 
+  bench::AllocScope allocScope;
+  bench::HwCounterScope hwScope(static_cast<double>(n));
+
   for (auto _ : state) {
     scene.dopplerQuery->ForEach([&](const Entity e, const GlobalTransformComponent& tf, const RigidBodyComponent& rb,
                                     AudioSourceComponent& src,
                                     AudioSinkComponent& sink) { system(ctx, e, tf, rb, src, sink); });
   }
-  state.SetItemsProcessed(static_cast<int64_t>(state.iterations()) * state.range(0));
+
+  allocScope.Stop();
+  hwScope.Stop();
+  bench::ReportPerEntity(state, static_cast<double>(n));
+  allocScope.Report(state);
+  hwScope.Report(state);
 }
 
 BENCHMARK(BM_Doppler_SteadyState)->Name("Misc/Audio/DopplerSteadyState")->Range(8, 1024);
+
+}  // namespace

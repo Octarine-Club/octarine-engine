@@ -2086,6 +2086,9 @@ function get_max_frame_dt() end
 ---@return integer
 function get_memory_usage() end
 
+---@return integer
+function get_monotonic_ns() end
+
 ---@return boolean
 function get_mute_in_background() end
 
@@ -2849,6 +2852,18 @@ function particles.spawn(id_or_name, x, y, opts) end
 ---@return boolean
 function particles.update_attractor(handle, x, y, opts) end
 
+
+---@return string
+function perf_lua_dump_summary() end
+
+---@return boolean
+function perf_lua_is_active() end
+
+---@param name string
+function perf_scope_begin(name) end
+
+---@param name? string
+function perf_scope_end(name) end
 
 ---@class pivot_component
 ---@field value vec2

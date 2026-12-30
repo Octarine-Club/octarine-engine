@@ -74,6 +74,13 @@ struct ConsumedPropMask {
   }
 };
 
+struct TilemapMemoryEstimate {
+  std::size_t parsedCacheBytes = 0U;
+  std::size_t activeAndVariantMeshBytes = 0U;
+
+  [[nodiscard]] std::size_t TotalBytes() const noexcept { return parsedCacheBytes + activeAndVariantMeshBytes; }
+};
+
 }  // namespace octarine::tilemap
 
 class TilemapSystem {
@@ -196,6 +203,8 @@ class TilemapSystem {
   }
   [[nodiscard]] const octarine::tilemap::TilemapData& GetTilemapData() const noexcept { return project_data_; }
   [[nodiscard]] const octarine::tilemap::TilemapData& GetProjectData() const noexcept { return project_data_; }
+  // Pull-based estimated memory split between parsed_cache_ and active/variant tilemap meshes.
+  [[nodiscard]] octarine::tilemap::TilemapMemoryEstimate GetEstimatedMemoryBytes() const;
 
   void SetShowChunkBounds(const bool show) noexcept { show_chunk_bounds_ = show; }
   [[nodiscard]] bool GetShowChunkBounds() const noexcept { return show_chunk_bounds_; }

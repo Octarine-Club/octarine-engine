@@ -24,6 +24,7 @@
 #include "Game/Game.h"
 #include "Game/GameConfig.h"
 #include "General/Logger.h"
+#include "General/LuaGcConfig.h"
 #include "General/Rect.h"
 #include "Lua/Bindings/RegisterAllBindings.h"
 #include "Lua/HotReload/ScriptHotReload.h"
@@ -172,7 +173,7 @@ void InstallCoreSingletons(Registry& registry, EngineContext& context, const int
     lua_State* L = lua->lua_state();
     lua_pushlightuserdata(L, &assetManager);
     lua_setfield(L, LUA_REGISTRYINDEX, "octarine_assets");
-    lua_gc(L, LUA_GCGEN);
+    octarine::ConfigureLuaGcFromEnv(L);
   }
 }
 

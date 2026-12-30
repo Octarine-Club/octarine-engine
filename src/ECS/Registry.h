@@ -212,13 +212,20 @@ class Registry {
 
   // Opt-in wall-clock timing of each system inside Update(). Exists in every build type (unlike
   // the PROFILE_* macros, which compile out outside player-profile) so headless benchmarks and
-  // agent tooling can attribute frame time per system. Off by default: one branch per system.
+  // agent tooling can attribute frame time per system. Off by default: one branch per phase.
   void SetSystemTimingEnabled(bool enabled);
   [[nodiscard]] bool IsSystemTimingEnabled() const { return system_timing_enabled_; }
-  // Last Update()'s duration per system, indexed by SystemId. Empty until timing is enabled.
+  // Resets per-frame accumulated system/flush timings and simulation step count once at frame
+  // start. One-branch no-op when system timing is disabled.
+  void BeginFrameSystemTimings();
+  // Accumulated frame duration per system, indexed by SystemId. Empty until timing is enabled.
+  // Accumulates across multiple simulation substeps within one frame and zeroes on 0-step frames
+  // when BeginFrameSystemTimings() is called at frame start.
   [[nodiscard]] const std::vector<std::uint64_t>& GetLastSystemTimingsNs() const { return system_timings_ns_; }
-  // Last Update()'s duration of the end-of-frame blam/despawn flush.
+  // Accumulated frame duration of blam/despawn flushes across simulation substeps and presentation.
   [[nodiscard]] std::uint64_t GetLastFlushTimingNs() const { return flush_timing_ns_; }
+  // Number of UpdateSimulation() substeps executed since the last BeginFrameSystemTimings() call.
+  [[nodiscard]] std::uint32_t GetLastFrameSimSteps() const noexcept { return last_frame_sim_steps_; }
   [[nodiscard]] std::size_t GetSystemCount() const { return systems_.size(); }
   [[nodiscard]] const std::string& GetSystemName(const SystemId id) const { return systems_[id].GetName(); }
 
@@ -784,8 +791,8 @@ class Registry {
   void RebuildExecutionOrder();
   void EnsureExecutionOrder();
 
-  void UpdatePhase(const std::vector<SystemId>& order, float deltaTime, bool resetFlushTiming);
-  void UpdatePhaseTimed(const std::vector<SystemId>& order, bool resetFlushTiming);
+  void UpdatePhase(const std::vector<SystemId>& order, float deltaTime, bool isSimulation);
+  void UpdatePhaseTimed(const std::vector<SystemId>& order);
   void FlushPendingDestruction();
   void FlushDespawns(const std::vector<Entity>& despawns);
 
@@ -809,6 +816,7 @@ class Registry {
   bool system_order_dirty_ = false;
   bool is_paused_ = false;
   bool system_timing_enabled_ = false;
+  std::uint32_t last_frame_sim_steps_{0};
   std::vector<std::uint64_t> system_timings_ns_;
   std::uint64_t flush_timing_ns_{0};
   std::vector<std::any> singleton_components_;

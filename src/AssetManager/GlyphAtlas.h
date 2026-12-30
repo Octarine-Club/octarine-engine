@@ -46,6 +46,14 @@ class GlyphAtlas {
   [[nodiscard]] int AtlasWidth() const { return atlas_width_; }
   [[nodiscard]] int AtlasHeight() const { return atlas_height_; }
   [[nodiscard]] std::size_t Size() const { return glyphs_.size(); }
+  [[nodiscard]] std::size_t GetEstimatedMemoryBytes() const noexcept {
+    // libstdc++ gives an empty std::unordered_map bucket_count() == 1 pointing to an inline
+    // single-bucket member (zero heap allocation); skip map overhead when empty.
+    const std::size_t glyphBytes = glyphs_.empty() ? 0U
+                                                   : (glyphs_.size() * sizeof(std::pair<const std::uint32_t, Glyph>)) +
+                                                         (glyphs_.bucket_count() * sizeof(void*));
+    return pixels_.capacity() + glyphBytes;
+  }
 
  private:
   std::vector<std::uint8_t> pixels_;

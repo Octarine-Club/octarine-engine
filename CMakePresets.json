@@ -85,6 +85,20 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "OCTARINE_ENABLE_PROFILING": "OFF",
+        "OCTARINE_WITH_IMGUI": "OFF",
+        "OCTARINE_DISALLOW_ALLOC_TRACKING": "ON"
+      }
+    },
+    {
+      "name": "player-perf",
+      "inherits": "base",
+      "displayName": "Perf",
+      "description": "Optimized Release (-O3) player with line-table debug symbols, frame pointers, and no stripping for external CPU profiling (sample/xctrace/perf). No ImGui or intrusive profiling instrumentation.",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "OCTARINE_GENERATE_SYMBOLS": "ON",
+        "OCTARINE_FRAME_POINTERS": "ON",
+        "OCTARINE_ENABLE_PROFILING": "OFF",
         "OCTARINE_WITH_IMGUI": "OFF"
       }
     },
@@ -136,6 +150,7 @@
     { "name": "clang-fuzz", "configurePreset": "clang-fuzz" },
     { "name": "clang-fuzz-cov", "configurePreset": "clang-fuzz-cov" },
     { "name": "player-release", "configurePreset": "player-release" },
+    { "name": "player-perf", "configurePreset": "player-perf" },
     { "name": "player-profile", "configurePreset": "player-profile" },
     { "name": "ship-release", "configurePreset": "ship-release" },
     { "name": "ship-mac-universal", "configurePreset": "ship-mac-universal" }

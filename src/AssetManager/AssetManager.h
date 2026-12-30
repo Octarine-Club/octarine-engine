@@ -151,6 +151,9 @@ class AssetManager {
   [[nodiscard]] const std::map<std::string, SDL_Texture*>& GetTextures() const { return texture_store_.All(); }
   [[nodiscard]] const std::map<std::string, TTF_Font*>& GetFonts() const { return font_store_.All(); }
   [[nodiscard]] const std::map<std::string, MIX_Audio*>& GetAudioClips() const { return audio_store_.All(); }
+  [[nodiscard]] const TextureStore& GetTextureStore() const noexcept { return texture_store_; }
+  [[nodiscard]] const FontStore& GetFontStore() const noexcept { return font_store_; }
+  [[nodiscard]] const AudioClipStore& GetAudioClipStore() const noexcept { return audio_store_; }
 
   // Open a read-only SDL_IOStream over `fullPath`. Tries the wired AssetPak first (lookup by
   // project-relative key) and falls back to SDL_IOFromFile for dev builds + bootstrap projects

@@ -2,9 +2,12 @@
 
 #include <SDL3/SDL.h>
 
+#include <cmath>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -14,6 +17,42 @@
 
 class MaterialRegistry;
 class Registry;
+
+#if !defined(OCTARINE_SHIPPED) || defined(OCTARINE_PROFILING)
+// Per-frame live renderer and GPU counter snapshot (populated only when OCTARINE_PROFILING is defined).
+struct RenderFrameStats {
+  std::uint64_t sdlDrawGeometry = 0;
+  std::uint64_t sdlDrawTexture = 0;
+  std::uint64_t sdlDrawLines = 0;
+  std::uint64_t maxVertsSplits = 0;
+  std::uint64_t rtSwitches = 0;
+  std::uint64_t rtClears = 0;
+  std::uint64_t fullscreenPasses = 0;
+  std::uint64_t gpuStateBinds = 0;
+  std::uint64_t gpuStateRebuilds = 0;
+  std::uint64_t uboUploads = 0;
+  std::uint64_t uboUploadBytes = 0;
+  std::uint64_t textTexCreates = 0;
+  std::uint64_t textTexBytes = 0;
+  std::uint64_t estimatedOverdrawX100 = 0;
+  double coveredPixels = 0.0;
+
+  void Reset() noexcept { *this = RenderFrameStats{}; }
+
+  [[nodiscard]] static std::uint64_t ComputeEstimatedOverdrawX100(const double coveredPixelArea, const int targetWidth,
+                                                                  const int targetHeight) noexcept {
+    if (coveredPixelArea <= 0.0 || targetWidth <= 0 || targetHeight <= 0) {
+      return 0U;
+    }
+    const double screenArea = static_cast<double>(targetWidth) * static_cast<double>(targetHeight);
+    const double ratioX100 = (coveredPixelArea / screenArea) * 100.0;
+    if (!std::isfinite(ratioX100) || ratioX100 <= 0.0) {
+      return 0U;
+    }
+    return static_cast<std::uint64_t>(std::llround(ratioX100));
+  }
+};
+#endif
 
 // Owns the off-screen scene target the game renders into each frame, plus SDL_RenderTarget
 // switching and presentation. Game::Render orchestrates the frame sequence (BeginScene, DrawQueue,
@@ -86,6 +125,39 @@ class Renderer {
 
   // Composite: blit the full scene texture into the window backbuffer.
   void CompositeSceneToWindow(SDL_Renderer* sdlRenderer, const SDL_FRect* destRect = nullptr) const;
+
+#ifndef OCTARINE_SHIPPED
+  // Windowless offscreen GPU composite: when a post-process material (e.g. access_composite) is active
+  // and not ablated, renders scene_texture_ into post_scene_texture_ with that material without binding
+  // a swapchain backbuffer. Returns true when post_scene_texture_ was rendered, false when skipped.
+  bool CompositeSceneOffscreen(SDL_Renderer* sdlRenderer) const;
+
+  struct PostProcessAblationFlags {
+    bool disableBloom = false;
+    bool disableWorldPost = false;
+    bool disableAccessPost = false;
+  };
+
+  // Pure env parsing helpers for OCTARINE_DISABLE_BLOOM, OCTARINE_DISABLE_WORLD_POST,
+  // and OCTARINE_DISABLE_ACCESS_POST (stripped completely in OCTARINE_SHIPPED).
+  [[nodiscard]] static bool ParseAblationEnvFlag(std::string_view value) noexcept;
+  [[nodiscard]] static PostProcessAblationFlags ParsePostProcessAblations(
+      std::string_view disableBloomEnv, std::string_view disableWorldPostEnv,
+      std::string_view disableAccessPostEnv) noexcept;
+  [[nodiscard]] static PostProcessAblationFlags GetPostProcessAblations() noexcept;
+  static void SetPostProcessAblationsOverrideForTest(std::optional<PostProcessAblationFlags> overrideFlags) noexcept;
+#endif
+
+#ifdef OCTARINE_PROFILING
+  void ResetFrameStats() const noexcept { frame_stats_.Reset(); }
+  void FinalizeFrameStats() const noexcept {
+    frame_stats_.estimatedOverdrawX100 =
+        RenderFrameStats::ComputeEstimatedOverdrawX100(frame_stats_.coveredPixels, target_width_, target_height_);
+  }
+  [[nodiscard]] const RenderFrameStats& GetFrameStats() const noexcept { return frame_stats_; }
+  [[nodiscard]] static bool IsGpuSyncPassesEnabled() noexcept;
+  static void SetGpuSyncPassesOverrideForTest(std::optional<bool> overrideEnabled) noexcept;
+#endif
 
   // Computes the destination rectangle inside the window backbuffer (`windowW` x `windowH`)
   // for compositing the logical scene texture (`sceneW` x `sceneH`) under `mode`.
@@ -175,4 +247,7 @@ class Renderer {
   int target_height_ = 0;
   float render_scale_x_ = 1.0F;
   float render_scale_y_ = 1.0F;
+#ifdef OCTARINE_PROFILING
+  mutable RenderFrameStats frame_stats_{};
+#endif
 };

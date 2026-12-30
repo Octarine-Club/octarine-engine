@@ -69,6 +69,7 @@ FontStore::~FontStore() { Clear(); }
 
 TTF_Font* FontStore::Add(const std::string& id, SDL_IOStream* io, const float fontSize, const std::string& basePath,
                          const IoOpener& openIO) {
+  const Sint64 ioSize = (io != nullptr) ? SDL_GetIOSize(io) : -1;
   TTF_Font* font = TTF_OpenFontIO(io, true, fontSize);  // closes the stream
   if (!font) {
     Logger::Error("Failed to load font " + id + ": " + std::string(SDL_GetError()));
@@ -85,6 +86,7 @@ TTF_Font* FontStore::Add(const std::string& id, SDL_IOStream* io, const float fo
   } else {
     fonts_.emplace(id, font);
   }
+  font_source_bytes_[id] = ioSize > 0 ? static_cast<std::size_t>(ioSize) : 0U;
   base_sizes_[id] = fontSize;
   glyph_atlases_.erase(id);
   ReattachBaseFallbacks(id);
@@ -243,6 +245,7 @@ bool FontStore::Remove(const std::string& id) {
   DetachFontFromAllFallbacks(it->second);
   TTF_CloseFont(it->second);
   fonts_.erase(it);
+  font_source_bytes_.erase(id);
   base_sizes_.erase(id);
   glyph_atlases_.erase(id);
   fallback_ids_.erase(id);
@@ -277,9 +280,33 @@ void FontStore::Clear() {
     TTF_CloseFont(font);
   }
   fonts_.clear();
+  font_source_bytes_.clear();
   base_sizes_.clear();
   fallback_ids_.clear();
+  glyph_atlases_.clear();
   ++generation_;
+}
+
+std::size_t FontStore::GetGlyphAtlasMemoryBytes() const noexcept {
+  std::size_t totalBytes = 0U;
+  for (const auto& [id, atlas] : glyph_atlases_) {
+    if (atlas != nullptr) {
+      totalBytes += atlas->GetEstimatedMemoryBytes();
+    }
+  }
+  return totalBytes;
+}
+
+std::size_t FontStore::GetEstimatedMemoryBytes() const noexcept {
+  // Include loaded TTF source buffer bytes, resident GlyphAtlas CPU pixel buffers and glyph maps,
+  // plus lightweight bookkeeping per scaled font handle.
+  constexpr std::size_t kEstimatedScaledHandleBytes = 4096U;
+  std::size_t totalBytes = GetGlyphAtlasMemoryBytes();
+  for (const auto& [id, bytes] : font_source_bytes_) {
+    totalBytes += bytes;
+  }
+  totalBytes += scaled_fonts_.size() * kEstimatedScaledHandleBytes;
+  return totalBytes;
 }
 
 bool FontStore::WouldCreateFallbackCycle(const std::string& baseFontId, const std::string& fallbackFontId) const {

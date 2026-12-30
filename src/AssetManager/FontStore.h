@@ -60,6 +60,9 @@ class FontStore {
 
   [[nodiscard]] std::uint64_t Generation() const noexcept { return generation_; }
   [[nodiscard]] const std::map<std::string, TTF_Font*>& All() const { return fonts_; }
+  // Pull-based estimated resident font + glyph-atlas memory in bytes.
+  [[nodiscard]] std::size_t GetEstimatedMemoryBytes() const noexcept;
+  [[nodiscard]] std::size_t GetGlyphAtlasMemoryBytes() const noexcept;
 
  private:
   using ScaledKey = std::pair<std::string, int>;
@@ -80,6 +83,7 @@ class FontStore {
   void EvictOldestScaledFont() const;
 
   std::map<std::string, TTF_Font*> fonts_;
+  std::map<std::string, std::size_t> font_source_bytes_{};
   std::map<std::string, float> base_sizes_{};
   std::map<std::string, std::vector<std::string>> fallback_ids_{};
   mutable std::list<ScaledKey> scaled_lru_{};

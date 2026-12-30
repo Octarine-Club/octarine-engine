@@ -22,6 +22,18 @@ class SaveStore;
 struct UserSettings;
 }  // namespace octarine
 
+struct RenderTimingSnapshot {
+  double sortMs = 0.0;
+  double drawMs = 0.0;
+  double totalMs = 0.0;
+
+  void Reset() noexcept {
+    sortMs = 0.0;
+    drawMs = 0.0;
+    totalMs = 0.0;
+  }
+};
+
 struct EngineContext {
   SDL_Renderer* sdlRenderer = nullptr;
   SDL_Window* sdlWindow = nullptr;
@@ -33,6 +45,7 @@ struct EngineContext {
   octarine::UserSettings* userSettings = nullptr;
   octarine::SaveStore* saveStore = nullptr;
   const PerformanceStats* perfStats = nullptr;
+  RenderTimingSnapshot renderTiming{};
   float sceneRenderScale = 1.0F;
   float sceneRenderScaleX = 1.0F;
   float sceneRenderScaleY = 1.0F;

@@ -22,14 +22,6 @@ inline size_t PlatformGetSize(void*) { return 0; }
 inline size_t PlatformGetAlignedSize(void*, size_t) { return 0; }
 #endif
 
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define OCTARINE_HAS_SANITIZER 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
-#define OCTARINE_HAS_SANITIZER 1
-#endif
-#endif
-
 #if !defined(OCTARINE_HAS_SANITIZER)
 static std::atomic<bool> g_trackAllocations{false};
 static std::atomic<int64_t> g_allocCount{0};

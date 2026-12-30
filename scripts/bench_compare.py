@@ -30,16 +30,19 @@ KEY_COUNTERS = [
     "allocs", "alloc_bytes", "lua_allocs", "lua_alloc_bytes", "lua_gc_kb",
     "chunks", "chunk_kb", "chunk_fill_pct", "active_fill_pct",
     "draw_batches", "keys_per_batch", "vertices", "tex_switches", "blend_switches",
-    "ipc", "inst_per_entity", "cycles_per_entity", "bw_gbps",
-    "max_entities", "entities", "archetypes", "emitted", "sort_us", "flush_us"
+    "ipc", "inst_per_entity", "cycles_per_entity",
+    "l1d_miss_per_entity", "llc_miss_per_entity", "branch_miss_per_entity",
+    "l1d_miss_per_iter", "llc_miss_per_iter", "branch_miss_per_iter",
+    "bw_gbps",
+    "max_entities", "entities", "archetypes", "emitted", "sort_us", "flush_us",
 ]
 HIGHER_IS_BETTER = {
     "max_entities", "items_per_second", "chunk_fill_pct", "active_fill_pct",
-    "keys_per_batch", "ipc", "bw_gbps"
+    "keys_per_batch", "ipc", "bw_gbps",
 }
 INFORMATIONAL = {
     "entities", "archetypes", "emitted", "probes", "churn_per_frame",
-    "chunk_kb", "vertices", "sort_us", "flush_us"
+    "chunk_kb", "vertices", "sort_us", "flush_us",
 }
 
 
@@ -60,11 +63,12 @@ def load(path: str) -> tuple["OrderedDict[str, dict]", "OrderedDict[str, dict]"]
 
         if agg == "BigO" or raw_name.endswith("_BigO"):
             family = raw_name[:-5] if raw_name.endswith("_BigO") else name
+            unit_ns = TIME_TO_NS.get(b.get("time_unit", "ns"), 1.0)
             big_o_rows.setdefault(family, {})["big_o"] = b.get("big_o", "O(N)")
             if "cpu_coefficient" in b:
-                big_o_rows[family]["cpu_coefficient"] = float(b["cpu_coefficient"])
+                big_o_rows[family]["cpu_coefficient"] = float(b["cpu_coefficient"]) * unit_ns
             if "real_coefficient" in b:
-                big_o_rows[family]["real_coefficient"] = float(b["real_coefficient"])
+                big_o_rows[family]["real_coefficient"] = float(b["real_coefficient"]) * unit_ns
             continue
 
         if agg == "RMS" or raw_name.endswith("_RMS"):
@@ -87,9 +91,11 @@ def load(path: str) -> tuple["OrderedDict[str, dict]", "OrderedDict[str, dict]"]
 def _normalise(b: dict) -> dict:
     unit = TIME_TO_NS.get(b.get("time_unit", "ns"), 1.0)
     out = {"real_ns": float(b.get("real_time", 0.0)) * unit, "label": b.get("label", "")}
-    skip = {"name", "run_name", "run_type", "repetitions", "repetition_index", "threads", "iterations",
-            "real_time", "cpu_time", "time_unit", "family_index", "per_family_instance_index",
-            "aggregate_name", "aggregate_unit", "label", "error_occurred", "error_message"}
+    skip = {
+        "name", "run_name", "run_type", "repetitions", "repetition_index", "threads", "iterations",
+        "real_time", "cpu_time", "time_unit", "family_index", "per_family_instance_index",
+        "aggregate_name", "aggregate_unit", "label", "error_occurred", "error_message",
+    }
     for k, v in b.items():
         if k not in skip and isinstance(v, (int, float)):
             out[k] = float(v)
@@ -112,7 +118,7 @@ def fmt_time(ns: float) -> str:
     if ans >= 1e6:
         return f"{ns / 1e6:.2f} ms"
     if ans >= 1e3:
-        return f"{ns / 1e3:.1f} µs"
+        return f"{ns / 1e3:.1f} us"
     if ans >= 100:
         return f"{ns:.0f} ns"
     if ans >= 10:
@@ -150,9 +156,11 @@ def fmt_counter(key: str, v: float) -> str:
     if key.endswith("_ms"):
         return f"{v:.2f} ms"
     if key.endswith("_us"):
-        return f"{v:.1f} µs"
-    if key in ("allocs", "lua_allocs", "draw_batches", "chunks", "entities", "max_entities", "vertices",
-               "tex_switches", "blend_switches"):
+        return f"{v:.1f} us"
+    if key in (
+        "allocs", "lua_allocs", "draw_batches", "chunks", "entities", "max_entities", "vertices",
+        "tex_switches", "blend_switches",
+    ):
         return f"{int(round(v))}"
     if key in ("ipc", "bw_gbps"):
         return f"{v:.2f}"
@@ -164,11 +172,14 @@ def tier(name: str) -> str:
 
 
 def system_breakdown(row: dict, top: int = 6) -> str:
-    sys_rows = sorted(((k[4:-3], v) for k, v in row.items() if k.startswith("sys_") and k.endswith("_us")),
-                      key=lambda kv: kv[1], reverse=True)
+    sys_rows = sorted(
+        ((k[4:-3], v) for k, v in row.items() if k.startswith("sys_") and k.endswith("_us")),
+        key=lambda kv: kv[1],
+        reverse=True,
+    )
     if not sys_rows:
         return ""
-    return ", ".join(f"{name} {v:.0f}µs" for name, v in sys_rows[:top] if v >= 0.5)
+    return ", ".join(f"{name} {v:.0f}us" for name, v in sys_rows[:top] if v >= 0.5)
 
 
 def summary(rows: "OrderedDict[str, dict]", big_o_rows: "OrderedDict[str, dict] | None" = None) -> str:
@@ -197,9 +208,9 @@ def summary(rows: "OrderedDict[str, dict]", big_o_rows: "OrderedDict[str, dict] 
         lines.append("|---|---|---|---|")
         for fam, bo in big_o_rows.items():
             comp = bo.get("big_o", "O(N)")
-            rms = f"{bo.get('rms', 0.0) * 100.0:.1f}%" if "rms" in bo else "—"
+            rms = f"{bo.get('rms', 0.0) * 100.0:.1f}%" if "rms" in bo else "-"
             coeff = bo.get("real_coefficient") if bo.get("real_coefficient") is not None else bo.get("cpu_coefficient")
-            coeff_str = fmt_time(coeff) if coeff is not None else "—"
+            coeff_str = fmt_time(coeff) if coeff is not None else "-"
             lines.append(f"| `{fam}` | `{comp}` | {rms} | {coeff_str} |")
 
     return "\n".join(lines)
@@ -209,28 +220,65 @@ COMPARE_METRICS = [
     ("time", "real_ns"),
     ("allocs", "allocs"),
     ("alloc_bytes", "alloc_bytes"),
+    ("lua_allocs", "lua_allocs"),
+    ("lua_alloc_bytes", "lua_alloc_bytes"),
+    ("lua_gc_kb", "lua_gc_kb"),
     ("p95_ms", "p95_ms"),
+    ("p99_ms", "p99_ms"),
+    ("max_ms", "max_ms"),
+    ("over60_pct", "over60_pct"),
     ("jitter_p95_ms", "jitter_p95_ms"),
     ("chunk_fill_pct", "chunk_fill_pct"),
     ("draw_batches", "draw_batches"),
+    ("ipc", "ipc"),
+    ("l1d_miss_per_entity", "l1d_miss_per_entity"),
+    ("llc_miss_per_entity", "llc_miss_per_entity"),
+    ("branch_miss_per_entity", "branch_miss_per_entity"),
+    ("l1d_miss_per_iter", "l1d_miss_per_iter"),
+    ("llc_miss_per_iter", "llc_miss_per_iter"),
+    ("branch_miss_per_iter", "branch_miss_per_iter"),
     ("max_entities", "max_entities"),
 ]
 
+# Dynamic per-system breakdown counters matched in compare() in addition to COMPARE_METRICS.
+COMPARE_SYS_PREFIX = "sys_"
+COMPARE_SYS_SUFFIX = "_us"
+COMPARE_SYS_MIN_US = 1.0
+
+
+def _row_compare_metrics(cur: dict, base: dict) -> list[tuple[str, str]]:
+    metrics = list(COMPARE_METRICS)
+    sys_keys = sorted(
+        (
+            k
+            for k in cur
+            if k.startswith(COMPARE_SYS_PREFIX)
+            and k.endswith(COMPARE_SYS_SUFFIX)
+            and k in base
+            and (cur[k] >= COMPARE_SYS_MIN_US or base[k] >= COMPARE_SYS_MIN_US)
+        ),
+        key=lambda k: max(base[k], cur[k]),
+        reverse=True,
+    )
+    for key in sys_keys:
+        metrics.append((key, key))
+    return metrics
+
 
 def compare(current: "OrderedDict[str, dict]", baseline: "OrderedDict[str, dict]", threshold: float):
-    lines = ["| Benchmark | Metric | Baseline | Current | Δ | |", "|---|---|---|---|---|---|"]
+    lines = ["| Benchmark | Metric | Baseline | Current | Delta | |", "|---|---|---|---|---|---|"]
     regressions = []
     improvements = 0
     for name, cur in current.items():
         base = baseline.get(name)
         if base is None:
-            lines.append(f"| `{name}` | time | — | {fmt_time(cur['real_ns'])} | new | |")
+            lines.append(f"| `{name}` | time | - | {fmt_time(cur['real_ns'])} | new | |")
             continue
-        for label, key in COMPARE_METRICS:
+        for label, key in _row_compare_metrics(cur, base):
             if key not in cur or key not in base:
                 continue
             b, c = base[key], cur[key]
-            if key == "allocs":
+            if key in ("allocs", "lua_allocs"):
                 if b == 0 and c == 0:
                     continue
                 if b == 0 and c > 0:
@@ -240,6 +288,21 @@ def compare(current: "OrderedDict[str, dict]", baseline: "OrderedDict[str, dict]
                 if b > 0 and c == 0:
                     improvements += 1
                     lines.append(f"| `{name}` | {label} | {int(round(b))} | 0 | -100.0% | 🟢 |")
+                    continue
+            if key == "over60_pct":
+                if b == 0 and c == 0:
+                    continue
+                if b == 0 and c > 0:
+                    flag = "🔴" if c >= threshold else ""
+                    if c >= threshold:
+                        regressions.append((name, label, c))
+                    lines.append(f"| `{name}` | {label} | 0.0% | {c:.1f}% | +{c:.1f}pp | {flag} |")
+                    continue
+                if b > 0 and c == 0:
+                    flag = "🟢" if b >= threshold else ""
+                    if b >= threshold:
+                        improvements += 1
+                    lines.append(f"| `{name}` | {label} | {b:.1f}% | 0.0% | -{b:.1f}pp | {flag} |")
                     continue
             if b == 0:
                 continue
@@ -255,11 +318,13 @@ def compare(current: "OrderedDict[str, dict]", baseline: "OrderedDict[str, dict]
                     regressions.append((name, label, delta))
             elif abs(delta) >= threshold and noisy:
                 flag = "〰️ noisy"
-            fmt_fn = fmt_time if key == "real_ns" else (lambda v: fmt_counter(key, v))
+            fmt_fn = fmt_time if key == "real_ns" else (lambda v, k=key: fmt_counter(k, v))
             lines.append(f"| `{name}` | {label} | {fmt_fn(b)} | {fmt_fn(c)} | {delta:+.1f}% | {flag} |")
     missing = [n for n in baseline if n not in current]
-    head = [f"**{len(regressions)} regression(s), {improvements} improvement(s)** "
-            f"beyond ±{threshold:.0f}% (rows with cv above the threshold are marked noisy, not flagged)."]
+    head = [
+        f"**{len(regressions)} regression(s), {improvements} improvement(s)** "
+        f"beyond +/-{threshold:.0f}% (rows with cv above the threshold are marked noisy, not flagged)."
+    ]
     if regressions:
         worst = sorted(regressions, key=lambda r: -abs(r[2]))[:10]
         head.append("\nWorst regressions:\n" + "\n".join(f"- `{n}` {m} {d:+.1f}%" for n, m, d in worst))

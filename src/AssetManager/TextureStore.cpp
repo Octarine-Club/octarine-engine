@@ -86,3 +86,52 @@ void TextureStore::Clear() {
   explicit_scale_ids_.clear();
   ++generation_;
 }
+
+namespace {
+
+[[nodiscard]] std::size_t ResolveTextureBytesPerPixel(const SDL_PropertiesID props) noexcept {
+  constexpr std::size_t kDefaultBytesPerPixel = 4U;
+  const Sint64 fmtVal = SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_FORMAT_NUMBER, 0);
+  if (fmtVal <= 0) {
+    return kDefaultBytesPerPixel;
+  }
+  const std::size_t fmtBpp = SDL_BYTESPERPIXEL(static_cast<SDL_PixelFormat>(fmtVal));
+  return fmtBpp > 0U ? fmtBpp : kDefaultBytesPerPixel;
+}
+
+[[nodiscard]] std::size_t EstimateSingleTextureBytes(SDL_Texture* texture) noexcept {
+  if (texture == nullptr) {
+    return 0U;
+  }
+  std::size_t width = 0U;
+  std::size_t height = 0U;
+  std::size_t bpp = 4U;
+  if (const SDL_PropertiesID props = SDL_GetTextureProperties(texture); props != 0U) {
+    const Sint64 propW = SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_WIDTH_NUMBER, 0);
+    const Sint64 propH = SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_HEIGHT_NUMBER, 0);
+    if (propW > 0 && propH > 0) {
+      width = static_cast<std::size_t>(propW);
+      height = static_cast<std::size_t>(propH);
+    }
+    bpp = ResolveTextureBytesPerPixel(props);
+  }
+  if (width == 0U || height == 0U) {
+    float fw = 0.0F;
+    float fh = 0.0F;
+    if (SDL_GetTextureSize(texture, &fw, &fh) && fw > 0.0F && fh > 0.0F) {
+      width = static_cast<std::size_t>(fw);
+      height = static_cast<std::size_t>(fh);
+    }
+  }
+  return width * height * bpp;
+}
+
+}  // namespace
+
+std::size_t TextureStore::GetEstimatedMemoryBytes() const noexcept {
+  std::size_t totalBytes = 0U;
+  for (const auto& [id, texture] : textures_) {
+    totalBytes += EstimateSingleTextureBytes(texture);
+  }
+  return totalBytes;
+}

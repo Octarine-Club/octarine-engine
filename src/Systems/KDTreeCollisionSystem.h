@@ -960,6 +960,9 @@ class KDTreeCollisionSystem {
 
   static void ComputeAsyncCollisions(std::vector<Box>& boxes,
                                      std::vector<std::pair<Entity, Entity>>& intersectingPairs) {
+    // ProfilingAccumulator is thread_local and AggregateProfilingSession saves/restores any
+    // enclosing thread-local session, so async collision workers never race with or wipe
+    // main-thread accumulators (and synchronous collision preserves outer main-thread sums).
     AGGREGATE_PROFILE_SESSION("Async Box Creation");
     if (boxes.empty()) return;
 

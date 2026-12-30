@@ -112,11 +112,28 @@ void Registry::SetSystemTimingEnabled(const bool enabled) {
   if (!enabled) {
     system_timings_ns_.clear();
     flush_timing_ns_ = 0;
+    last_frame_sim_steps_ = 0;
+  } else if (system_timings_ns_.size() != systems_.size()) {
+    system_timings_ns_.resize(systems_.size(), 0);
   }
+}
+
+void Registry::BeginFrameSystemTimings() {
+  if (!system_timing_enabled_) {
+    return;
+  }
+  if (system_timings_ns_.size() != systems_.size()) {
+    system_timings_ns_.assign(systems_.size(), 0);
+  } else {
+    std::ranges::fill(system_timings_ns_, 0);
+  }
+  flush_timing_ns_ = 0;
+  last_frame_sim_steps_ = 0;
 }
 
 void Registry::Update(const float deltaTime) {
   PROFILE_NAMED_SCOPE("Registry::Update (total)");
+  BeginFrameSystemTimings();
   UpdateSimulation(deltaTime);
   UpdatePresentation(deltaTime);
 }
@@ -124,26 +141,22 @@ void Registry::Update(const float deltaTime) {
 void Registry::UpdateSimulation(const float simDt) {
   PROFILE_NAMED_SCOPE("Registry::UpdateSimulation");
   EnsureExecutionOrder();
-  UpdatePhase(simulation_execution_order_, simDt, /*resetFlushTiming=*/true);
+  UpdatePhase(simulation_execution_order_, simDt, /*isSimulation=*/true);
 }
 
 void Registry::UpdatePresentation(const float frameDt) {
   PROFILE_NAMED_SCOPE("Registry::UpdatePresentation");
   EnsureExecutionOrder();
-  UpdatePhase(presentation_execution_order_, frameDt, /*resetFlushTiming=*/false);
+  UpdatePhase(presentation_execution_order_, frameDt, /*isSimulation=*/false);
 }
 
-void Registry::UpdatePhase(const std::vector<SystemId>& order, const float deltaTime, const bool resetFlushTiming) {
+void Registry::UpdatePhase(const std::vector<SystemId>& order, const float deltaTime, const bool isSimulation) {
   delta_time_ = deltaTime;
-  if (order.empty()) {
-    if (resetFlushTiming) {
-      flush_timing_ns_ = 0;
-    }
-    FlushPendingDestruction();
-    return;
-  }
   if (system_timing_enabled_) {
-    UpdatePhaseTimed(order, resetFlushTiming);
+    if (isSimulation) {
+      ++last_frame_sim_steps_;
+    }
+    UpdatePhaseTimed(order);
     return;
   }
   for (const SystemId id : order) {
@@ -156,22 +169,31 @@ void Registry::UpdatePhase(const std::vector<SystemId>& order, const float delta
   FlushPendingDestruction();
 }
 
-void Registry::UpdatePhaseTimed(const std::vector<SystemId>& order, const bool resetFlushTiming) {
+void Registry::UpdatePhaseTimed(const std::vector<SystemId>& order) {
   using Clock = std::chrono::steady_clock;
   if (system_timings_ns_.size() != systems_.size()) {
-    system_timings_ns_.assign(systems_.size(), 0);
+    system_timings_ns_.resize(systems_.size(), 0);
   }
   for (const SystemId id : order) {
+#ifdef OCTARINE_PROFILING
+    ACCUMULATE_PROFILE_SCOPE(systems_[id].GetName());
+    PROFILE_NAMED_SCOPE(systems_[id].GetName());
+#endif
     const auto start = Clock::now();
     systems_[id].Update(*this);
-    system_timings_ns_[id] =
+    const auto elapsedNs =
         static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+    if (system_timing_enabled_ && id < system_timings_ns_.size()) {
+      system_timings_ns_[id] += elapsedNs;
+    }
   }
   const auto flushStart = Clock::now();
   FlushPendingDestruction();
   const auto flushNs = static_cast<std::uint64_t>(
       std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - flushStart).count());
-  flush_timing_ns_ = resetFlushTiming ? flushNs : (flush_timing_ns_ + flushNs);
+  if (system_timing_enabled_) {
+    flush_timing_ns_ += flushNs;
+  }
 }
 
 void Registry::FlushPendingDestruction() {

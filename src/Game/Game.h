@@ -131,10 +131,20 @@ class Game : public LuaBindingContext {
   // Dev-only: opt into the DevListenServer. port=0 leaves the server stopped; >0 binds on
   // 127.0.0.1:<port>. Called by Main from --dev-listen and stripped from shipped binaries.
   void SetDevListen(int port) { dev_listen_port_ = port; }
+  // Dev-only: render using a real hardware SDL_GPUDevice + windowless offscreen SDL_Renderer
+  // (SDL_CreateGPURenderer(device, nullptr)) of target pixel size width x height (0 = project default).
+  void SetGpuOffscreen(bool enabled, int width = 0, int height = 0) noexcept {
+    gpu_offscreen_ = enabled;
+    gpu_offscreen_width_ = width;
+    gpu_offscreen_height_ = height;
+  }
+  [[nodiscard]] bool IsGpuOffscreen() const noexcept { return gpu_offscreen_; }
   void SetUiPreviewOptions(const UiPreviewCliOptions& cliOpts);
   void SetUiPreviewOptions(const std::string& file, const std::string& mockScript, int width, int height,
                            const std::string& capturePath, const std::string& auditJsonPath);
   [[nodiscard]] bool CaptureFrameToFile(const std::string& path) override;
+#else
+  [[nodiscard]] bool IsGpuOffscreen() const noexcept { return false; }
 #endif
 
   [[nodiscard]] SDL_Renderer* GetRenderer() const override { return runtime_.SdlRenderer(); }
@@ -184,6 +194,9 @@ class Game : public LuaBindingContext {
   // Size + create the window and the off-screen scene target. Returns false (→ Initialize aborts)
   // on window or render-target creation failure.
   [[nodiscard]] bool CreateWindowAndScene(bool projectLoaded);
+#ifndef OCTARINE_SHIPPED
+  [[nodiscard]] bool CreateOffscreenGpuScene(bool projectLoaded, GameConfig& gameConfig);
+#endif
   void InstallDiagnosticsForSession(const std::string& saveDataPath, const GameConfig& gameConfig);
   void ApplyRuntimeOverrides(GameConfig& gameConfig) const;
   void ReleaseRendererAndRegistryResources();
@@ -215,6 +228,8 @@ class Game : public LuaBindingContext {
   octarine::InstanceLock instance_lock_;
 #ifndef OCTARINE_SHIPPED
   int dev_listen_port_ = 0;
+  int gpu_offscreen_width_ = 0;
+  int gpu_offscreen_height_ = 0;
   std::string ui_preview_file_{};
   std::string ui_preview_mock_{};
   std::string ui_preview_preset_{};
@@ -226,6 +241,7 @@ class Game : public LuaBindingContext {
   std::string ui_preview_resolutions_csv_{};
   std::string ui_preview_presets_csv_{};
   float ui_preview_min_font_px_ = 0.0F;
+  bool gpu_offscreen_ = false;
   bool ui_preview_pseudo_loc_ = false;
 #endif
   int bake_validation_failures_ = 0;

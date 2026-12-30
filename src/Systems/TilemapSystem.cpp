@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <limits>
+#include <unordered_set>
 
 #include "AssetManager/AssetManager.h"
 #include "Components/CameraComponents.h"
@@ -1323,6 +1324,70 @@ void TilemapSystem::ClearMaterials() noexcept {
       layer.materialId = 0U;
     }
   });
+}
+
+namespace {
+
+[[nodiscard]] std::size_t EstimateChunkTemplateBytes(
+    const octarine::tilemap::ChunkTemplate& tmpl,
+    std::unordered_set<const octarine::tilemap::TileLayerGeometry*>& seenGeom) {
+  std::size_t bytes = sizeof(octarine::tilemap::ChunkTemplate);
+  bytes += tmpl.staticLayers.capacity() * sizeof(octarine::tilemap::TileLayerMesh);
+  for (const auto& layer : tmpl.staticLayers) {
+    if (const auto* geom = layer.GeometryIdentity(); geom != nullptr && seenGeom.insert(geom).second) {
+      bytes += sizeof(octarine::tilemap::TileLayerGeometry);
+      bytes += layer.Vertices().capacity() * sizeof(SDL_Vertex);
+      bytes += layer.Indices().capacity() * sizeof(int);
+    }
+  }
+  bytes += tmpl.ysortTiles.capacity() * sizeof(octarine::tilemap::YSortTileCmd);
+  bytes += tmpl.propSpawns.capacity() * sizeof(octarine::tilemap::PropSpawnDesc);
+  return bytes;
+}
+
+[[nodiscard]] std::size_t EstimateTilemapDataBytes(
+    const octarine::tilemap::TilemapData& data,
+    std::unordered_set<const octarine::tilemap::TileLayerGeometry*>& seenGeom) {
+  std::size_t bytes = 0U;
+  for (const auto& tmpl : data.templates) {
+    bytes += EstimateChunkTemplateBytes(tmpl, seenGeom);
+  }
+  for (const auto& pal : data.paletteTemplates) {
+    bytes += EstimateChunkTemplateBytes(pal, seenGeom);
+  }
+  for (const auto& [_, variants] : data.templateVariants) {
+    for (const auto& var : variants) {
+      bytes += EstimateChunkTemplateBytes(var, seenGeom);
+    }
+  }
+  bytes += EstimateChunkTemplateBytes(data.borderTemplate, seenGeom);
+  return bytes;
+}
+
+}  // namespace
+
+octarine::tilemap::TilemapMemoryEstimate TilemapSystem::GetEstimatedMemoryBytes() const {
+  octarine::tilemap::TilemapMemoryEstimate est{};
+  std::unordered_set<const octarine::tilemap::TileLayerGeometry*> seenGeom;
+
+  if (is_loaded_) {
+    est.activeAndVariantMeshBytes += EstimateTilemapDataBytes(project_data_, seenGeom);
+  }
+  for (const auto& [_, chunk] : active_chunks_) {
+    est.activeAndVariantMeshBytes += sizeof(octarine::tilemap::ActiveChunk);
+    est.activeAndVariantMeshBytes += chunk.layerScreenVertices.capacity() * sizeof(std::vector<SDL_Vertex>);
+    for (const auto& verts : chunk.layerScreenVertices) {
+      est.activeAndVariantMeshBytes += verts.capacity() * sizeof(SDL_Vertex);
+    }
+    est.activeAndVariantMeshBytes += chunk.spawnedProps.capacity() * sizeof(Entity);
+  }
+
+  for (const auto& entry : parsed_cache_) {
+    est.parsedCacheBytes += sizeof(ParsedCacheEntry);
+    est.parsedCacheBytes += EstimateTilemapDataBytes(entry.data, seenGeom);
+  }
+
+  return est;
 }
 
 void TilemapRenderSystem::operator()(const ContextFacade& ctx) const {

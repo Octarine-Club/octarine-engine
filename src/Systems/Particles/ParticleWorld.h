@@ -315,6 +315,8 @@ class ParticleWorld {
   [[nodiscard]] double LastSimUs() const noexcept { return lastSimUs_; }
   [[nodiscard]] double LastRenderUs() const noexcept { return lastRenderUs_; }
   [[nodiscard]] std::uint32_t LastBatchCount() const noexcept { return lastBatchCount_; }
+  // Pull-based estimated heap capacity in bytes across particle SoA blocks, vertex scratch, and pools.
+  [[nodiscard]] std::size_t GetEstimatedMemoryBytes() const noexcept;
   void ResetTelemetryCounters() noexcept;
 
   // Shared immutable 15,000-quad (90,000-int) relative index buffer reused across all batches.

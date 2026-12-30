@@ -145,7 +145,16 @@ class TextRenderCache {
         content_cache_(std::move(other.content_cache_)),
         retired_textures_(std::move(other.retired_textures_)),
         last_clear_gen_(other.last_clear_gen_),
-        sweep_counter_(other.sweep_counter_) {}
+#ifdef OCTARINE_PROFILING
+        frame_tex_creates_(other.frame_tex_creates_),
+        frame_tex_bytes_(other.frame_tex_bytes_),
+#endif
+        sweep_counter_(other.sweep_counter_) {
+#ifdef OCTARINE_PROFILING
+    other.frame_tex_creates_ = 0U;
+    other.frame_tex_bytes_ = 0U;
+#endif
+  }
 
   TextRenderCache& operator=(TextRenderCache&& other) noexcept {
     if (this != &other) {
@@ -155,6 +164,10 @@ class TextRenderCache {
       content_cache_ = std::move(other.content_cache_);
       retired_textures_ = std::move(other.retired_textures_);
       last_clear_gen_ = other.last_clear_gen_;
+#ifdef OCTARINE_PROFILING
+      frame_tex_creates_ = std::exchange(other.frame_tex_creates_, 0U);
+      frame_tex_bytes_ = std::exchange(other.frame_tex_bytes_, 0U);
+#endif
       sweep_counter_ = other.sweep_counter_;
     }
     return *this;
@@ -229,6 +242,20 @@ class TextRenderCache {
 
   [[nodiscard]] std::size_t RetiredTextureCount() const noexcept { return retired_textures_.size(); }
   [[nodiscard]] std::size_t ContentCacheSize() const noexcept { return content_lru_.size(); }
+#ifdef OCTARINE_PROFILING
+  void RecordTexCreate(const float texW, const float texH) noexcept {
+    ++frame_tex_creates_;
+    const auto w = (texW > 0.0F) ? static_cast<std::uint64_t>(std::llround(texW)) : 0U;
+    const auto h = (texH > 0.0F) ? static_cast<std::uint64_t>(std::llround(texH)) : 0U;
+    frame_tex_bytes_ += w * h * 4U;
+  }
+  void ResetFrameStats() noexcept {
+    frame_tex_creates_ = 0U;
+    frame_tex_bytes_ = 0U;
+  }
+  [[nodiscard]] std::uint64_t FrameTexCreates() const noexcept { return frame_tex_creates_; }
+  [[nodiscard]] std::uint64_t FrameTexBytes() const noexcept { return frame_tex_bytes_; }
+#endif
 
   std::unordered_map<std::uint64_t, TextCacheEntry> text_cache_{};
   std::list<ContentNode> content_lru_{};
@@ -236,6 +263,10 @@ class TextRenderCache {
       content_cache_{};
   std::vector<SDL_Texture*> retired_textures_{};
   std::uint64_t last_clear_gen_ = 0;
+#ifdef OCTARINE_PROFILING
+  std::uint64_t frame_tex_creates_ = 0;
+  std::uint64_t frame_tex_bytes_ = 0;
+#endif
   std::uint32_t sweep_counter_ = 0;
 
  private:
@@ -569,6 +600,9 @@ class RenderTextSystem {
       if (!shared) {
         return cache.text_cache_.end();
       }
+#ifdef OCTARINE_PROFILING
+      cache.RecordTexCreate(shared->texW, shared->texH);
+#endif
       if (cache.content_lru_.size() >= TextRenderCache::kMaxContentCacheEntries) {
         cache.EvictOldestContent();
       }

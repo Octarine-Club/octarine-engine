@@ -14,6 +14,8 @@
 
 namespace {
 
+constexpr double kTilesPer3x3Frame = 9.0 * (1024.0 + 256.0 + 64.0);
+
 // Builds a synthetic 32x32-tile (512x512px) LDtk JSON level with dense Ground_Base + Ground_Overlay
 // static meshes, 64 Y-sorted prop tiles, and a bordered/patterned Collisions IntGrid.
 std::string BuildDenseBenchLdtkJson() {
@@ -82,25 +84,35 @@ void SetupBenchTilemap(Registry& registry, TilemapSystem& sys) {
   sys.LoadFromJsonString(registry, json, opts);
 }
 
-}  // namespace
-
-static void BM_TilemapRenderTick3x3(benchmark::State& state) {
+void BM_TilemapRenderTick3x3(benchmark::State& state) {
   Registry registry;
   TilemapSystem sys;
   SetupBenchTilemap(registry, sys);
   auto& rq = registry.Get<RenderQueue>();
+
+  // Warm-up tick populates snapped vertex caches and render queue scratch.
+  rq.Clear();
+  sys.Tick(&registry);
+
+  bench::AllocScope allocScope;
+  bench::HwCounterScope hwScope(kTilesPer3x3Frame);
 
   for (auto _ : state) {
     rq.Clear();
     sys.Tick(&registry);
     benchmark::DoNotOptimize(rq.Size());
   }
+
+  allocScope.Stop();
+  hwScope.Stop();
   // 9 active chunks * (1024 base + 256 overlay + 64 ysort) = 12,096 tiles processed per frame.
-  bench::ReportPerEntity(state, 9.0 * (1024 + 256 + 64));
+  bench::ReportPerEntity(state, kTilesPer3x3Frame);
+  allocScope.Report(state);
+  hwScope.Report(state);
 }
 BENCHMARK(BM_TilemapRenderTick3x3)->Name("Sys/Tilemap/RenderTick3x3");
 
-static void BM_TilemapRenderTick3x3Expand(benchmark::State& state) {
+void BM_TilemapRenderTick3x3Expand(benchmark::State& state) {
   Registry registry;
   TilemapSystem sys;
   SetupBenchTilemap(registry, sys);
@@ -116,20 +128,89 @@ static void BM_TilemapRenderTick3x3Expand(benchmark::State& state) {
   cam.viewport = octarine::Rect{-240.13F, -150.49F, 1314.0F / cam.zoom, 720.0F / cam.zoom};
   auto& rq = registry.Get<RenderQueue>();
 
+  rq.Clear();
+  sys.Tick(&registry);
+
+  bench::AllocScope allocScope;
+  bench::HwCounterScope hwScope(kTilesPer3x3Frame);
+
   for (auto _ : state) {
     rq.Clear();
     sys.Tick(&registry);
     benchmark::DoNotOptimize(rq.Size());
   }
-  bench::ReportPerEntity(state, 9.0 * (1024 + 256 + 64));
+
+  allocScope.Stop();
+  hwScope.Stop();
+  bench::ReportPerEntity(state, kTilesPer3x3Frame);
+  allocScope.Report(state);
+  hwScope.Report(state);
 }
 BENCHMARK(BM_TilemapRenderTick3x3Expand)->Name("Sys/Tilemap/RenderTick3x3Expand");
 
-static void BM_TilemapIsSolidAtBatch(benchmark::State& state) {
+// Moving camera scrolls continuously across 512x512px chunk boundaries under Expand scaling,
+// forcing UpdateActiveWindow chunk churn (load/unload) and full per-frame static vertex re-snapping.
+void BM_TilemapCameraScrollChunkChurn(benchmark::State& state) {
+  Registry registry;
+  TilemapSystem sys;
+  SetupBenchTilemap(registry, sys);
+
+  auto& cfg = registry.Get<GameConfig>();
+  cfg.windowWidth = 1314;
+  cfg.windowHeight = 720;
+  auto& ctx = registry.Set<EngineContext>(EngineContext{});
+  ctx.sceneRenderScaleX = 1920.0F / 1314.0F;
+  ctx.sceneRenderScaleY = 1052.0F / 720.0F;
+  ctx.sceneRenderScale = std::max(ctx.sceneRenderScaleX, ctx.sceneRenderScaleY);
+
+  auto& cam = registry.Get<CameraComponent>();
+  cam.zoom = 0.911875F;
+  const float viewW = 1314.0F / cam.zoom;
+  const float viewH = 720.0F / cam.zoom;
+  cam.viewport = octarine::Rect{0.0F, 0.0F, viewW, viewH};
+  auto& rq = registry.Get<RenderQueue>();
+
+  rq.Clear();
+  sys.Tick(&registry);
+
+  bench::AllocScope allocScope;
+  bench::HwCounterScope hwScope(kTilesPer3x3Frame);
+
+  double camPosX = 0.0;
+  double camPosY = 0.0;
+  for (auto _ : state) {
+    // 128px X / 64px Y per frame crosses a 512px chunk edge every 4 frames and invalidates
+    // snapped vertices on every active chunk every frame.
+    camPosX += 128.0;
+    camPosY += 64.0;
+    if (camPosX > 1.0e6) {
+      camPosX = 0.0;
+      camPosY = 0.0;
+    }
+    cam.viewport.x = static_cast<float>(camPosX);
+    cam.viewport.y = static_cast<float>(camPosY);
+    rq.Clear();
+    sys.Tick(&registry);
+    benchmark::DoNotOptimize(rq.Size());
+  }
+
+  allocScope.Stop();
+  hwScope.Stop();
+  state.counters["active_chunks"] = static_cast<double>(sys.GetActiveChunkCount());
+  bench::ReportPerEntity(state, kTilesPer3x3Frame);
+  allocScope.Report(state);
+  hwScope.Report(state);
+}
+BENCHMARK(BM_TilemapCameraScrollChunkChurn)->Name("Sys/Tilemap/CameraScrollChunkChurn");
+
+void BM_TilemapIsSolidAtBatch(benchmark::State& state) {
   const auto n = static_cast<int>(state.range(0));
   Registry registry;
   TilemapSystem sys;
   SetupBenchTilemap(registry, sys);
+
+  bench::AllocScope allocScope;
+  bench::HwCounterScope hwScope(static_cast<double>(n));
 
   for (auto _ : state) {
     int solidHits = 0;
@@ -140,15 +221,23 @@ static void BM_TilemapIsSolidAtBatch(benchmark::State& state) {
     }
     benchmark::DoNotOptimize(solidHits);
   }
-  bench::ReportPerEntity(state, n);
+
+  allocScope.Stop();
+  hwScope.Stop();
+  bench::ReportPerEntity(state, static_cast<double>(n));
+  allocScope.Report(state);
+  hwScope.Report(state);
 }
 BENCHMARK(BM_TilemapIsSolidAtBatch)->Name("Sys/Tilemap/IsSolidAtBatch")->RangeMultiplier(4)->Range(1024, 16384);
 
-static void BM_TilemapRaycastBatch(benchmark::State& state) {
+void BM_TilemapRaycastBatch(benchmark::State& state) {
   const auto n = static_cast<int>(state.range(0));
   Registry registry;
   TilemapSystem sys;
   SetupBenchTilemap(registry, sys);
+
+  bench::AllocScope allocScope;
+  bench::HwCounterScope hwScope(static_cast<double>(n));
 
   for (auto _ : state) {
     int hits = 0;
@@ -160,15 +249,23 @@ static void BM_TilemapRaycastBatch(benchmark::State& state) {
     }
     benchmark::DoNotOptimize(hits);
   }
-  bench::ReportPerEntity(state, n);
+
+  allocScope.Stop();
+  hwScope.Stop();
+  bench::ReportPerEntity(state, static_cast<double>(n));
+  allocScope.Report(state);
+  hwScope.Report(state);
 }
 BENCHMARK(BM_TilemapRaycastBatch)->Name("Sys/Tilemap/RaycastBatch")->RangeMultiplier(4)->Range(256, 4096);
 
-static void BM_TilemapResolveCircleBatch(benchmark::State& state) {
+void BM_TilemapResolveCircleBatch(benchmark::State& state) {
   const auto n = static_cast<int>(state.range(0));
   Registry registry;
   TilemapSystem sys;
   SetupBenchTilemap(registry, sys);
+
+  bench::AllocScope allocScope;
+  bench::HwCounterScope hwScope(static_cast<double>(n));
 
   for (auto _ : state) {
     float accX = 0.0f;
@@ -180,11 +277,44 @@ static void BM_TilemapResolveCircleBatch(benchmark::State& state) {
     }
     benchmark::DoNotOptimize(accX);
   }
-  bench::ReportPerEntity(state, n);
+
+  allocScope.Stop();
+  hwScope.Stop();
+  bench::ReportPerEntity(state, static_cast<double>(n));
+  allocScope.Report(state);
+  hwScope.Report(state);
 }
 BENCHMARK(BM_TilemapResolveCircleBatch)->Name("Sys/Tilemap/ResolveCircleBatch")->RangeMultiplier(4)->Range(1024, 16384);
 
-static void BM_TilemapIsSolidAtOutOfWindowOverrides(benchmark::State& state) {
+void BM_TilemapResolveAABBBatch(benchmark::State& state) {
+  const auto n = static_cast<int>(state.range(0));
+  Registry registry;
+  TilemapSystem sys;
+  SetupBenchTilemap(registry, sys);
+
+  bench::AllocScope allocScope;
+  bench::HwCounterScope hwScope(static_cast<double>(n));
+
+  for (auto _ : state) {
+    float accX = 0.0f;
+    for (int i = 0; i < n; ++i) {
+      const auto wx = static_cast<float>((i * 19) % 1024 - 512);
+      const auto wy = static_cast<float>((i * 31) % 1024 - 512);
+      const glm::vec2 resolved = sys.ResolveAABB(wx, wy, 20.0f, 20.0f);
+      accX += resolved.x;
+    }
+    benchmark::DoNotOptimize(accX);
+  }
+
+  allocScope.Stop();
+  hwScope.Stop();
+  bench::ReportPerEntity(state, static_cast<double>(n));
+  allocScope.Report(state);
+  hwScope.Report(state);
+}
+BENCHMARK(BM_TilemapResolveAABBBatch)->Name("Sys/Tilemap/ResolveAABBBatch")->RangeMultiplier(4)->Range(1024, 16384);
+
+void BM_TilemapIsSolidAtOutOfWindowOverrides(benchmark::State& state) {
   const auto n = static_cast<int>(state.range(0));
   Registry registry;
   GameConfig cfg;
@@ -226,6 +356,9 @@ static void BM_TilemapIsSolidAtOutOfWindowOverrides(benchmark::State& state) {
     }
   }
 
+  bench::AllocScope allocScope;
+  bench::HwCounterScope hwScope(static_cast<double>(n));
+
   for (auto _ : state) {
     int solidHits = 0;
     for (int i = 0; i < n; ++i) {
@@ -235,6 +368,13 @@ static void BM_TilemapIsSolidAtOutOfWindowOverrides(benchmark::State& state) {
     }
     benchmark::DoNotOptimize(solidHits);
   }
-  bench::ReportPerEntity(state, n);
+
+  allocScope.Stop();
+  hwScope.Stop();
+  bench::ReportPerEntity(state, static_cast<double>(n));
+  allocScope.Report(state);
+  hwScope.Report(state);
 }
 BENCHMARK(BM_TilemapIsSolidAtOutOfWindowOverrides)->Name("Sys/Tilemap/IsSolidAtOutOfWindowOverrides")->Arg(16384);
+
+}  // namespace

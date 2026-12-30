@@ -5,14 +5,66 @@
 #include <SDL3_ttf/SDL_ttf.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <string>
+#include <string_view>
 
 #include "General/Icons/OctarineIcon.h"
 #include "General/Logger.h"
 
 namespace {
 constexpr int kMaxWindowIconDimPx = 256;
+
+#ifndef OCTARINE_SHIPPED
+std::string ReadRuntimeEnvVar(const char* name) {
+#ifdef _MSC_VER
+  char* env = nullptr;
+  size_t len = 0;
+  const bool found = _dupenv_s(&env, &len, name) == 0 && env != nullptr;
+  std::string val = found ? std::string(env) : std::string();
+  free(env);
+  return val;
+#else
+  const char* env = std::getenv(name);
+  return env != nullptr ? std::string(env) : std::string();
+#endif
+}
+
+bool ParseBoundedPositiveDim(const std::string_view sv, int& outDim) noexcept {
+  if (sv.empty()) {
+    return false;
+  }
+  int value = 0;
+  for (const char ch : sv) {
+    if (std::isdigit(static_cast<unsigned char>(ch)) == 0) {
+      return false;
+    }
+    value = value * 10 + (ch - '0');
+    if (value > EngineRuntime::kMaxOffscreenGpuDim) {
+      return false;
+    }
+  }
+  if (value <= 0) {
+    return false;
+  }
+  outDim = value;
+  return true;
+}
+#endif
+
+bool EqualsAsciiCaseInsensitive(const std::string_view a, const std::string_view b) noexcept {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
 
 SDL_Surface* DownscaleIconSurfaceIfNeeded(SDL_Surface* surface) {
   if (!surface || (surface->w <= kMaxWindowIconDimPx && surface->h <= kMaxWindowIconDimPx)) {
@@ -50,6 +102,21 @@ SDL_GPUDevice* CreateCompatibleGpuDevice() {
 #ifdef SDL_PROP_GPU_DEVICE_CREATE_SHADERS_WGSL_BOOLEAN
   SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_WGSL_BOOLEAN, true);
 #endif
+#ifdef OCTARINE_SHIPPED
+  constexpr bool kDebugMode = false;
+  constexpr bool kVerboseMode = EngineRuntime::ShouldEnableGpuVerboseLogging(true);
+#else
+#if !defined(NDEBUG)
+  constexpr bool kIsDebugBuild = true;
+#else
+  constexpr bool kIsDebugBuild = false;
+#endif
+  const std::string gpuDebugEnv = ReadRuntimeEnvVar("OCTARINE_GPU_DEBUG");
+  const bool kDebugMode = EngineRuntime::ShouldEnableGpuDebugMode(kIsDebugBuild, false, gpuDebugEnv);
+  constexpr bool kVerboseMode = EngineRuntime::ShouldEnableGpuVerboseLogging(false);
+#endif
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, kDebugMode);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VERBOSE_BOOLEAN, kVerboseMode);
   // Disable optional Vulkan features unused by the 2D renderer for broad Android driver compatibility.
   SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
   SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, false);
@@ -106,15 +173,66 @@ SDL_Renderer* CreateFallbackRenderer(SDL_Window* window, const bool headless, co
 #include "imgui_impl_sdlrenderer3.h"
 #endif
 
-bool EngineRuntime::InitSubsystems(const bool headless) {
+bool EngineRuntime::ShouldEnableGpuDebugMode(const bool isDebugBuild, const bool isShippedBuild,
+                                             const std::string_view envOverride) noexcept {
+  if (isShippedBuild) {
+    return false;
+  }
+  if (envOverride == "1" || EqualsAsciiCaseInsensitive(envOverride, "true")) {
+    return true;
+  }
+  if (envOverride == "0" || EqualsAsciiCaseInsensitive(envOverride, "false")) {
+    return false;
+  }
+  return isDebugBuild;
+}
+
+#ifndef OCTARINE_SHIPPED
+bool EngineRuntime::ParseGpuOffscreenSize(const std::string_view spec, int& outWidth, int& outHeight) noexcept {
+  const size_t sep = spec.find_first_of("xX");
+  if (sep == std::string_view::npos || sep == 0 || sep + 1 >= spec.size()) {
+    return false;
+  }
+  std::string_view widthPart = spec;
+  widthPart.remove_suffix(spec.size() - sep);
+  std::string_view heightPart = spec;
+  heightPart.remove_prefix(sep + 1);
+  int parsedW = 0;
+  int parsedH = 0;
+  if (!ParseBoundedPositiveDim(widthPart, parsedW) || !ParseBoundedPositiveDim(heightPart, parsedH)) {
+    return false;
+  }
+  outWidth = parsedW;
+  outHeight = parsedH;
+  return true;
+}
+#endif
+
+bool EngineRuntime::InitSubsystems(const bool headless, [[maybe_unused]] const bool gpuOffscreen) {
   if (headless) {
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
   }
+#ifndef OCTARINE_SHIPPED
+  else if (gpuOffscreen) {
+    SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+  }
+#endif
 
   constexpr auto SDL_INI = SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD;
 
-  if (!SDL_Init(SDL_INI)) {
+  bool sdlOk = SDL_Init(SDL_INI);
+#ifndef OCTARINE_SHIPPED
+  if (!sdlOk && gpuOffscreen && SDL_GetHint(SDL_HINT_VIDEO_DRIVER) == nullptr) {
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    sdlOk = SDL_Init(SDL_INI);
+    if (!sdlOk) {
+      SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+      sdlOk = SDL_Init(SDL_INI);
+    }
+  }
+#endif
+  if (!sdlOk) {
     Logger::Error("SDL_Init Error: " + std::string(SDL_GetError()));
     return false;
   }
@@ -150,6 +268,11 @@ bool EngineRuntime::CreateWindow(const std::string& title, int width, int height
   gpu_device_ = nullptr;
   owns_gpu_device_ = false;
   is_gpu_renderer_ = false;
+#ifndef OCTARINE_SHIPPED
+  is_gpu_offscreen_ = false;
+  offscreen_width_ = 0;
+  offscreen_height_ = 0;
+#endif
 
   if (!headless && backend == RendererBackend::AutoGpu) {
     sdl_renderer_ = TryCreateGpuRenderer(window_, gpu_device_, owns_gpu_device_, is_gpu_renderer_);
@@ -169,6 +292,52 @@ bool EngineRuntime::CreateWindow(const std::string& title, int width, int height
   }
   return true;
 }
+
+#ifndef OCTARINE_SHIPPED
+bool EngineRuntime::CreateOffscreenGpuRenderer(const int width, const int height) {
+  if (width <= 0 || height <= 0 || width > kMaxOffscreenGpuDim || height > kMaxOffscreenGpuDim) {
+    Logger::Error("EngineRuntime::CreateOffscreenGpuRenderer: invalid dimensions " + std::to_string(width) + "x" +
+                  std::to_string(height));
+    return false;
+  }
+
+  window_ = nullptr;
+  sdl_renderer_ = nullptr;
+  gpu_device_ = nullptr;
+  owns_gpu_device_ = false;
+  is_gpu_renderer_ = false;
+  is_gpu_offscreen_ = false;
+  offscreen_width_ = 0;
+  offscreen_height_ = 0;
+
+  SDL_GPUDevice* device = CreateCompatibleGpuDevice();
+  if (device == nullptr) {
+    Logger::Error("EngineRuntime::CreateOffscreenGpuRenderer: SDL_CreateGPUDeviceWithProperties failed: " +
+                  std::string(SDL_GetError()));
+    return false;
+  }
+
+  SDL_Renderer* renderer = SDL_CreateGPURenderer(device, nullptr);
+  if (renderer == nullptr) {
+    Logger::Error("EngineRuntime::CreateOffscreenGpuRenderer: SDL_CreateGPURenderer failed: " +
+                  std::string(SDL_GetError()));
+    SDL_DestroyGPUDevice(device);
+    return false;
+  }
+
+  gpu_device_ = device;
+  sdl_renderer_ = renderer;
+  owns_gpu_device_ = true;
+  is_gpu_renderer_ = true;
+  is_gpu_offscreen_ = true;
+  offscreen_width_ = width;
+  offscreen_height_ = height;
+  const char* driverName = SDL_GetGPUDeviceDriver(gpu_device_);
+  Logger::Info("SDL GPU offscreen renderer initialized (" + std::to_string(width) + "x" + std::to_string(height) +
+               ", driver: " + std::string(driverName ? driverName : "unknown") + ")");
+  return true;
+}
+#endif
 
 bool EngineRuntime::ApplyDefaultWindowIcon() {
   return SetWindowIcon(octarine::icons::kOctarineIconPng, octarine::icons::kOctarineIconPngSize);
@@ -234,6 +403,11 @@ void EngineRuntime::Shutdown() {
   gpu_device_ = nullptr;
   owns_gpu_device_ = false;
   is_gpu_renderer_ = false;
+#ifndef OCTARINE_SHIPPED
+  is_gpu_offscreen_ = false;
+  offscreen_width_ = 0;
+  offscreen_height_ = 0;
+#endif
 
   if (window_) {
     SDL_DestroyWindow(window_);

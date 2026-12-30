@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3_mixer/SDL_mixer.h>
 
+#include <cstddef>
 #include <map>
 #include <string>
 
@@ -31,7 +32,11 @@ class AudioClipStore {
   void Clear();
 
   [[nodiscard]] const std::map<std::string, MIX_Audio*>& All() const { return audio_clips_; }
+  // Pull-based estimated resident audio memory in bytes (recorded once per clip at load time).
+  [[nodiscard]] std::size_t GetEstimatedMemoryBytes() const noexcept { return total_estimated_bytes_; }
 
  private:
   std::map<std::string, MIX_Audio*> audio_clips_;
+  std::map<std::string, std::size_t> clip_bytes_;
+  std::size_t total_estimated_bytes_{0U};
 };
