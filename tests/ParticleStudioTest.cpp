@@ -563,7 +563,7 @@ void TestDevPreviewMaterialNoLeakAndSoftwareCapture() {
 
   Registry registry;
   SetupCameraAndConfig(registry);
-  auto& world = registry.Set<ParticleWorld>(ParticleWorld(16U, 4U));
+  [[maybe_unused]] auto& world = registry.Set<ParticleWorld>(ParticleWorld(16U, 4U));
   registry.Set<RenderQueue>(RenderQueue(256U));
 
   SDL_Surface* surf = SDL_CreateSurface(128, 128, SDL_PIXELFORMAT_RGBA32);

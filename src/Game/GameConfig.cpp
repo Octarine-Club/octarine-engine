@@ -13,6 +13,7 @@
 #include <unordered_map>
 
 #include "General/AngleUnit.h"
+#include "General/Assert.h"
 #include "General/Constants.h"
 #include "General/IniParser.h"
 #include "General/Logger.h"
@@ -179,22 +180,22 @@ const EngineOptions& GameConfig::GetEngineOptions() const { return engine_option
 EngineOptions& GameConfig::GetEngineOptions() { return engine_options_; }
 
 std::string GameConfig::GetAssetPath() const {
-  assert(has_loaded_config_);
+  OCT_VERIFY(has_loaded_config_, "GameConfig::GetAssetPath called before LoadConfig()");
   return asset_path_;
 }
 
 std::string GameConfig::GetGameTitle() const {
-  assert(has_loaded_config_);
+  OCT_VERIFY(has_loaded_config_, "GameConfig::GetGameTitle called before LoadConfig()");
   return game_title_;
 }
 
 std::string GameConfig::GetStartupScript() const {
-  assert(has_loaded_config_);
+  OCT_VERIFY(has_loaded_config_, "GameConfig::GetStartupScript called before LoadConfig()");
   return startup_script_;
 }
 
 std::optional<std::string> GameConfig::GetDefaultScaleMode() const {
-  assert(has_loaded_config_);
+  OCT_VERIFY(has_loaded_config_, "GameConfig::GetDefaultScaleMode called before LoadConfig()");
   return default_scaling_mode_;
 }
 

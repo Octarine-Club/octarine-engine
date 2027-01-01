@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "AssetManager/AssetCatalog.h"
+#include "General/Assert.h"
 #include "General/Logger.h"
 
 // STB_IMAGE_IMPLEMENTATION lives in src/AssetManager/GlyphAtlas.cpp; STB_IMAGE_WRITE_IMPLEMENTATION
@@ -107,10 +108,8 @@ bool LoadGroupSources(const AssetCatalog& catalog, const std::vector<std::string
 
 bool PackGroupRects(const std::string& groupName, const std::vector<LoadedSource>& sources, const int padding,
                     const int maxDim, std::vector<stbrp_rect>& outRects, int& outDim) {
-  if (sources.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
-    Logger::Error("TextureAtlasBaker: atlas '" + groupName + "' exceeds maximum supported member count.");
-    return false;
-  }
+  OCT_VERIFY(sources.size() <= static_cast<size_t>(std::numeric_limits<int>::max()),
+             "TextureAtlasBaker: member count exceeds int range");
   outDim = InitialCanvasDim(sources, padding, maxDim);
   outRects.resize(sources.size());
   for (size_t i = 0; i < sources.size(); ++i) {
@@ -137,19 +136,14 @@ bool PackGroupRects(const std::string& groupName, const std::vector<LoadedSource
 
 bool WriteAtlasPng(const fs::path& atlasOut, const int dim, const std::vector<LoadedSource>& sources,
                    const std::vector<stbrp_rect>& rects) {
-  if (dim <= 0) {
-    Logger::Error("TextureAtlasBaker: invalid atlas dimension for " + atlasOut.string());
-    return false;
-  }
+  OCT_VERIFY(dim > 0, "TextureAtlasBaker: atlas dimension must be positive");
   const auto dimU = static_cast<size_t>(dim);
   // Allocate the canvas as transparent RGBA. Padding stays transparent, which gives
   // bilinear sampling safe borders when linear filtering is active.
   std::vector<unsigned char> canvas(dimU * dimU * 4U, 0);
   for (const auto& r : rects) {
-    if (r.id < 0 || static_cast<size_t>(r.id) >= sources.size() || r.x < 0 || r.y < 0) {
-      Logger::Error("TextureAtlasBaker: invalid packed rect index or coordinates for " + atlasOut.string());
-      return false;
-    }
+    OCT_VERIFY(r.id >= 0 && static_cast<size_t>(r.id) < sources.size() && r.x >= 0 && r.y >= 0,
+               "TextureAtlasBaker: packed rect index or coordinates out of range");
     const LoadedSource& src = sources[static_cast<size_t>(r.id)];
     const auto srcW = static_cast<size_t>(src.w);
     const auto rx = static_cast<size_t>(r.x);
@@ -194,9 +188,7 @@ void RecordAtlasCatalogEntries(AssetCatalog& catalog, const std::string& groupNa
   const auto commonScale = ResolveCommonExplicitScaleMode(catalog, sources);
 
   for (const auto& r : rects) {
-    if (r.id < 0 || static_cast<size_t>(r.id) >= sources.size()) {
-      continue;
-    }
+    OCT_VERIFY(r.id >= 0 && static_cast<size_t>(r.id) < sources.size(), "TextureAtlasBaker: packed rect index invalid");
     const LoadedSource& src = sources[static_cast<size_t>(r.id)];
     const std::string& mid = src.memberId;
     const SDL_FRect slice{static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(src.w),

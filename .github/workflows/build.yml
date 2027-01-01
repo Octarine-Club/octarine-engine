@@ -110,9 +110,11 @@ jobs:
 
           if event == 'pull_request':
               # PRs run player-debug across all 3 OSes (GCC, MSVC, Apple Clang + ctest + bake/boot smoke),
-              # plus linux ship-release and macOS ship-mac-universal (fat arm64+x86_64 verification).
+              # linux player-release (Release -O3/NDEBUG/LTO ctest), plus linux ship-release and
+              # macOS ship-mac-universal (fat arm64+x86_64 verification).
               matrix = [
                   {'os': 'ubuntu-24.04', 'platform': 'linux', 'preset': 'player-debug'},
+                  {'os': 'ubuntu-24.04', 'platform': 'linux', 'preset': 'player-release'},
                   {'os': 'ubuntu-24.04', 'platform': 'linux', 'preset': 'ship-release'},
                   {'os': 'windows-latest', 'platform': 'windows', 'preset': 'player-debug'},
                   {'os': 'macos-latest', 'platform': 'macos', 'preset': 'player-debug'},
@@ -241,7 +243,7 @@ jobs:
         shell: bash
         run: |
           extra=()
-          if [ "${{ matrix.preset }}" = "player-debug" ]; then
+          if [ "${{ matrix.preset }}" = "player-debug" ] || { [ "${{ matrix.platform }}" = "linux" ] && [ "${{ matrix.preset }}" = "player-release" ]; }; then
             extra+=(-DOCTARINE_ENABLE_TESTS=ON -DOCTARINE_WARNINGS_AS_ERRORS=ON)
           fi
           if [ "${{ matrix.platform }}" = "windows" ]; then
@@ -484,10 +486,11 @@ jobs:
           cmake --build build/tools/octarine-shaderc --parallel
           echo "OCTARINE_SHADERC=$PWD/build/tools/octarine-shaderc/bin/octarine-shaderc" >> "$GITHUB_ENV"
 
-      # All three OSes, not just linux: MSVC-specific breakage (AVX2 chunk alignment) and
-      # macOS-specific behavior otherwise ship untested. Runs on player-debug (tests enabled).
+      # All three OSes on player-debug plus Linux player-release (-O3/NDEBUG/LTO): catches
+      # MSVC-specific breakage (AVX2 chunk alignment), macOS-specific behavior, and Release-only
+      # optimizer/NDEBUG regressions.
       - name: Run engine tests (ctest)
-        if: matrix.preset == 'player-debug'
+        if: matrix.preset == 'player-debug' || (matrix.platform == 'linux' && matrix.preset == 'player-release')
         run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure
 
       - name: Verify Utf8PathTest explicitly (Windows)
