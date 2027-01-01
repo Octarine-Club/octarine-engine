@@ -329,6 +329,14 @@ OCTARINE_TEST_SUITE(AssetPipelineTest) {
     Check(atlasEntry != nullptr && atlasEntry->hasExplicitScaleMode && atlasEntry->scaleMode == ScaleMode::Nearest,
           "baked __atlas_ui preserves common explicit scale_mode=nearest instead of falling back to pixelart");
 
+    // Corrupt PNG member fails TextureAtlasBaker::Run cleanly.
+    std::ofstream(tmpDir / "sprites" / "corrupt.png", std::ios::binary) << "not_a_valid_png";
+    std::ofstream(tmpDir / "sprites" / "corrupt.png.meta") << "return { atlas = \"bad_ui\" }\n";
+    AssetCatalog badCatalog;
+    Check(badCatalog.Build(tmpDir.string(), lua, std::nullopt), "catalog builds with corrupt PNG member");
+    Check(!TextureAtlasBaker{}.Run(badCatalog, tmpDir.string()),
+          "TextureAtlasBaker::Run rejects corrupt PNG atlas member");
+
     std::filesystem::remove_all(tmpDir, ec);
   }
 #else
@@ -715,6 +723,74 @@ OCTARINE_TEST_SUITE(AssetPipelineTest) {
     const double postLufs = AudioNormalizer::MeasureWavLufs(dstPath);
     Check(std::isfinite(postLufs), "normalized output measures to a finite LUFS");
     Check(std::abs(postLufs - targetLufs) < 1.0, "normalized output lands within 1 LU of the -16 LUFS target");
+
+    // Error paths: missing file, short header, non-PCM, non-16-bit, >2ch, no data chunk, short data, unwritable dst.
+    Check(std::isnan(AudioNormalizer::MeasureWavLufs((tmpDir / "does_not_exist.wav").string())),
+          "MeasureWavLufs rejects missing file");
+    {
+      const std::string shortHdr = (tmpDir / "short_hdr.wav").string();
+      std::ofstream f(shortHdr, std::ios::binary);
+      f.write("RIFF1234", 8);
+      f.close();
+      Check(std::isnan(AudioNormalizer::MeasureWavLufs(shortHdr)), "MeasureWavLufs rejects short header");
+    }
+    auto writeBadWav = [&](const std::string& name, const std::uint16_t fmt, const std::uint16_t ch,
+                           const std::uint16_t bps, const std::uint32_t fmtSz, const bool includeData,
+                           const bool truncateData) {
+      const std::string p = (tmpDir / name).string();
+      std::ofstream f(p, std::ios::binary);
+      const std::uint32_t fs = 36U;
+      const std::uint32_t sr = 48000U;
+      const std::uint32_t br = sr * ch * (bps / 8U);
+      const auto ba = static_cast<std::uint16_t>(ch * (bps / 8U));
+      f.write("RIFF", 4);
+      f.write(reinterpret_cast<const char*>(&fs), 4);
+      f.write("WAVEfmt ", 8);
+      f.write(reinterpret_cast<const char*>(&fmtSz), 4);
+      f.write(reinterpret_cast<const char*>(&fmt), 2);
+      f.write(reinterpret_cast<const char*>(&ch), 2);
+      f.write(reinterpret_cast<const char*>(&sr), 4);
+      f.write(reinterpret_cast<const char*>(&br), 4);
+      f.write(reinterpret_cast<const char*>(&ba), 2);
+      f.write(reinterpret_cast<const char*>(&bps), 2);
+      if (fmtSz > 16U) {
+        const std::vector<char> pad(fmtSz - 16U, 0);
+        f.write(pad.data(), static_cast<std::streamsize>(pad.size()));
+      }
+      if (includeData) {
+        const std::uint32_t listSz = 4U;
+        f.write("LIST", 4);
+        f.write(reinterpret_cast<const char*>(&listSz), 4);
+        f.write("INFO", 4);
+        const std::uint32_t dsz = truncateData ? 64U : 4U;
+        f.write("data", 4);
+        f.write(reinterpret_cast<const char*>(&dsz), 4);
+        f.write("\x00\x00\x00\x00", 4);
+      }
+      return p;
+    };
+    Check(std::isnan(AudioNormalizer::MeasureWavLufs(writeBadWav("nonpcm.wav", 3, 1, 16, 16, true, false))),
+          "MeasureWavLufs rejects non-PCM WAV");
+    Check(std::isnan(AudioNormalizer::MeasureWavLufs(writeBadWav("8bit.wav", 1, 1, 8, 16, true, false))),
+          "MeasureWavLufs rejects 8-bit WAV");
+    Check(std::isnan(AudioNormalizer::MeasureWavLufs(writeBadWav("4ch.wav", 1, 4, 16, 16, true, false))),
+          "MeasureWavLufs rejects 4-channel WAV");
+    Check(std::isnan(AudioNormalizer::MeasureWavLufs(writeBadWav("nodata.wav", 1, 1, 16, 18, false, false))),
+          "MeasureWavLufs rejects WAV without data chunk");
+    Check(std::isnan(AudioNormalizer::MeasureWavLufs(writeBadWav("shortdata.wav", 1, 1, 16, 16, true, true))),
+          "MeasureWavLufs rejects WAV with truncated data chunk");
+    {
+      const std::string hugeData = writeBadWav("hugedata.wav", 1, 1, 16, 16, false, false);
+      std::ofstream f(hugeData, std::ios::binary | std::ios::app);
+      const std::uint32_t hugeSz = 300U * 1024U * 1024U;
+      f.write("data", 4);
+      f.write(reinterpret_cast<const char*>(&hugeSz), 4);
+      f.close();
+      Check(std::isnan(AudioNormalizer::MeasureWavLufs(hugeData)),
+            "MeasureWavLufs rejects WAV claiming >256 MiB data chunk");
+    }
+    Check(!AudioNormalizer::NormalizeWav(srcPath, (tmpDir / "no_such_dir" / "out.wav").string(), targetLufs),
+          "NormalizeWav returns false when destination path cannot be opened");
 
     std::filesystem::remove_all(tmpDir, ec);
   }

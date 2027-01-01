@@ -453,9 +453,13 @@ void TestFrameAllocTracker() {
     std::array<std::thread, 4> workers;
     for (auto& t : workers) {
       t = std::thread([]() {
-        for (int i = 0; i < 8; ++i) {
-          auto* buf = new std::uint8_t[128];
-          buf[0] = static_cast<std::uint8_t>(i);
+        std::array<std::uint8_t*, 8> bufs{};
+        for (std::size_t i = 0; i < bufs.size(); ++i) {
+          bufs[i] = new std::uint8_t[128];
+          volatile std::uint8_t* slot = bufs[i];
+          *slot = static_cast<std::uint8_t>(i);
+        }
+        for (std::uint8_t* buf : bufs) {
           delete[] buf;
         }
       });

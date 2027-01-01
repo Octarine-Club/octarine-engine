@@ -61,17 +61,21 @@ else
   exit 2
 fi
 
+# Exclude tests/fuzz/: build/lint configures with OCTARINE_BUILD_FUZZERS=OFF (libFuzzer headers are
+# only available under LLVM Clang with the clang-fuzz preset, not in the standard lint database).
+# Include .h/.hpp headers so edits to header-only systems, components, and Lua bindings are gated.
 merge_base="$(git merge-base "$base" HEAD 2>/dev/null || echo "$base")"
-changed="$(git diff --name-only --diff-filter=ACMR "$merge_base" -- 'src/*' 'tests/*' 'examples/*' | grep -E '\.cpp$' | grep -v '^tests/fuzz/' || true)"
+changed="$(git diff --name-only --diff-filter=ACMR "$merge_base" -- 'src/*' 'tests/*' 'examples/*' 'tools/octarine-shaderc/src/*' | grep -E '\.(cpp|h|hpp)$' | grep -v '^tests/fuzz/' || true)"
 if [ -z "$changed" ]; then
-  echo "lint-diff: no changed .cpp files under src/, tests/, or examples/ — nothing to lint."
+  echo "lint-diff: no changed C/C++ source or header files under src/, tests/, examples/, or tools/octarine-shaderc/src/ - nothing to lint."
   exit 0
 fi
 printf 'lint-diff: tidying changed lines in:\n%s\n' "$(printf '  %s\n' $changed)"
 
-# clang-tidy-diff.py ships inside the llvm-18 toolchain (the apt clang-tidy-18 copy carries the
-# -warnings-as-errors flag CI relies on) and Homebrew llvm on macOS. Fall back to the upstream
-# `main` copy only when no local copy is installed.
+# clang-tidy-diff.py ships inside the llvm-18 toolchain (Ubuntu apt clang-tidy-18) and Homebrew
+# llvm on macOS. Note: we intentionally parse all emitted warning/error diagnostics ourselves
+# below rather than relying on clang-tidy-diff.py's -warnings-as-errors flag, which was added
+# after Ubuntu 24.04's clang-tidy-18 (18.1.3) package.
 diff_tool=""
 diff_tool_is_temp=0
 for candidate in \
@@ -88,15 +92,7 @@ fi
 if [ -z "$diff_tool" ]; then
   diff_tool="$(mktemp -t clang-tidy-diff.XXXXXX.py)"
   diff_tool_is_temp=1
-  curl -fsSL https://raw.githubusercontent.com/llvm/llvm-project/main/clang-tools-extra/clang-tidy/tool/clang-tidy-diff.py -o "$diff_tool"
-fi
-
-# Guard: never run a clang-tidy-diff.py that lacks -warnings-as-errors — without it, diagnostics on
-# changed lines would NOT be promoted to errors and the gate would falsely pass.
-if ! grep -q -- '-warnings-as-errors' "$diff_tool"; then
-  echo "lint-diff: $diff_tool has no -warnings-as-errors support; it would falsely pass." >&2
-  echo "  Install the apt clang-tidy-18 toolchain (provides a compatible clang-tidy-diff.py)." >&2
-  exit 2
+  curl -fsSL https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-18.1.8/clang-tools-extra/clang-tidy/tool/clang-tidy-diff.py -o "$diff_tool"
 fi
 
 tidy_dir="$build_dir"
@@ -145,7 +141,7 @@ fi
 # vcpkg_installed headers.
 report="$(git diff -U0 "$merge_base" -- $changed \
   | python3 "$diff_tool" -p1 -j0 -path "$tidy_dir" \
-      -clang-tidy-binary "$tidy_bin" "${extra_args[@]}" 2>&1)" || true
+      -clang-tidy-binary "$tidy_bin" ${extra_args[@]+"${extra_args[@]}"} 2>&1)" || true
 printf '%s\n' "$report"
 
 findings="$(printf '%s\n' "$report" \

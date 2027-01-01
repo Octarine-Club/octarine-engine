@@ -1,22 +1,46 @@
 #include "AssetManager/TextureAtlasBaker.h"
 
-// STB_IMAGE_IMPLEMENTATION lives in src/AssetManager/GlyphAtlas.cpp; STB_IMAGE_WRITE_IMPLEMENTATION
-// lives in src/AssetManager/AtlasBaker.cpp (the glyph-atlas baker). Each implementation symbol set
-// is defined in exactly one TU repo-wide to keep the linker happy. We only own
-// STB_RECT_PACK_IMPLEMENTATION here.
-#define STB_RECT_PACK_IMPLEMENTATION
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <optional>
 #include <vector>
 
 #include "AssetManager/AssetCatalog.h"
+#include "General/Assert.h"
 #include "General/Logger.h"
+
+// STB_IMAGE_IMPLEMENTATION lives in src/AssetManager/GlyphAtlas.cpp; STB_IMAGE_WRITE_IMPLEMENTATION
+// lives in src/AssetManager/AtlasBaker.cpp (the glyph-atlas baker). Each implementation symbol set
+// is defined in exactly one TU repo-wide to keep the linker happy. We only own
+// STB_RECT_PACK_IMPLEMENTATION here.
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Weverything"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
+#pragma GCC diagnostic ignored "-Wsign-conversion"
+#pragma GCC diagnostic ignored "-Wshadow"
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#elif defined(_MSC_VER)
+#pragma warning(push, 0)
+#endif
+#define STB_RECT_PACK_IMPLEMENTATION
 #include "stb_image.h"
 #include "stb_image_write.h"
 #include "stb_rect_pack.h"
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#elif defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 namespace {
 namespace fs = std::filesystem;
@@ -64,7 +88,8 @@ bool LoadGroupSources(const AssetCatalog& catalog, const std::vector<std::string
     int h = 0;
     int comp = 0;
     unsigned char* data = stbi_load(member->fullPath.c_str(), &w, &h, &comp, 4);
-    if (data == nullptr) {
+    if (data == nullptr || w <= 0 || h <= 0) {
+      if (data != nullptr) stbi_image_free(data);
       Logger::Error("TextureAtlasBaker: failed to load source for atlas member '" + mid + "' (" + member->fullPath +
                     "): " + std::string(stbi_failure_reason() != nullptr ? stbi_failure_reason() : ""));
       return false;
@@ -73,7 +98,8 @@ bool LoadGroupSources(const AssetCatalog& catalog, const std::vector<std::string
     src.memberId = mid;
     src.w = w;
     src.h = h;
-    src.rgba.assign(data, data + static_cast<size_t>(w) * h * 4);
+    const size_t pixelBytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4U;
+    src.rgba.assign(data, data + pixelBytes);
     stbi_image_free(data);
     outSources.push_back(std::move(src));
   }
@@ -82,6 +108,8 @@ bool LoadGroupSources(const AssetCatalog& catalog, const std::vector<std::string
 
 bool PackGroupRects(const std::string& groupName, const std::vector<LoadedSource>& sources, const int padding,
                     const int maxDim, std::vector<stbrp_rect>& outRects, int& outDim) {
+  OCT_VERIFY(sources.size() <= static_cast<size_t>(std::numeric_limits<int>::max()),
+             "TextureAtlasBaker: member count exceeds int range");
   outDim = InitialCanvasDim(sources, padding, maxDim);
   outRects.resize(sources.size());
   for (size_t i = 0; i < sources.size(); ++i) {
@@ -93,7 +121,7 @@ bool PackGroupRects(const std::string& groupName, const std::vector<LoadedSource
   while (outDim <= maxDim) {
     std::vector<stbrp_node> nodes(static_cast<size_t>(outDim));
     stbrp_context ctx{};
-    stbrp_init_target(&ctx, outDim, outDim, nodes.data(), static_cast<int>(nodes.size()));
+    stbrp_init_target(&ctx, outDim, outDim, nodes.data(), outDim);
     if (stbrp_pack_rects(&ctx, outRects.data(), static_cast<int>(outRects.size())) != 0) {
       return true;
     }
@@ -108,15 +136,23 @@ bool PackGroupRects(const std::string& groupName, const std::vector<LoadedSource
 
 bool WriteAtlasPng(const fs::path& atlasOut, const int dim, const std::vector<LoadedSource>& sources,
                    const std::vector<stbrp_rect>& rects) {
+  OCT_VERIFY(dim > 0, "TextureAtlasBaker: atlas dimension must be positive");
+  const auto dimU = static_cast<size_t>(dim);
   // Allocate the canvas as transparent RGBA. Padding stays transparent, which gives
   // bilinear sampling safe borders when linear filtering is active.
-  std::vector<unsigned char> canvas(static_cast<size_t>(dim) * dim * 4, 0);
+  std::vector<unsigned char> canvas(dimU * dimU * 4U, 0);
   for (const auto& r : rects) {
-    const LoadedSource& src = sources[r.id];
+    OCT_VERIFY(r.id >= 0 && static_cast<size_t>(r.id) < sources.size() && r.x >= 0 && r.y >= 0,
+               "TextureAtlasBaker: packed rect index or coordinates out of range");
+    const LoadedSource& src = sources[static_cast<size_t>(r.id)];
+    const auto srcW = static_cast<size_t>(src.w);
+    const auto rx = static_cast<size_t>(r.x);
+    const auto ry = static_cast<size_t>(r.y);
     for (int row = 0; row < src.h; ++row) {
-      const size_t srcOffset = static_cast<size_t>(row) * src.w * 4;
-      const size_t dstOffset = (static_cast<size_t>(r.y + row) * dim + static_cast<size_t>(r.x)) * 4;
-      std::memcpy(canvas.data() + dstOffset, src.rgba.data() + srcOffset, static_cast<size_t>(src.w) * 4);
+      const auto rowU = static_cast<size_t>(row);
+      const size_t srcOffset = rowU * srcW * 4U;
+      const size_t dstOffset = ((ry + rowU) * dimU + rx) * 4U;
+      std::memcpy(canvas.data() + dstOffset, src.rgba.data() + srcOffset, srcW * 4U);
     }
   }
   if (stbi_write_png(atlasOut.string().c_str(), dim, dim, 4, canvas.data(), dim * 4) == 0) {
@@ -152,9 +188,11 @@ void RecordAtlasCatalogEntries(AssetCatalog& catalog, const std::string& groupNa
   const auto commonScale = ResolveCommonExplicitScaleMode(catalog, sources);
 
   for (const auto& r : rects) {
-    const std::string& mid = sources[r.id].memberId;
-    const SDL_FRect slice{static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(sources[r.id].w),
-                          static_cast<float>(sources[r.id].h)};
+    OCT_VERIFY(r.id >= 0 && static_cast<size_t>(r.id) < sources.size(), "TextureAtlasBaker: packed rect index invalid");
+    const LoadedSource& src = sources[static_cast<size_t>(r.id)];
+    const std::string& mid = src.memberId;
+    const SDL_FRect slice{static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(src.w),
+                          static_cast<float>(src.h)};
     catalog.SetAtlasMembership(mid, atlasId, slice);
   }
 

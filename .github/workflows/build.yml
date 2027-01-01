@@ -19,7 +19,10 @@ on:
       - 'REUSE.toml'
       - 'license-policy.json'
       - '.clang-tidy'
+      - '.clang-format'
       - 'scripts/**'
+      - 'shaders/**'
+      - 'tools/**'
       - '.github/actions/**'
       - '.github/workflows/build.yml'
   pull_request:
@@ -40,7 +43,10 @@ on:
       - 'REUSE.toml'
       - 'license-policy.json'
       - '.clang-tidy'
+      - '.clang-format'
       - 'scripts/**'
+      - 'shaders/**'
+      - 'tools/**'
       - '.github/actions/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
@@ -104,9 +110,11 @@ jobs:
 
           if event == 'pull_request':
               # PRs run player-debug across all 3 OSes (GCC, MSVC, Apple Clang + ctest + bake/boot smoke),
-              # plus linux ship-release and macOS ship-mac-universal (fat arm64+x86_64 verification).
+              # linux player-release (Release -O3/NDEBUG/LTO ctest), plus linux ship-release and
+              # macOS ship-mac-universal (fat arm64+x86_64 verification).
               matrix = [
                   {'os': 'ubuntu-24.04', 'platform': 'linux', 'preset': 'player-debug'},
+                  {'os': 'ubuntu-24.04', 'platform': 'linux', 'preset': 'player-release'},
                   {'os': 'ubuntu-24.04', 'platform': 'linux', 'preset': 'ship-release'},
                   {'os': 'windows-latest', 'platform': 'windows', 'preset': 'player-debug'},
                   {'os': 'macos-latest', 'platform': 'macos', 'preset': 'player-debug'},
@@ -235,7 +243,7 @@ jobs:
         shell: bash
         run: |
           extra=()
-          if [ "${{ matrix.preset }}" = "player-debug" ]; then
+          if [ "${{ matrix.preset }}" = "player-debug" ] || { [ "${{ matrix.platform }}" = "linux" ] && [ "${{ matrix.preset }}" = "player-release" ]; }; then
             extra+=(-DOCTARINE_ENABLE_TESTS=ON -DOCTARINE_WARNINGS_AS_ERRORS=ON)
           fi
           if [ "${{ matrix.platform }}" = "windows" ]; then
@@ -478,10 +486,11 @@ jobs:
           cmake --build build/tools/octarine-shaderc --parallel
           echo "OCTARINE_SHADERC=$PWD/build/tools/octarine-shaderc/bin/octarine-shaderc" >> "$GITHUB_ENV"
 
-      # All three OSes, not just linux: MSVC-specific breakage (AVX2 chunk alignment) and
-      # macOS-specific behavior otherwise ship untested. Runs on player-debug (tests enabled).
+      # All three OSes on player-debug plus Linux player-release (-O3/NDEBUG/LTO): catches
+      # MSVC-specific breakage (AVX2 chunk alignment), macOS-specific behavior, and Release-only
+      # optimizer/NDEBUG regressions.
       - name: Run engine tests (ctest)
-        if: matrix.preset == 'player-debug'
+        if: matrix.preset == 'player-debug' || (matrix.platform == 'linux' && matrix.preset == 'player-release')
         run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure
 
       - name: Verify Utf8PathTest explicitly (Windows)
@@ -580,31 +589,7 @@ jobs:
       - name: clang-tidy (changed lines, blocking)
         if: matrix.platform == 'linux' && matrix.preset == 'player-debug' && github.event_name == 'pull_request'
         shell: bash
-        run: |
-          base="${{ github.event.pull_request.base.sha }}"
-          changed="$(git diff --name-only --diff-filter=ACMR "$base"...HEAD -- 'src/*' 'tests/*' 'examples/*' | grep -E '\.cpp$' | grep -v '^tests/fuzz/' || true)"
-          if [ -z "$changed" ]; then
-            echo "No changed .cpp files to lint."
-            exit 0
-          fi
-          printf 'tidying changed lines in:\n%s\n' "$(printf '  %s\n' $changed)"
-          diff_tool="$(find /usr/lib/llvm-18 -name 'clang-tidy-diff.py' 2>/dev/null | head -1)"
-          if [ -z "$diff_tool" ]; then
-            diff_tool="$RUNNER_TEMP/clang-tidy-diff.py"
-            curl -fsSL https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-18.1.8/clang-tools-extra/clang-tidy/tool/clang-tidy-diff.py -o "$diff_tool"
-          fi
-          report="$(git diff -U0 "$base"...HEAD -- $changed \
-            | python3 "$diff_tool" -p1 -j0 -path "build/lint" -clang-tidy-binary clang-tidy-18 2>&1)" || true
-          printf '%s\n' "$report"
-          # Fail on any lint finding OR any [clang-diagnostic-*] compiler/parse error in repo files
-          # (exclude third-party vcpkg_installed headers such as sol2/clang-18 overload quirks).
-          findings="$(printf '%s\n' "$report" \
-            | grep -E '(^[^ ]+:[0-9]+:[0-9]+: (warning|error):|error:.*\[clang-diagnostic-)' \
-            | grep -v '/vcpkg_installed/' || true)"
-          if [ -n "$findings" ]; then
-            echo "::error::clang-tidy reported issues or diagnostic errors on changed lines (see log above)."
-            exit 1
-          fi
+        run: ./scripts/lint-diff.sh "${{ github.event.pull_request.base.sha }}" build/lint
 
       # Minimal in-repo native game module check (ENG-DX-08): verifies CMake link visibility,
       # header hygiene, GameModuleHooks seam, and native C++/Lua component bindings.
@@ -683,12 +668,13 @@ jobs:
       - name: Build
         run: cmake --build --preset asan-ubsan --parallel
 
-      - name: Run engine tests (ctest under ASan+UBSan)
+      - name: Run engine tests (ctest under ASan+UBSan+LSan)
         env:
           # halt_on_error makes the first finding fail the test instead of logging past it.
-          # Leak checking stays off for now: exit-time leaks in non-instrumented third-party
-          # libs (SDL/Lua via vcpkg) would drown real findings - revisit once a baseline exists.
-          ASAN_OPTIONS: halt_on_error=1:detect_leaks=0
+          # LSan uses tests/lsan.supp to filter known third-party driver/SDL/FreeType/Lua
+          # one-time initializers while catching real engine leaks.
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.supp:print_suppressions=0
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: ctest --test-dir build/asan-ubsan --output-on-failure
 
@@ -815,7 +801,7 @@ jobs:
         run: |
           base="${{ github.event.pull_request.base.sha }}"
           if [ -z "$base" ]; then base="$(git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)"; fi
-          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$base"...HEAD -- 'src/*' 'tests/*' 'examples/*' \
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$base"...HEAD -- 'src/*' 'tests/*' 'examples/*' 'tools/octarine-shaderc/src/*' \
             | grep -E '\.(cpp|h|hpp)$' || true)
           if [ ${#files[@]} -eq 0 ]; then
             echo "No changed C/C++ sources to format-check."
@@ -856,8 +842,9 @@ jobs:
         run: |
           python3 scripts/check_architecture.py
 
-      - name: Check static license policy and scanner tests
+      - name: Check static license policy and script unit tests
         shell: bash
         run: |
           python3 -m unittest scripts/test_check_licenses.py
+          python3 -m unittest scripts/test_diff_coverage.py
           python3 scripts/check_licenses.py --static-only --scan-source

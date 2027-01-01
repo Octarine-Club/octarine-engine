@@ -4,6 +4,7 @@
 #include <type_traits>
 
 #include "Entity.h"
+#include "General/Assert.h"
 #include "General/Logger.h"
 
 template <typename T>
@@ -92,7 +93,7 @@ inline void* BulkGetComponent(const void*, EntityID) {
   Logger::Error(
       "ContextFacade::Component<T>() called on a bulk-system context. "
       "Use ctx.GetRegistry() to access components directly.");
-  assert(false && "ContextFacade::Component<T>() not valid in a bulk system");
+  OCT_VERIFY(false, "ContextFacade::Component<T>() not valid in a bulk system");
   return nullptr;
 }
 

@@ -4,6 +4,7 @@
 #include <cstring>
 #include <filesystem>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -244,8 +245,7 @@ sol::object ImportModule(LuaBindingContext& ctx, const std::string& relPath, con
   const AssetManager* assets = TryGetAssetManager(ctx);
   const std::string fullPath = ResolveImportFullPath(ctx, assets, relPath);
   if (fullPath.empty()) {
-    luaL_error(L, "import: rejected path '%s'", relPath.c_str());
-    return sol::lua_nil;
+    throw std::runtime_error("import: rejected path '" + relPath + "'");
   }
 
   sol::table cache = EnsureRegistryTable(lua, kImportCacheKey);
@@ -259,8 +259,7 @@ sol::object ImportModule(LuaBindingContext& ctx, const std::string& relPath, con
   }
 
   if (loading.raw_get_or(fullPath, false)) {
-    luaL_error(L, "import: circular dependency detected while loading '%s'", relPath.c_str());
-    return sol::lua_nil;
+    throw std::runtime_error("import: circular dependency detected while loading '" + relPath + "'");
   }
 
   loading.raw_set(fullPath, true);
@@ -272,21 +271,16 @@ sol::object ImportModule(LuaBindingContext& ctx, const std::string& relPath, con
     LoadingGuard& operator=(const LoadingGuard&) = delete;
     LoadingGuard(LoadingGuard&&) = delete;
     LoadingGuard& operator=(LoadingGuard&&) = delete;
-    void Reset() {
+    ~LoadingGuard() {
       if (tbl.valid()) tbl.raw_set(key, sol::lua_nil);
-      tbl = sol::lua_nil;
     }
-    ~LoadingGuard() { Reset(); }
   } guard{loading, fullPath};
 
   sol::object result = sol::lua_nil;
   std::string errMsg;
-  const bool ok = ExecuteImportModule(L, fullPath, assets, result, errMsg);
-  // Explicitly clear before luaL_error because C Lua longjmp unwinds past C++ stack destructors.
-  guard.Reset();
-  if (!ok) {
-    luaL_error(L, "%s", errMsg.c_str());
-    return sol::lua_nil;
+  if (!ExecuteImportModule(L, fullPath, assets, result, errMsg)) {
+    // Throwing lets C++ unwind LoadingGuard and string locals cleanly before sol2 raises lua_error.
+    throw std::runtime_error(errMsg);
   }
   cache.raw_set(fullPath, result);
   AutoTrackImportedPath(ctx, fullPath);

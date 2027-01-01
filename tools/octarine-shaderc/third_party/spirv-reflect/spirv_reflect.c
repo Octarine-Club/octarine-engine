@@ -645,16 +645,20 @@ static void DestroyParser(SpvReflectPrvParser* p_parser) {
     }
 
     // Free functions
-    for (size_t i = 0; i < p_parser->function_count; ++i) {
-      SafeFree(p_parser->functions[i].parameters);
-      SafeFree(p_parser->functions[i].callees);
-      SafeFree(p_parser->functions[i].callee_ptrs);
-      SafeFree(p_parser->functions[i].accessed_variables);
+    if (IsNotNull(p_parser->functions)) {
+      for (size_t i = 0; i < p_parser->function_count; ++i) {
+        SafeFree(p_parser->functions[i].parameters);
+        SafeFree(p_parser->functions[i].callees);
+        SafeFree(p_parser->functions[i].callee_ptrs);
+        SafeFree(p_parser->functions[i].accessed_variables);
+      }
     }
 
     // Free access chains
-    for (uint32_t i = 0; i < p_parser->access_chain_count; ++i) {
-      SafeFree(p_parser->access_chains[i].indexes);
+    if (IsNotNull(p_parser->access_chains)) {
+      for (uint32_t i = 0; i < p_parser->access_chain_count; ++i) {
+        SafeFree(p_parser->access_chains[i].indexes);
+      }
     }
 
     SafeFree(p_parser->nodes);
@@ -4463,49 +4467,61 @@ void spvReflectDestroyShaderModule(SpvReflectShaderModule* p_module) {
   }
 
   // Descriptor binding blocks
-  for (size_t i = 0; i < p_module->descriptor_binding_count; ++i) {
-    SpvReflectDescriptorBinding* p_descriptor = &p_module->descriptor_bindings[i];
-    if (IsNotNull(p_descriptor->byte_address_buffer_offsets)) {
-      SafeFree(p_descriptor->byte_address_buffer_offsets);
+  if (IsNotNull(p_module->descriptor_bindings)) {
+    for (size_t i = 0; i < p_module->descriptor_binding_count; ++i) {
+      SpvReflectDescriptorBinding* p_descriptor = &p_module->descriptor_bindings[i];
+      if (IsNotNull(p_descriptor->byte_address_buffer_offsets)) {
+        SafeFree(p_descriptor->byte_address_buffer_offsets);
+      }
+      SafeFreeBlockVariables(&p_descriptor->block);
     }
-    SafeFreeBlockVariables(&p_descriptor->block);
   }
   SafeFree(p_module->descriptor_bindings);
 
   // Entry points
-  for (size_t i = 0; i < p_module->entry_point_count; ++i) {
-    SpvReflectEntryPoint* p_entry = &p_module->entry_points[i];
-    for (size_t j = 0; j < p_entry->interface_variable_count; j++) {
-      SafeFreeInterfaceVariable(&p_entry->interface_variables[j]);
+  if (IsNotNull(p_module->entry_points)) {
+    for (size_t i = 0; i < p_module->entry_point_count; ++i) {
+      SpvReflectEntryPoint* p_entry = &p_module->entry_points[i];
+      if (IsNotNull(p_entry->interface_variables)) {
+        for (size_t j = 0; j < p_entry->interface_variable_count; j++) {
+          SafeFreeInterfaceVariable(&p_entry->interface_variables[j]);
+        }
+      }
+      if (IsNotNull(p_entry->descriptor_sets)) {
+        for (uint32_t j = 0; j < p_entry->descriptor_set_count; ++j) {
+          SafeFree(p_entry->descriptor_sets[j].bindings);
+        }
+      }
+      SafeFree(p_entry->descriptor_sets);
+      SafeFree(p_entry->input_variables);
+      SafeFree(p_entry->output_variables);
+      SafeFree(p_entry->interface_variables);
+      SafeFree(p_entry->used_uniforms);
+      SafeFree(p_entry->used_push_constants);
+      SafeFree(p_entry->execution_modes);
     }
-    for (uint32_t j = 0; j < p_entry->descriptor_set_count; ++j) {
-      SafeFree(p_entry->descriptor_sets[j].bindings);
-    }
-    SafeFree(p_entry->descriptor_sets);
-    SafeFree(p_entry->input_variables);
-    SafeFree(p_entry->output_variables);
-    SafeFree(p_entry->interface_variables);
-    SafeFree(p_entry->used_uniforms);
-    SafeFree(p_entry->used_push_constants);
-    SafeFree(p_entry->execution_modes);
   }
   SafeFree(p_module->capabilities);
   SafeFree(p_module->entry_points);
   SafeFree(p_module->spec_constants);
 
   // Push constants
-  for (size_t i = 0; i < p_module->push_constant_block_count; ++i) {
-    SafeFreeBlockVariables(&p_module->push_constant_blocks[i]);
+  if (IsNotNull(p_module->push_constant_blocks)) {
+    for (size_t i = 0; i < p_module->push_constant_block_count; ++i) {
+      SafeFreeBlockVariables(&p_module->push_constant_blocks[i]);
+    }
   }
   SafeFree(p_module->push_constant_blocks);
 
   // Type infos
-  for (size_t i = 0; i < p_module->_internal->type_description_count; ++i) {
-    SpvReflectTypeDescription* p_type = &p_module->_internal->type_descriptions[i];
-    if (IsNotNull(p_type->members)) {
-      SafeFreeTypes(p_type);
+  if (IsNotNull(p_module->_internal->type_descriptions)) {
+    for (size_t i = 0; i < p_module->_internal->type_description_count; ++i) {
+      SpvReflectTypeDescription* p_type = &p_module->_internal->type_descriptions[i];
+      if (IsNotNull(p_type->members)) {
+        SafeFreeTypes(p_type);
+      }
+      SafeFree(p_type->members);
     }
-    SafeFree(p_type->members);
   }
   SafeFree(p_module->_internal->type_descriptions);
 

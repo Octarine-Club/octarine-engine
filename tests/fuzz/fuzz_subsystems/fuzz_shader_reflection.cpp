@@ -904,16 +904,22 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, std::size_t size) {
     return 0;
   }
 
-  if (data[0] == 0x01U) {
-    FuzzAssetCatalogManifest(data + 1, size - 1);
-  } else if (data[0] == 0x02U) {
-    FuzzSceneAssetScanner(data + 1, size - 1);
-  } else if (data[0] == 0x03U) {
-    FuzzAssetCatalogFilesystem(data + 1, size - 1);
-  } else if (data[0] == 0x04U) {
-    FuzzMaterialPlanAndRegistry(data + 1, size - 1);
-  } else {
-    FuzzShaderReflectionJson(data, size);
+  switch (data[0] % 5U) {
+    case 0U:
+      FuzzShaderReflectionJson(data + 1, size - 1);
+      break;
+    case 1U:
+      FuzzAssetCatalogManifest(data + 1, size - 1);
+      break;
+    case 2U:
+      FuzzSceneAssetScanner(data + 1, size - 1);
+      break;
+    case 3U:
+      FuzzAssetCatalogFilesystem(data + 1, size - 1);
+      break;
+    case 4U:
+      FuzzMaterialPlanAndRegistry(data + 1, size - 1);
+      break;
   }
   return 0;
 }

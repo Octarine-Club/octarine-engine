@@ -9,6 +9,7 @@ on:
     paths:
       - 'src/**'
       - 'tests/**'
+      - 'tools/**'
       - 'CMakeLists.txt'
       - 'cmake/**'
       - 'CMakePresets.json'
@@ -24,6 +25,7 @@ on:
     paths:
       - 'src/**'
       - 'tests/**'
+      - 'tools/**'
       - 'CMakeLists.txt'
       - 'cmake/**'
       - 'CMakePresets.json'

@@ -35,6 +35,7 @@
 #include "Crypto/Hash.h"
 #include "Crypto/KeyDerivation.h"
 #include "Crypto/LuaBytecodeScrambler.h"
+#include "General/Assert.h"
 #include "General/Logger.h"
 #include "General/Utf8Path.h"
 
@@ -452,6 +453,9 @@ SDL_IOStream* AssetPak::OpenIO(const std::string& relPath) const {
   if (it == entries_.end()) {
     return nullptr;
   }
+
+  OCT_VERIFY(it->second.offset <= data_size_ && it->second.size <= data_size_ - it->second.offset,
+             "AssetPak TOC entry exceeds mapped pak region");
 
   std::array<std::uint8_t, 12> nonce{};
   std::memcpy(nonce.data(), &it->second.pathHash, 8);

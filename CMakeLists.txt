@@ -615,6 +615,8 @@ if (CLANG_FORMAT_EXE)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/octarine-shaderc/src/*.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/octarine-shaderc/src/*.h"
     )
     add_custom_target(format
             COMMAND ${CLANG_FORMAT_EXE} -i -style=file ${FORMAT_SOURCES}
@@ -744,8 +746,15 @@ if (OCTARINE_ENABLE_BENCHMARKS)
 endif ()
 
 # =============================================================================
-# Tests
+# Tests & Fuzzers
 # =============================================================================
+
+if ((OCTARINE_ENABLE_TESTS OR OCTARINE_BUILD_FUZZERS) AND NOT TARGET octarine_shaderc_core)
+    # Build octarine_shaderc_core (Reflector + vendored SPIRV-Reflect) for unit tests and fuzzers.
+    # Never linked into OctarineEngine so shipped binaries keep zero runtime shader compiler deps.
+    set(OCTARINE_SHADERC_BUILD_CLI OFF CACHE BOOL "Skip CLI in engine test/fuzz subbuild" FORCE)
+    add_subdirectory(tools/octarine-shaderc)
+endif ()
 
 if (OCTARINE_ENABLE_TESTS)
     enable_testing()

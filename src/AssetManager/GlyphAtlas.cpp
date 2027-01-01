@@ -2,13 +2,35 @@
 
 #include <algorithm>
 #include <cstring>
-
-#define STB_IMAGE_IMPLEMENTATION
+#include <limits>
 #include <sol/sol.hpp>
 
 #include "Crypto/LuaProtect.h"
 #include "General/Logger.h"
-#include "stb/stb_image.h"
+
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Weverything"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
+#pragma GCC diagnostic ignored "-Wsign-conversion"
+#pragma GCC diagnostic ignored "-Wshadow"
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#elif defined(_MSC_VER)
+#pragma warning(push, 0)
+#endif
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#elif defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 GlyphAtlas::GlyphAtlas(GlyphAtlas&& other) noexcept
     : pixels_(std::move(other.pixels_)),
@@ -38,6 +60,38 @@ GlyphAtlas::~GlyphAtlas() {
   if (source_surface_ != nullptr) SDL_DestroySurface(source_surface_);
 }
 
+namespace {
+bool DecodeAtlasPng(SDL_IOStream* pngIo, const std::string& debugPngName, std::vector<std::uint8_t>& outPixels,
+                    int& outW, int& outH) {
+  std::size_t pngBytes = 0;
+  void* raw = SDL_LoadFile_IO(pngIo, &pngBytes, true);
+  if (raw == nullptr) {
+    Logger::Error("GlyphAtlas::Load: SDL_LoadFile_IO failed for " + debugPngName + ": " + std::string(SDL_GetError()));
+    return false;
+  }
+  if (pngBytes == 0 || pngBytes > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+    SDL_free(raw);
+    Logger::Error("GlyphAtlas::Load: invalid PNG size for " + debugPngName);
+    return false;
+  }
+  int w = 0, h = 0, channels = 0;
+  stbi_uc* decoded =
+      stbi_load_from_memory(static_cast<const stbi_uc*>(raw), static_cast<int>(pngBytes), &w, &h, &channels, 4);
+  SDL_free(raw);
+  if (decoded == nullptr || w <= 0 || h <= 0) {
+    if (decoded != nullptr) stbi_image_free(decoded);
+    Logger::Error("GlyphAtlas::Load: stbi_load_from_memory failed for " + debugPngName);
+    return false;
+  }
+  const std::size_t pixelBytes = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4U;
+  outPixels.assign(decoded, decoded + pixelBytes);
+  stbi_image_free(decoded);
+  outW = w;
+  outH = h;
+  return true;
+}
+}  // namespace
+
 bool GlyphAtlas::Load(SDL_IOStream* pngIo, SDL_IOStream* luaIo, const std::string& debugPngName,
                       const std::string& debugLuaName) {
   if (pngIo == nullptr || luaIo == nullptr) {
@@ -47,24 +101,12 @@ bool GlyphAtlas::Load(SDL_IOStream* pngIo, SDL_IOStream* luaIo, const std::strin
   }
 
   // PNG -> raw RGBA8.
-  std::size_t pngBytes = 0;
-  void* raw = SDL_LoadFile_IO(pngIo, &pngBytes, true);
-  if (raw == nullptr) {
+  int w = 0;
+  int h = 0;
+  if (!DecodeAtlasPng(pngIo, debugPngName, pixels_, w, h)) {
     SDL_CloseIO(luaIo);
-    Logger::Error("GlyphAtlas::Load: SDL_LoadFile_IO failed for " + debugPngName + ": " + std::string(SDL_GetError()));
     return false;
   }
-  int w = 0, h = 0, channels = 0;
-  stbi_uc* decoded =
-      stbi_load_from_memory(static_cast<const stbi_uc*>(raw), static_cast<int>(pngBytes), &w, &h, &channels, 4);
-  SDL_free(raw);
-  if (decoded == nullptr) {
-    SDL_CloseIO(luaIo);
-    Logger::Error("GlyphAtlas::Load: stbi_load_from_memory failed for " + debugPngName);
-    return false;
-  }
-  pixels_.assign(decoded, decoded + static_cast<std::size_t>(w) * h * 4);
-  stbi_image_free(decoded);
   atlas_width_ = w;
   atlas_height_ = h;
 

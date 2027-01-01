@@ -13,15 +13,20 @@
 #include <vector>
 
 #include "AssetManager/AssetManager.h"
+#include "Components/BoxColliderComponent.h"
 #include "Components/CameraComponents.h"
+#include "Components/CapsuleColliderComponent.h"
 #include "Components/CapsulePrimitiveComponent.h"
+#include "Components/CircleColliderComponent.h"
 #include "Components/CirclePrimitiveComponent.h"
 #include "Components/ColorGridComponent.h"
 #include "Components/GlobalTransformComponent.h"
+#include "Components/LineColliderComponent.h"
 #include "Components/LinePrimitiveComponent.h"
 #include "Components/SpriteComponent.h"
 #include "Components/SquarePrimitiveComponent.h"
 #include "Components/TextLabelComponent.h"
+#include "Components/TriangleColliderComponent.h"
 #include "Components/TrianglePrimitiveComponent.h"
 #include "Components/UIRectComponent.h"
 #include "ECS/Registry.h"
@@ -36,6 +41,7 @@
 #include "Renderer/RenderQueueStats.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/SpriteRenderCache.h"
+#include "Systems/DrawColliderSystem.h"
 #include "Systems/RenderCapsulePrimitiveSystem.h"
 #include "Systems/RenderCirclePrimitiveSystem.h"
 #include "Systems/RenderColorGridSystem.h"
@@ -1675,6 +1681,88 @@ OCTARINE_TEST_SUITE(RenderQueueTest) {
       const auto [expW, expH] = Renderer::ComputeCompositeSize(1280, 720, sdlRenderer, PresentationMode::Expand);
       Check(std::abs(expW - 640.0F) < 1e-3F && std::abs(expH - 360.0F) < 1e-3F,
             "ComputeCompositeSize resolves Expand composite size on software renderer");
+      SDL_DestroyRenderer(sdlRenderer);
+    }
+    SDL_DestroySurface(surf);
+  }
+
+  std::cout << "[systems] DrawColliderSystem renders all 5 collider primitives headlessly\n";
+  {
+    SDL_Surface* surf = SDL_CreateSurface(128, 128, SDL_PIXELFORMAT_RGBA32);
+    SDL_Renderer* sdlRenderer = surf != nullptr ? SDL_CreateSoftwareRenderer(surf) : nullptr;
+    Check(surf != nullptr && sdlRenderer != nullptr, "software renderer created for DrawColliderSystem test");
+    if (sdlRenderer != nullptr) {
+      SDL_SetRenderDrawColor(sdlRenderer, 0, 0, 0, 255);
+      SDL_RenderClear(sdlRenderer);
+
+      Registry registry;
+      EngineContext engineCtx{};
+      engineCtx.sdlRenderer = sdlRenderer;
+      registry.Set<EngineContext>(engineCtx);
+
+      CameraComponent cam{};
+      cam.viewport = {0.0F, 0.0F, 128.0F, 128.0F};
+      cam.zoom = 1.0F;
+      registry.Set<CameraComponent>(cam);
+
+      const Entity boxAabb = registry.CreateEntity();
+      registry.AddComponent<GlobalTransformComponent>(boxAabb,
+                                                      GlobalTransformComponent{{10.0F, 10.0F}, {1.0F, 1.0F}, 0.0F});
+      registry.AddComponent<BoxColliderComponent>(boxAabb, BoxColliderComponent{20, 14, {0.0F, 0.0F}, false});
+
+      const Entity boxRot = registry.CreateEntity();
+      registry.AddComponent<GlobalTransformComponent>(boxRot,
+                                                      GlobalTransformComponent{{50.0F, 20.0F}, {1.0F, 1.0F}, 0.5F});
+      registry.AddComponent<BoxColliderComponent>(boxRot, BoxColliderComponent{18, 12, {2.0F, 2.0F}, true});
+
+      const Entity circle = registry.CreateEntity();
+      registry.AddComponent<GlobalTransformComponent>(circle,
+                                                      GlobalTransformComponent{{90.0F, 30.0F}, {1.0F, 1.0F}, 0.0F});
+      registry.AddComponent<CircleColliderComponent>(circle, CircleColliderComponent{12.0F, {0.0F, 0.0F}, false});
+
+      const Entity capsule = registry.CreateEntity();
+      registry.AddComponent<GlobalTransformComponent>(capsule,
+                                                      GlobalTransformComponent{{25.0F, 70.0F}, {1.0F, 1.0F}, 0.25F});
+      registry.AddComponent<CapsuleColliderComponent>(
+          capsule, CapsuleColliderComponent{{0.0F, 0.0F}, {24.0F, 10.0F}, 6.0F, false});
+
+      const Entity degCapsule = registry.CreateEntity();
+      registry.AddComponent<GlobalTransformComponent>(degCapsule,
+                                                      GlobalTransformComponent{{70.0F, 75.0F}, {1.0F, 1.0F}, 0.0F});
+      registry.AddComponent<CapsuleColliderComponent>(degCapsule,
+                                                      CapsuleColliderComponent{{0.0F, 0.0F}, {0.0F, 0.0F}, 5.0F, true});
+
+      const Entity tri = registry.CreateEntity();
+      registry.AddComponent<GlobalTransformComponent>(tri,
+                                                      GlobalTransformComponent{{95.0F, 85.0F}, {1.0F, 1.0F}, 0.0F});
+      registry.AddComponent<TriangleColliderComponent>(
+          tri, TriangleColliderComponent{{0.0F, 0.0F}, {18.0F, 0.0F}, {9.0F, 16.0F}, false});
+
+      const Entity line = registry.CreateEntity();
+      registry.AddComponent<GlobalTransformComponent>(line,
+                                                      GlobalTransformComponent{{10.0F, 110.0F}, {1.0F, 1.0F}, 0.0F});
+      registry.AddComponent<LineColliderComponent>(line, LineColliderComponent{{0.0F, 0.0F}, {40.0F, 5.0F}, false});
+
+      DrawColliderSystem drawSystem;
+      drawSystem.Draw(&registry);
+      registry.Get<CameraComponent>().zoom = 0.0F;
+      drawSystem.Draw(&registry);
+      registry.ValidateInvariants();
+      SDL_RenderPresent(sdlRenderer);
+
+      int redPixels = 0;
+      for (int y = 0; y < surf->h; ++y) {
+        for (int x = 0; x < surf->w; ++x) {
+          Uint8 r = 0;
+          Uint8 g = 0;
+          Uint8 b = 0;
+          Uint8 a = 0;
+          if (SDL_ReadSurfacePixel(surf, x, y, &r, &g, &b, &a) && r > 200U && g == 0U && b == 0U) {
+            ++redPixels;
+          }
+        }
+      }
+      Check(redPixels > 100, "DrawColliderSystem drew red outlines for all 5 collider primitives");
       SDL_DestroyRenderer(sdlRenderer);
     }
     SDL_DestroySurface(surf);

@@ -27,11 +27,12 @@ if [ ${#staged_all[@]} -gt 0 ] && command -v python3 >/dev/null 2>&1 && [ -f "sc
   fi
 fi
 
-# Match CI's filter exactly: staged add/copy/modify/rename under src/ or tests/, C/C++ extensions.
+# Match CI's filter exactly: staged add/copy/modify/rename under src/, tests/, examples/,
+# or tools/octarine-shaderc/src/ (excluding vendored third_party/), C/C++ extensions.
 files=()
 while IFS= read -r line; do
   [ -n "$line" ] && files+=("$line")
-done < <(git diff --cached --name-only --diff-filter=ACMR -- 'src/*' 'tests/*' \
+done < <(git diff --cached --name-only --diff-filter=ACMR -- 'src/*' 'tests/*' 'examples/*' 'tools/octarine-shaderc/src/*' \
   | grep -E '\.(cpp|h|hpp)$' || true)
 if [ ${#files[@]} -eq 0 ]; then
   exit 0

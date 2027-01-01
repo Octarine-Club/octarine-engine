@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <cstdint>
 #include <cstring>
 #include <new>
 #include <optional>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "Entity.h"
+#include "General/Assert.h"
 
 constexpr size_t kChunkSize = size_t{16} * size_t{1024};  // 16KB
 
@@ -106,6 +108,9 @@ class Chunk {
   explicit Chunk()
       : header_(),
         buffer_(static_cast<unsigned char*>(::operator new[](kUsableSpace, std::align_val_t{kChunkAlignment}))) {
+    OCT_VERIFY(buffer_ != nullptr, "Chunk 16KB aligned allocation returned null");
+    OCT_VERIFY((reinterpret_cast<std::uintptr_t>(buffer_) % kChunkAlignment) == 0U,
+               "Chunk buffer violates 64-byte SIMD alignment");
     header_.entity_count = 0;
     header_.active_count = 0;
   }
@@ -584,6 +589,7 @@ class Archetype {
     if (chunk_capacity_ == 0) {
       throw std::length_error("Combined component size exceeds maximum chunk capacity (16KB)");
     }
+    OCT_VERIFY(current_offset <= kUsableSpace, "Archetype chunk layout exceeds 16KB usable space");
   }
 
   void AssertLocation([[maybe_unused]] const EntityLocation& location) const {

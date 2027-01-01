@@ -1,0 +1,1 @@
+{"schema_version":1,"name":"bad","resources":{"num_samplers":9},"uniform_buffers":[{"size":16,"fields":[{"name":"v","type":"vec3","offset":0,"size":12}]}]}

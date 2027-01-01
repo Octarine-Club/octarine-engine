@@ -140,10 +140,7 @@ target_link_libraries(octarine_core PRIVATE octarine_log ZLIB::ZLIB)
 target_compile_definitions(octarine_core PUBLIC ${_octarine_shared_defines})
 
 # -----------------------------------------------------------------------------
-# octarine_assets — texture / font / audio handle store + catalog + bakers + pak.
-# Per-file warning suppressions cover vendored stb single-header includes
-# (TextureAtlasBaker, AtlasBaker, GlyphAtlas) and the BS.1770 size_t→double math
-# in AudioNormalizer that trips the engine's strict -Wconversion baseline.
+# octarine_assets - texture / font / audio handle store + catalog + bakers + pak.
 # -----------------------------------------------------------------------------
 octarine_library(octarine_assets PCH_ANCHOR ${_octarine_os_pch_anchor}
         AssetManager/AssetCatalog.cpp
@@ -159,23 +156,16 @@ octarine_library(octarine_assets PCH_ANCHOR ${_octarine_os_pch_anchor}
         AssetManager/TextureStore.cpp
         AssetManager/SceneAssetScanner.cpp
 )
-set_source_files_properties(
-        AssetManager/TextureAtlasBaker.cpp
-        AssetManager/AtlasBaker.cpp
-        AssetManager/GlyphAtlas.cpp
-        AssetManager/AudioNormalizer.cpp
-        PROPERTIES
-            COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>"
-            SKIP_PRECOMPILE_HEADERS ON)
 target_link_libraries(octarine_assets PUBLIC
         octarine_core
         SDL3_ttf::SDL3_ttf
         $<IF:$<TARGET_EXISTS:SDL3_mixer::SDL3_mixer>,SDL3_mixer::SDL3_mixer,SDL3_mixer::SDL3_mixer-static>
         $<IF:$<TARGET_EXISTS:SDL3_image::SDL3_image-shared>,SDL3_image::SDL3_image-shared,SDL3_image::SDL3_image-static>
 )
-# libs/stb is its own include root so TextureAtlasBaker.cpp / AtlasBaker.cpp / GlyphAtlas.cpp can
-# write `#include "stb_image.h"` (matches the pattern in scripts/octarine-icon-tool/).
-target_include_directories(octarine_assets PRIVATE "${PROJECT_SOURCE_DIR}/libs/stb")
+# libs/stb is its own SYSTEM include root so vendored stb single-header implementations
+# stay warning-isolated while engine code in TextureAtlasBaker / AtlasBaker / GlyphAtlas
+# compiles under full -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror.
+target_include_directories(octarine_assets SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/libs/stb")
 if (NOT MSVC)
     target_compile_options(octarine_assets PRIVATE $<$<NOT:$<CONFIG:Debug>>:-Os>)
 endif ()

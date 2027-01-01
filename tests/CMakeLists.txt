@@ -127,6 +127,7 @@ endfunction()
 
 set(OCTARINE_ASSET_TEST_FIXTURE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/assets")
 set(OCTARINE_BAKE_FIXTURE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/bake-project")
+set(OCTARINE_SHADERS_DIR "${PROJECT_SOURCE_DIR}/shaders")
 set(OCTARINE_LUA_API_SMOKE_OUTPUT "${PROJECT_SOURCE_DIR}/generated/lua_api.smoke.lua")
 set(OCTARINE_LUA_API_COMPONENTS_OUTPUT "${PROJECT_SOURCE_DIR}/generated/components.json")
 set(OCTARINE_LUA_API_MODULES_OUTPUT "${PROJECT_SOURCE_DIR}/generated/modules.json")
@@ -205,6 +206,8 @@ set(OCTARINE_ENGINE_TEST_FILES
         AssetPipelineTest.cpp
         AssetPakTest.cpp
         AssetStoreTest.cpp
+        AtlasBakerTest.cpp
+        AssetHotReloadTest.cpp
         SceneSwapStressTest.cpp
         LuaApiSmokeTest.cpp
         LuaBehaviorTest.cpp
@@ -366,14 +369,11 @@ if (UNIX AND NOT APPLE AND NOT ANDROID)
     list(APPEND _octarine_shipped_test_sources "${PROJECT_SOURCE_DIR}/src/General/SDL3_Linux_Stubs.cpp")
 endif ()
 add_library(octarine_assets_shipped_test STATIC ${_octarine_shipped_test_sources})
-set_source_files_properties("${PROJECT_SOURCE_DIR}/src/AssetManager/GlyphAtlas.cpp" PROPERTIES
-        COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>"
-        SKIP_PRECOMPILE_HEADERS ON)
 target_include_directories(octarine_assets_shipped_test PUBLIC
         "${PROJECT_SOURCE_DIR}/src"
         "${PROJECT_SOURCE_DIR}/libs"
 )
-target_include_directories(octarine_assets_shipped_test PRIVATE "${PROJECT_SOURCE_DIR}/libs/stb")
+target_include_directories(octarine_assets_shipped_test SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/libs/stb")
 target_compile_definitions(octarine_assets_shipped_test PUBLIC
         GLM_FORCE_INTRINSICS
         SOL_ALL_SAFETIES_ON=1
@@ -408,6 +408,12 @@ octarine_add_test(OctarineShippedPakSmokeTest ShippedPakSmokeTest
         LIBS octarine_assets_shipped_test
 )
 
+octarine_add_test(OctarineShadercReflectorTest ShadercReflectorTest
+        SOURCES ShadercReflectorTest.cpp
+        INCLUDES "${PROJECT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_BINARY_DIR}"
+        LIBS octarine_shaderc_core
+)
+
 if (NOT ANDROID AND NOT OCTARINE_SHIPPED)
     add_test(NAME HeadlessMissingProjectExitsFast
             COMMAND $<TARGET_FILE:${PROJECT_NAME}> --headless "${CMAKE_CURRENT_BINARY_DIR}/nonexistent_project_dir_xyz"
@@ -431,6 +437,7 @@ set(_octarine_all_test_targets
         OctarineLuaProfilerStubTest
         OctarineMemoryAndAllocTest
         OctarineShippedPakSmokeTest
+        OctarineShadercReflectorTest
 )
 if (TARGET OctarineTraceAndTimingNoProfilingTest)
     list(APPEND _octarine_all_test_targets OctarineTraceAndTimingNoProfilingTest)
