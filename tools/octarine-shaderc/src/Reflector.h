@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace octarine::shaderc {
@@ -58,6 +59,9 @@ struct ReflectedShader {
 [[nodiscard]] bool ReflectAndValidateSpirv(const std::vector<std::uint8_t>& spirvBytes,
                                            const std::string& diagnosticLabel, ReflectedShader& out,
                                            std::vector<std::string>& errors);
+
+[[nodiscard]] bool ValidateManualShaderJsonString(std::string_view jsonText, const std::string& label,
+                                                  std::vector<std::string>& errors);
 
 [[nodiscard]] bool ValidateManualShaderJson(const std::filesystem::path& jsonPath, std::vector<std::string>& errors);
 

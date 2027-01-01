@@ -65,9 +65,9 @@ fi
 # only available under LLVM Clang with the clang-fuzz preset, not in the standard lint database).
 # Include .h/.hpp headers so edits to header-only systems, components, and Lua bindings are gated.
 merge_base="$(git merge-base "$base" HEAD 2>/dev/null || echo "$base")"
-changed="$(git diff --name-only --diff-filter=ACMR "$merge_base" -- 'src/*' 'tests/*' 'examples/*' | grep -E '\.(cpp|h|hpp)$' | grep -v '^tests/fuzz/' || true)"
+changed="$(git diff --name-only --diff-filter=ACMR "$merge_base" -- 'src/*' 'tests/*' 'examples/*' 'tools/octarine-shaderc/src/*' | grep -E '\.(cpp|h|hpp)$' | grep -v '^tests/fuzz/' || true)"
 if [ -z "$changed" ]; then
-  echo "lint-diff: no changed C/C++ source or header files under src/, tests/, or examples/ - nothing to lint."
+  echo "lint-diff: no changed C/C++ source or header files under src/, tests/, examples/, or tools/octarine-shaderc/src/ - nothing to lint."
   exit 0
 fi
 printf 'lint-diff: tidying changed lines in:\n%s\n' "$(printf '  %s\n' $changed)"

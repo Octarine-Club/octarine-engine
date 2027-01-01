@@ -5,6 +5,7 @@
 #include <cstring>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <set>
 #include <sstream>
@@ -64,14 +65,14 @@ bool ValidateFieldAlignment(const std::string& label, const std::string& fieldNa
                      " is not " + std::to_string(expectedAlign) + "-byte aligned.");
     return false;
   }
+  if (expectedSize > blockSize || offset > blockSize - expectedSize) {
+    errors.push_back(label + ": uniform '" + fieldName + "' exceeds uniform block size (" + std::to_string(blockSize) +
+                     ").");
+    return false;
+  }
   if (expectedSize <= 16U && (offset / 16U) != ((offset + expectedSize - 1U) / 16U)) {
     errors.push_back(label + ": uniform '" + fieldName + "' (" + typeToken + ") at offset " + std::to_string(offset) +
                      " crosses a 16-byte std140 boundary.");
-    return false;
-  }
-  if (offset + expectedSize > blockSize) {
-    errors.push_back(label + ": uniform '" + fieldName + "' exceeds uniform block size (" + std::to_string(blockSize) +
-                     ").");
     return false;
   }
   return true;
@@ -247,53 +248,354 @@ void CollectSamplers(const std::vector<SpvReflectDescriptorBinding*>& bindings, 
   out.numSamplers = static_cast<std::uint32_t>(out.samplers.size());
 }
 
+void CollectUniformBufferBinding(const SpvReflectDescriptorBinding& b, const std::string& label, ReflectedShader& out,
+                                 std::vector<std::string>& errors) {
+  if (b.set != 3U) {
+    const std::string name = (b.name != nullptr) ? b.name : "";
+    errors.push_back(label + ": uniform buffer '" + name + "' is in set " + std::to_string(b.set) +
+                     ", expected set 3 (space3).");
+    return;
+  }
+  if (b.binding != 0U) {
+    errors.push_back(label + ": v1 only supports a single uniform buffer at set 3, binding 0 (found binding " +
+                     std::to_string(b.binding) + ").");
+    return;
+  }
+  if (b.block.size > kMaxUniformBytes) {
+    errors.push_back(label + ": uniform buffer size " + std::to_string(b.block.size) + " exceeds maximum " +
+                     std::to_string(kMaxUniformBytes) + " bytes.");
+    return;
+  }
+  const std::uint32_t paddedSize = RoundUp16(b.block.size);
+  ReflectedUniformBuffer ubo{};
+  ubo.name = (b.name != nullptr && b.name[0] != '\0') ? b.name : "Params";
+  ubo.set = 3U;
+  ubo.binding = 0U;
+  ubo.size = paddedSize;
+
+  for (std::uint32_t i = 0; i < b.block.member_count; ++i) {
+    const auto& m = b.block.members[i];
+    const std::string fname = (m.name != nullptr) ? m.name : ("field_" + std::to_string(i));
+    const std::string token = MapReflectType(m);
+    if (ValidateFieldAlignment(label, fname, token, m.offset, m.size, paddedSize, errors)) {
+      ubo.fields.push_back(ReflectedField{fname, token, m.offset, m.size});
+    }
+  }
+  std::ranges::sort(ubo.fields, [](const ReflectedField& a, const ReflectedField& b2) { return a.offset < b2.offset; });
+  out.uniformBuffers.push_back(std::move(ubo));
+}
+
 void CollectUniformBuffers(const std::vector<SpvReflectDescriptorBinding*>& bindings, const std::string& label,
                            ReflectedShader& out, std::vector<std::string>& errors) {
   for (const auto* b : bindings) {
     if (b == nullptr || b->descriptor_type != SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_BUFFER) continue;
-    if (b->set != 3U) {
-      errors.push_back(label + ": uniform buffer '" + (b->name ? b->name : "") + "' is in set " +
-                       std::to_string(b->set) + ", expected set 3 (space3).");
-      continue;
-    }
-    if (b->binding != 0U) {
-      errors.push_back(label + ": v1 only supports a single uniform buffer at set 3, binding 0 (found binding " +
-                       std::to_string(b->binding) + ").");
-      continue;
-    }
-    const std::uint32_t paddedSize = RoundUp16(b->block.size);
-    if (paddedSize > kMaxUniformBytes) {
-      errors.push_back(label + ": uniform buffer size " + std::to_string(paddedSize) + " exceeds maximum " +
-                       std::to_string(kMaxUniformBytes) + " bytes.");
-      continue;
-    }
-    ReflectedUniformBuffer ubo{};
-    ubo.name = (b->name != nullptr && b->name[0] != '\0') ? b->name : "Params";
-    ubo.set = 3U;
-    ubo.binding = 0U;
-    ubo.size = paddedSize;
-
-    for (std::uint32_t i = 0; i < b->block.member_count; ++i) {
-      const auto& m = b->block.members[i];
-      const std::string fname = (m.name != nullptr) ? m.name : ("field_" + std::to_string(i));
-      const std::string token = MapReflectType(m);
-      if (ValidateFieldAlignment(label, fname, token, m.offset, m.size, paddedSize, errors)) {
-        ubo.fields.push_back(ReflectedField{fname, token, m.offset, m.size});
-      }
-    }
-    std::sort(ubo.fields.begin(), ubo.fields.end(),
-              [](const ReflectedField& a, const ReflectedField& b2) { return a.offset < b2.offset; });
-    out.uniformBuffers.push_back(std::move(ubo));
+    CollectUniformBufferBinding(*b, label, out, errors);
   }
   out.numUniformBuffers = static_cast<std::uint32_t>(out.uniformBuffers.size());
+}
+
+bool HasNulInWords(const std::uint8_t* bytes, const std::size_t startWord, const std::size_t endWord) {
+  if (startWord >= endWord) {
+    return false;
+  }
+  const std::size_t startByte = startWord * 4U;
+  const std::size_t byteLen = (endWord - startWord) * 4U;
+  return std::memchr(bytes + startByte, 0, byteLen) != nullptr;
+}
+
+std::uint32_t ReadLe32(const std::uint8_t* p) {
+  return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8U) |
+         (static_cast<std::uint32_t>(p[2]) << 16U) | (static_cast<std::uint32_t>(p[3]) << 24U);
+}
+
+std::size_t MinWordCountForOpcode(const std::uint16_t opcode) {
+  switch (opcode) {
+    case 2U:    // OpSourceContinued
+    case 4U:    // OpSourceExtension
+    case 10U:   // OpExtension
+    case 17U:   // OpCapability
+    case 19U:   // OpTypeVoid
+    case 20U:   // OpTypeBool
+    case 21U:   // OpTypeInt
+    case 22U:   // OpTypeFloat
+    case 23U:   // OpTypeVector
+    case 24U:   // OpTypeMatrix
+    case 26U:   // OpTypeSampler
+    case 30U:   // OpTypeStruct
+    case 31U:   // OpTypeOpaque
+    case 33U:   // OpTypeFunction
+    case 34U:   // OpTypeEvent
+    case 35U:   // OpTypeDeviceEvent
+    case 36U:   // OpTypeReserveId
+    case 37U:   // OpTypeQueue
+    case 38U:   // OpTypePipe
+    case 248U:  // OpLabel
+      return 2U;
+    case 3U:   // OpSource
+    case 5U:   // OpName
+    case 7U:   // OpString
+    case 11U:  // OpExtInstImport
+    case 14U:  // OpMemoryModel
+    case 16U:  // OpExecutionMode
+    case 27U:  // OpTypeSampledImage
+    case 29U:  // OpTypeRuntimeArray
+    case 39U:  // OpTypeForwardPointer
+    case 41U:  // OpConstantTrue
+    case 42U:  // OpConstantFalse
+    case 43U:  // OpConstant
+    case 44U:  // OpConstantComposite
+    case 45U:  // OpConstantSampler
+    case 46U:  // OpConstantNull
+    case 48U:  // OpSpecConstantTrue
+    case 49U:  // OpSpecConstantFalse
+    case 50U:  // OpSpecConstant
+    case 51U:  // OpSpecConstantComposite
+    case 52U:  // OpSpecConstantOp
+    case 55U:  // OpFunctionParameter
+    case 71U:  // OpDecorate
+      return 3U;
+    case 6U:    // OpMemberName
+    case 15U:   // OpEntryPoint
+    case 28U:   // OpTypeArray
+    case 32U:   // OpTypePointer
+    case 59U:   // OpVariable
+    case 61U:   // OpLoad
+    case 65U:   // OpAccessChain
+    case 66U:   // OpInBoundsAccessChain
+    case 72U:   // OpMemberDecorate
+    case 124U:  // OpBitcast
+      return 4U;
+    case 54U:  // OpFunction
+      return 5U;
+    case 25U:  // OpTypeImage
+      return 9U;
+    default:
+      return 1U;
+  }
+}
+
+struct SpirvScanState {
+  std::uint32_t idBound = 0U;
+  bool hasEmbeddedSource = false;
+  bool hasFragmentEntryPoint = false;
+  bool inFunction = false;
+  std::set<std::uint32_t> functionIds{};
+  std::set<std::uint32_t> variableIds{};
+  std::vector<std::uint32_t> entryPointFunctionIds{};
+  std::vector<std::uint32_t> entryPointInterfaceIds{};
+};
+
+bool ScanEntryPoint(const std::uint8_t* raw, const std::size_t pos, const std::size_t endWord, SpirvScanState& state,
+                    const std::string& label, std::vector<std::string>& errors) {
+  constexpr std::uint32_t kExecutionModelFragment = 4U;
+  const std::uint32_t execModel = ReadLe32(raw + (pos + 1U) * 4U);
+  const std::uint32_t fnId = ReadLe32(raw + (pos + 2U) * 4U);
+  if (fnId == 0U || fnId >= state.idBound) {
+    errors.push_back(label + ": invalid OpEntryPoint function ID in SPIR-V.");
+    return false;
+  }
+  const std::uint8_t* nameStart = raw + (pos + 3U) * 4U;
+  const std::size_t maxNameBytes = (endWord - (pos + 3U)) * 4U;
+  const auto* nulPos = static_cast<const std::uint8_t*>(std::memchr(nameStart, 0, maxNameBytes));
+  if (nulPos == nullptr) {
+    errors.push_back(label + ": unterminated entrypoint name in SPIR-V.");
+    return false;
+  }
+  const std::size_t nameLenWithNul = static_cast<std::size_t>(nulPos - nameStart) + 1U;
+  const std::size_t nameWords = (nameLenWithNul + 3U) / 4U;
+  for (std::size_t w = pos + 3U + nameWords; w < endWord; ++w) {
+    const std::uint32_t ifaceId = ReadLe32(raw + w * 4U);
+    if (ifaceId == 0U || ifaceId >= state.idBound) {
+      errors.push_back(label + ": invalid OpEntryPoint interface variable ID in SPIR-V.");
+      return false;
+    }
+    state.entryPointInterfaceIds.push_back(ifaceId);
+  }
+  state.entryPointFunctionIds.push_back(fnId);
+  if (execModel == kExecutionModelFragment) {
+    state.hasFragmentEntryPoint = true;
+  }
+  return true;
+}
+
+bool RequireNulTerminated(const std::uint8_t* raw, const std::size_t startWord, const std::size_t endWord,
+                          const std::string& label, const char* errMsg, std::vector<std::string>& errors) {
+  if (!HasNulInWords(raw, startWord, endWord)) {
+    errors.push_back(label + errMsg);
+    return false;
+  }
+  return true;
+}
+
+bool ScanMemberInstruction(const std::uint8_t* raw, const std::size_t pos, const std::size_t endWord,
+                           const bool requireNul, const std::string& label, std::vector<std::string>& errors) {
+  constexpr std::uint32_t kMaxSafeMemberIndex = 1024U;
+  if (ReadLe32(raw + (pos + 2U) * 4U) >= kMaxSafeMemberIndex) {
+    errors.push_back(label + ": SPIR-V member index out of safe range.");
+    return false;
+  }
+  if (requireNul && !HasNulInWords(raw, pos + 3U, endWord)) {
+    errors.push_back(label + ": malformed OpMemberName in SPIR-V.");
+    return false;
+  }
+  return true;
+}
+
+bool ScanFunctionStart(const std::uint8_t* raw, const std::size_t pos, SpirvScanState& state, const std::string& label,
+                       std::vector<std::string>& errors) {
+  if (state.inFunction) {
+    errors.push_back(label + ": nested OpFunction without OpFunctionEnd.");
+    return false;
+  }
+  state.inFunction = true;
+  const std::uint32_t fnId = ReadLe32(raw + (pos + 2U) * 4U);
+  if (fnId > 0U && fnId < state.idBound) {
+    state.functionIds.insert(fnId);
+  }
+  return true;
+}
+
+bool ScanSpirvInstruction(const std::uint8_t* raw, const std::size_t pos, const std::size_t endWord,
+                          const std::uint16_t opcode, SpirvScanState& state, const std::string& label,
+                          std::vector<std::string>& errors) {
+  constexpr std::uint16_t kOpSourceContinued = 2U;
+  constexpr std::uint16_t kOpSource = 3U;
+  constexpr std::uint16_t kOpSourceExtension = 4U;
+  constexpr std::uint16_t kOpName = 5U;
+  constexpr std::uint16_t kOpMemberName = 6U;
+  constexpr std::uint16_t kOpString = 7U;
+  constexpr std::uint16_t kOpExtension = 10U;
+  constexpr std::uint16_t kOpExtInstImport = 11U;
+  constexpr std::uint16_t kOpEntryPoint = 15U;
+  constexpr std::uint16_t kOpFunction = 54U;
+  constexpr std::uint16_t kOpFunctionEnd = 56U;
+  constexpr std::uint16_t kOpVariable = 59U;
+  constexpr std::uint16_t kOpMemberDecorate = 72U;
+
+  switch (opcode) {
+    case kOpSource:
+      if (endWord - pos >= 5U) {
+        if (!RequireNulTerminated(raw, pos + 4U, endWord, label, ": unterminated string in OpSource.", errors)) {
+          return false;
+        }
+        state.hasEmbeddedSource = true;
+      }
+      return true;
+    case kOpSourceContinued:
+      if (!state.hasEmbeddedSource || !HasNulInWords(raw, pos + 1U, endWord)) {
+        errors.push_back(label + ": malformed or orphaned OpSourceContinued.");
+        return false;
+      }
+      return true;
+    case kOpSourceExtension:
+    case kOpExtension:
+      return RequireNulTerminated(raw, pos + 1U, endWord, label, ": unterminated extension string in SPIR-V.", errors);
+    case kOpName:
+    case kOpString:
+    case kOpExtInstImport:
+      return RequireNulTerminated(raw, pos + 2U, endWord, label, ": unterminated name/string literal in SPIR-V.",
+                                  errors);
+    case kOpMemberName:
+      return ScanMemberInstruction(raw, pos, endWord, true, label, errors);
+    case kOpMemberDecorate:
+      return ScanMemberInstruction(raw, pos, endWord, false, label, errors);
+    case kOpEntryPoint:
+      return ScanEntryPoint(raw, pos, endWord, state, label, errors);
+    case kOpFunction:
+      return ScanFunctionStart(raw, pos, state, label, errors);
+    case kOpFunctionEnd:
+      if (!state.inFunction) {
+        errors.push_back(label + ": orphaned OpFunctionEnd.");
+        return false;
+      }
+      state.inFunction = false;
+      return true;
+    case kOpVariable: {
+      const std::uint32_t varId = ReadLe32(raw + (pos + 2U) * 4U);
+      if (varId > 0U && varId < state.idBound) {
+        state.variableIds.insert(varId);
+      }
+      return true;
+    }
+    default:
+      return true;
+  }
+}
+
+bool ValidateEntryPointReferences(const SpirvScanState& state, const std::string& label,
+                                  std::vector<std::string>& errors) {
+  if (state.inFunction) {
+    errors.push_back(label + ": unterminated OpFunction in SPIR-V.");
+    return false;
+  }
+  if (!state.hasFragmentEntryPoint) {
+    errors.push_back(label + ": expected fragment shader stage.");
+    return false;
+  }
+  for (const std::uint32_t fnId : state.entryPointFunctionIds) {
+    if (!state.functionIds.contains(fnId)) {
+      errors.push_back(label + ": OpEntryPoint references undefined function ID.");
+      return false;
+    }
+  }
+  for (const std::uint32_t varId : state.entryPointInterfaceIds) {
+    if (!state.variableIds.contains(varId)) {
+      errors.push_back(label + ": OpEntryPoint references undefined interface variable ID.");
+      return false;
+    }
+  }
+  return true;
+}
+
+// Pre-validate SPIR-V binary framing, minimum operand counts, NUL-terminated literal strings, and
+// entrypoint ID references before invoking vendored SPIRV-Reflect, preventing OOB reads,
+// null-derefs, and huge-bound OOM on malformed inputs.
+bool ValidateSpirvFraming(const std::vector<std::uint8_t>& spirvBytes, const std::string& label,
+                          std::vector<std::string>& errors) {
+  constexpr std::uint32_t kSpirvMagic = 0x07230203U;
+  constexpr std::uint32_t kMaxSafeBound = 1U << 18U;  // 262,144 IDs
+
+  if (spirvBytes.size() < 20U || (spirvBytes.size() % 4U) != 0U) {
+    errors.push_back(label + ": invalid SPIR-V binary size.");
+    return false;
+  }
+  const std::uint8_t* raw = spirvBytes.data();
+  if (ReadLe32(raw) != kSpirvMagic) {
+    errors.push_back(label + ": invalid SPIR-V magic number.");
+    return false;
+  }
+  const std::uint32_t idBound = ReadLe32(raw + 12U);
+  if (idBound == 0U || idBound > kMaxSafeBound) {
+    errors.push_back(label + ": SPIR-V ID bound out of safe range.");
+    return false;
+  }
+
+  SpirvScanState state{};
+  state.idBound = idBound;
+  const std::size_t totalWords = spirvBytes.size() / 4U;
+  std::size_t pos = 5U;
+  while (pos < totalWords) {
+    const std::uint32_t head = ReadLe32(raw + pos * 4U);
+    const auto wordCount = static_cast<std::size_t>(head >> 16U);
+    const auto opcode = static_cast<std::uint16_t>(head & 0xFFFFU);
+    if (wordCount == 0U || wordCount > totalWords - pos || wordCount < MinWordCountForOpcode(opcode)) {
+      errors.push_back(label + ": truncated or malformed SPIR-V instruction.");
+      return false;
+    }
+    const std::size_t endWord = pos + wordCount;
+    if (!ScanSpirvInstruction(raw, pos, endWord, opcode, state, label, errors)) {
+      return false;
+    }
+    pos = endWord;
+  }
+  return ValidateEntryPointReferences(state, label, errors);
 }
 
 }  // namespace
 
 bool ReflectAndValidateSpirv(const std::vector<std::uint8_t>& spirvBytes, const std::string& diagnosticLabel,
                              ReflectedShader& out, std::vector<std::string>& errors) {
-  if (spirvBytes.size() < 20 || (spirvBytes.size() % 4U) != 0U) {
-    errors.push_back(diagnosticLabel + ": invalid SPIR-V binary size.");
+  if (!ValidateSpirvFraming(spirvBytes, diagnosticLabel, errors)) {
     return false;
   }
 
@@ -341,15 +643,19 @@ void ValidateManualResources(const nlohmann::json& j, const std::string& label, 
     return;
   }
   const auto& res = j["resources"];
-  if (res.contains("num_samplers") && !res["num_samplers"].is_number_unsigned()) {
-    errors.push_back(label + ": resources.num_samplers must be an unsigned integer.");
-  } else if (res.value("num_samplers", 0U) > kMaxSamplers) {
-    errors.push_back(label + ": num_samplers exceeds " + std::to_string(kMaxSamplers) + ".");
+  if (res.contains("num_samplers")) {
+    if (!res["num_samplers"].is_number_unsigned()) {
+      errors.push_back(label + ": resources.num_samplers must be an unsigned integer.");
+    } else if (res["num_samplers"].get<std::uint64_t>() > kMaxSamplers) {
+      errors.push_back(label + ": num_samplers exceeds " + std::to_string(kMaxSamplers) + ".");
+    }
   }
-  if (res.contains("num_uniform_buffers") && !res["num_uniform_buffers"].is_number_unsigned()) {
-    errors.push_back(label + ": resources.num_uniform_buffers must be an unsigned integer.");
-  } else if (res.value("num_uniform_buffers", 0U) > 1U) {
-    errors.push_back(label + ": v1 supports at most 1 uniform buffer.");
+  if (res.contains("num_uniform_buffers")) {
+    if (!res["num_uniform_buffers"].is_number_unsigned()) {
+      errors.push_back(label + ": resources.num_uniform_buffers must be an unsigned integer.");
+    } else if (res["num_uniform_buffers"].get<std::uint64_t>() > 1ULL) {
+      errors.push_back(label + ": v1 supports at most 1 uniform buffer.");
+    }
   }
 }
 
@@ -365,8 +671,16 @@ void ValidateManualField(const nlohmann::json& f, const std::string& label, cons
     errors.push_back(label + ": uniform field requires string 'name'/'type' and unsigned integer 'offset'/'size'.");
     return;
   }
+  const auto offset64 = f["offset"].get<std::uint64_t>();
+  const auto size64 = f["size"].get<std::uint64_t>();
+  constexpr auto kMaxU32 = static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max());
+  if (offset64 > kMaxU32 || size64 > kMaxU32) {
+    errors.push_back(label + ": uniform field '" + f["name"].get<std::string>() +
+                     "' offset or size exceeds 32-bit range.");
+    return;
+  }
   ValidateFieldAlignment(label, f["name"].get<std::string>(), f["type"].get<std::string>(),
-                         f["offset"].get<std::uint32_t>(), f["size"].get<std::uint32_t>(), blockSize, errors);
+                         static_cast<std::uint32_t>(offset64), static_cast<std::uint32_t>(size64), blockSize, errors);
 }
 
 void ValidateManualUniformBuffers(const nlohmann::json& j, const std::string& label, std::vector<std::string>& errors) {
@@ -380,11 +694,13 @@ void ValidateManualUniformBuffers(const nlohmann::json& j, const std::string& la
       errors.push_back(label + ": uniform buffer entry must be an object with unsigned integer 'size'.");
       continue;
     }
-    const auto bsize = ubo["size"].get<std::uint32_t>();
-    if ((bsize % 16U) != 0U || bsize > kMaxUniformBytes) {
+    const auto bsize64 = ubo["size"].get<std::uint64_t>();
+    if ((bsize64 % 16ULL) != 0ULL || bsize64 > kMaxUniformBytes) {
       errors.push_back(
           label + ": uniform buffer size must be a multiple of 16 and <= " + std::to_string(kMaxUniformBytes) + ".");
+      continue;
     }
+    const auto bsize = static_cast<std::uint32_t>(bsize64);
     if (ubo.contains("fields") && ubo["fields"].is_array()) {
       for (const auto& f : ubo["fields"]) {
         ValidateManualField(f, label, bsize, errors);
@@ -395,16 +711,11 @@ void ValidateManualUniformBuffers(const nlohmann::json& j, const std::string& la
 
 }  // namespace
 
-bool ValidateManualShaderJson(const std::filesystem::path& jsonPath, std::vector<std::string>& errors) {
-  std::ifstream in(jsonPath);
-  if (!in) {
-    errors.push_back(jsonPath.string() + ": failed to open file.");
-    return false;
-  }
-  const std::string label = jsonPath.string();
+bool ValidateManualShaderJsonString(const std::string_view jsonText, const std::string& label,
+                                    std::vector<std::string>& errors) {
   nlohmann::json j;
   try {
-    in >> j;
+    j = nlohmann::json::parse(jsonText.begin(), jsonText.end());
   } catch (const std::exception& e) {
     errors.push_back(label + ": invalid JSON: " + e.what());
     return false;
@@ -416,7 +727,7 @@ bool ValidateManualShaderJson(const std::filesystem::path& jsonPath, std::vector
 
   const std::size_t errBefore = errors.size();
   if (!j.contains("schema_version") || !j["schema_version"].is_number_integer() ||
-      j["schema_version"].get<int>() != kShaderJsonSchemaVersion) {
+      j["schema_version"].get<std::int64_t>() != kShaderJsonSchemaVersion) {
     errors.push_back(label + ": missing or unsupported schema_version (expected 1).");
   }
   if (!j.contains("name") || !j["name"].is_string() || j["name"].get<std::string>().empty()) {
@@ -425,6 +736,16 @@ bool ValidateManualShaderJson(const std::filesystem::path& jsonPath, std::vector
   ValidateManualResources(j, label, errors);
   ValidateManualUniformBuffers(j, label, errors);
   return errors.size() == errBefore;
+}
+
+bool ValidateManualShaderJson(const std::filesystem::path& jsonPath, std::vector<std::string>& errors) {
+  std::ifstream in(jsonPath);
+  if (!in) {
+    errors.push_back(jsonPath.string() + ": failed to open file.");
+    return false;
+  }
+  const std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  return ValidateManualShaderJsonString(content, jsonPath.string(), errors);
 }
 
 namespace {
@@ -502,7 +823,7 @@ std::string SerializeShaderJson(const ReflectedShader& shader) {
     backends[fmt] = {{"file", b.file}, {"entrypoint", b.entrypoint}, {"override", b.isOverride}};
   }
   j["backends"] = std::move(backends);
-  return j.dump(2) + "\n";
+  return j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
 }
 
 std::string ComputeSha256Hex(const std::vector<std::uint8_t>& data) {
