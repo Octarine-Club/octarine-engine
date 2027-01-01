@@ -12,6 +12,7 @@
 #include <fstream>
 #include <limits>
 #include <numbers>
+#include <utility>
 #include <vector>
 
 #include "General/Logger.h"
@@ -48,6 +49,30 @@ struct WavData {
   std::vector<float> samples;
 };
 
+bool ValidateWavHeader(const std::string& path, const WavHeader& h) {
+  if (std::memcmp(h.riff, "RIFF", 4) != 0 || std::memcmp(h.wave, "WAVE", 4) != 0 ||
+      std::memcmp(h.fmt, "fmt ", 4) != 0) {
+    Logger::Warn("AudioNormalizer: " + path + " is not a RIFF/WAVE/fmt file");
+    return false;
+  }
+  if (h.audioFormat != 1) {
+    Logger::Warn("AudioNormalizer: " + path + " is not PCM (audio_format=" + std::to_string(h.audioFormat) +
+                 ") - skipping normalize");
+    return false;
+  }
+  if (h.bitsPerSample != 16) {
+    Logger::Warn("AudioNormalizer: " + path + " is not 16-bit PCM (got " + std::to_string(h.bitsPerSample) +
+                 ") - skipping normalize");
+    return false;
+  }
+  if (h.numChannels != 1 && h.numChannels != 2) {
+    Logger::Warn("AudioNormalizer: " + path + " has " + std::to_string(h.numChannels) +
+                 " channels - only mono/stereo supported, skipping");
+    return false;
+  }
+  return true;
+}
+
 bool ReadWav(const std::string& path, WavData& out) {
   std::ifstream f(path, std::ios::binary);
   if (!f) {
@@ -60,45 +85,33 @@ bool ReadWav(const std::string& path, WavData& out) {
     Logger::Warn("AudioNormalizer: short read on header " + path);
     return false;
   }
-  if (std::memcmp(h.riff, "RIFF", 4) != 0 || std::memcmp(h.wave, "WAVE", 4) != 0 ||
-      std::memcmp(h.fmt, "fmt ", 4) != 0) {
-    Logger::Warn("AudioNormalizer: " + path + " is not a RIFF/WAVE/fmt file");
-    return false;
-  }
-  if (h.audioFormat != 1) {
-    Logger::Warn("AudioNormalizer: " + path + " is not PCM (audio_format=" + std::to_string(h.audioFormat) +
-                 ") — skipping normalize");
-    return false;
-  }
-  if (h.bitsPerSample != 16) {
-    Logger::Warn("AudioNormalizer: " + path + " is not 16-bit PCM (got " + std::to_string(h.bitsPerSample) +
-                 ") — skipping normalize");
-    return false;
-  }
-  if (h.numChannels != 1 && h.numChannels != 2) {
-    Logger::Warn("AudioNormalizer: " + path + " has " + std::to_string(h.numChannels) +
-                 " channels — only mono/stereo supported, skipping");
+  if (!ValidateWavHeader(path, h)) {
     return false;
   }
   // The fmt chunk size can be larger than the basic 16-byte WAVEFORMATEX header. Skip the rest.
-  if (h.fmtSize > 16) {
-    f.seekg(h.fmtSize - 16, std::ios::cur);
+  if (h.fmtSize > 16U) {
+    f.seekg(static_cast<std::streamoff>(h.fmtSize - 16U), std::ios::cur);
   }
-  // Walk subchunks until `data` is found — some encoders emit LIST/INFO before data.
+  // Walk subchunks until `data` is found - some encoders emit LIST/INFO before data.
   char tag[4];
   std::uint32_t sz = 0;
   while (f.read(tag, 4)) {
     f.read(reinterpret_cast<char*>(&sz), 4);
     if (std::memcmp(tag, "data", 4) == 0) break;
-    f.seekg(sz, std::ios::cur);
+    f.seekg(static_cast<std::streamoff>(sz), std::ios::cur);
   }
   if (!f || std::memcmp(tag, "data", 4) != 0) {
     Logger::Warn("AudioNormalizer: " + path + " has no data chunk");
     return false;
   }
-  const std::size_t sampleCount = sz / sizeof(std::int16_t);
+  const std::size_t sampleCount = static_cast<std::size_t>(sz) / sizeof(std::int16_t);
+  const std::size_t bytesToRead = sampleCount * sizeof(std::int16_t);
+  if (bytesToRead > static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max())) {
+    Logger::Warn("AudioNormalizer: data chunk too large in " + path);
+    return false;
+  }
   std::vector<std::int16_t> raw(sampleCount);
-  f.read(reinterpret_cast<char*>(raw.data()), sz);
+  f.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(bytesToRead));
   if (!f) {
     Logger::Warn("AudioNormalizer: short read on data " + path);
     return false;
@@ -119,10 +132,15 @@ bool WriteWav(const std::string& path, const WavData& in) {
     Logger::Error("AudioNormalizer: cannot open " + path + " for writing");
     return false;
   }
-  const auto dataBytes = static_cast<std::uint32_t>(in.samples.size() * sizeof(std::int16_t));
+  const std::size_t totalBytes = in.samples.size() * sizeof(std::int16_t);
+  if (totalBytes > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max() - 36U)) {
+    Logger::Error("AudioNormalizer: WAV payload exceeds RIFF 4 GB limit for " + path);
+    return false;
+  }
+  const auto dataBytes = static_cast<std::uint32_t>(totalBytes);
   WavHeader h{};
   std::memcpy(h.riff, "RIFF", 4);
-  h.fileSize = 36 + dataBytes;
+  h.fileSize = 36U + dataBytes;
   std::memcpy(h.wave, "WAVE", 4);
   std::memcpy(h.fmt, "fmt ", 4);
   h.fmtSize = 16;
@@ -130,8 +148,8 @@ bool WriteWav(const std::string& path, const WavData& in) {
   h.numChannels = in.numChannels;
   h.sampleRate = in.sampleRate;
   h.bitsPerSample = 16;
-  h.blockAlign = in.numChannels * 2;
-  h.byteRate = in.sampleRate * h.blockAlign;
+  h.blockAlign = static_cast<std::uint16_t>(in.numChannels * 2U);
+  h.byteRate = in.sampleRate * static_cast<std::uint32_t>(h.blockAlign);
   f.write(reinterpret_cast<const char*>(&h), sizeof(h));
   f.write("data", 4);
   f.write(reinterpret_cast<const char*>(&dataBytes), 4);
@@ -197,14 +215,15 @@ void ApplyBiquadInPlace(std::vector<double>& x, const Biquad& bq) {
 }
 
 std::vector<std::vector<double>> FilterChannelsKWeighted(const WavData& data) {
-  const Biquad stage1 = MakeHighShelf(1681.974450955533, 4.0, 0.7071752369554196, data.sampleRate);
-  const Biquad stage2 = MakeHighPass(38.13547087602444, 0.5003270373238773, data.sampleRate);
+  const auto sampleRate = static_cast<double>(data.sampleRate);
+  const Biquad stage1 = MakeHighShelf(1681.974450955533, 4.0, 0.7071752369554196, sampleRate);
+  const Biquad stage2 = MakeHighPass(38.13547087602444, 0.5003270373238773, sampleRate);
 
   const std::size_t numFrames = data.samples.size() / data.numChannels;
   std::vector<std::vector<double>> chans(data.numChannels, std::vector<double>(numFrames, 0.0));
   for (std::size_t i = 0; i < numFrames; ++i) {
     for (std::uint16_t c = 0; c < data.numChannels; ++c) {
-      chans[c][i] = data.samples[i * data.numChannels + c];
+      chans[c][i] = static_cast<double>(data.samples[i * data.numChannels + c]);
     }
   }
   for (auto& ch : chans) {
@@ -263,8 +282,8 @@ double MeasurePcmLufs(const WavData& data) {
   }
 
   const std::size_t numFrames = data.samples.size() / data.numChannels;
-  const auto blockSize = static_cast<std::size_t>(0.4 * data.sampleRate);
-  const auto hop = static_cast<std::size_t>(0.1 * data.sampleRate);
+  const auto blockSize = static_cast<std::size_t>(0.4 * static_cast<double>(data.sampleRate));
+  const auto hop = static_cast<std::size_t>(0.1 * static_cast<double>(data.sampleRate));
   if (blockSize == 0 || hop == 0 || numFrames < blockSize) {
     return std::numeric_limits<double>::quiet_NaN();
   }
@@ -314,14 +333,15 @@ bool DecodeAudioWithMixer(const std::string& path, WavData& out) {
     return false;
   }
 
-  MIX_AudioDecoder* decoder = MIX_CreateAudioDecoder(path.c_str(), 0);
+  MIX_AudioDecoder* decoder = MIX_CreateAudioDecoder(path.c_str(), 0U);
   if (decoder == nullptr) {
     Logger::Warn("AudioNormalizer: MIX_CreateAudioDecoder failed for " + path + ": " + std::string(SDL_GetError()));
     return false;
   }
 
   SDL_AudioSpec srcSpec{};
-  if (!MIX_GetAudioDecoderFormat(decoder, &srcSpec) || srcSpec.channels <= 0 || srcSpec.freq <= 0) {
+  if (!MIX_GetAudioDecoderFormat(decoder, &srcSpec) || srcSpec.channels <= 0 ||
+      std::cmp_greater(srcSpec.channels, std::numeric_limits<std::uint16_t>::max()) || srcSpec.freq <= 0) {
     Logger::Warn("AudioNormalizer: MIX_GetAudioDecoderFormat failed for " + path);
     MIX_DestroyAudioDecoder(decoder);
     return false;
@@ -336,8 +356,8 @@ bool DecodeAudioWithMixer(const std::string& path, WavData& out) {
   out.sampleRate = static_cast<std::uint32_t>(dstSpec.freq);
   out.samples.clear();
 
-  constexpr int kChunkFloats = 16384;
-  std::vector<float> chunk(static_cast<std::size_t>(kChunkFloats));
+  constexpr std::size_t kChunkFloats = 16384U;
+  std::vector<float> chunk(kChunkFloats);
   while (true) {
     const int bytesRead =
         MIX_DecodeAudio(decoder, chunk.data(), static_cast<int>(chunk.size() * sizeof(float)), &dstSpec);

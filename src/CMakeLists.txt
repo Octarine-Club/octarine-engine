@@ -140,10 +140,7 @@ target_link_libraries(octarine_core PRIVATE octarine_log ZLIB::ZLIB)
 target_compile_definitions(octarine_core PUBLIC ${_octarine_shared_defines})
 
 # -----------------------------------------------------------------------------
-# octarine_assets — texture / font / audio handle store + catalog + bakers + pak.
-# Per-file warning suppressions cover vendored stb single-header includes
-# (TextureAtlasBaker, AtlasBaker, GlyphAtlas) and the BS.1770 size_t→double math
-# in AudioNormalizer that trips the engine's strict -Wconversion baseline.
+# octarine_assets - texture / font / audio handle store + catalog + bakers + pak.
 # -----------------------------------------------------------------------------
 octarine_library(octarine_assets PCH_ANCHOR ${_octarine_os_pch_anchor}
         AssetManager/AssetCatalog.cpp
@@ -159,14 +156,6 @@ octarine_library(octarine_assets PCH_ANCHOR ${_octarine_os_pch_anchor}
         AssetManager/TextureStore.cpp
         AssetManager/SceneAssetScanner.cpp
 )
-set_source_files_properties(
-        AssetManager/TextureAtlasBaker.cpp
-        AssetManager/AtlasBaker.cpp
-        AssetManager/GlyphAtlas.cpp
-        AssetManager/AudioNormalizer.cpp
-        PROPERTIES
-            COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>"
-            SKIP_PRECOMPILE_HEADERS ON)
 target_link_libraries(octarine_assets PUBLIC
         octarine_core
         SDL3_ttf::SDL3_ttf

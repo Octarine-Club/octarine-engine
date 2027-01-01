@@ -366,9 +366,6 @@ if (UNIX AND NOT APPLE AND NOT ANDROID)
     list(APPEND _octarine_shipped_test_sources "${PROJECT_SOURCE_DIR}/src/General/SDL3_Linux_Stubs.cpp")
 endif ()
 add_library(octarine_assets_shipped_test STATIC ${_octarine_shipped_test_sources})
-set_source_files_properties("${PROJECT_SOURCE_DIR}/src/AssetManager/GlyphAtlas.cpp" PROPERTIES
-        COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>"
-        SKIP_PRECOMPILE_HEADERS ON)
 target_include_directories(octarine_assets_shipped_test PUBLIC
         "${PROJECT_SOURCE_DIR}/src"
         "${PROJECT_SOURCE_DIR}/libs"
