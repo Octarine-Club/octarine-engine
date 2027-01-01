@@ -19,7 +19,10 @@ on:
       - 'REUSE.toml'
       - 'license-policy.json'
       - '.clang-tidy'
+      - '.clang-format'
       - 'scripts/**'
+      - 'shaders/**'
+      - 'tools/**'
       - '.github/actions/**'
       - '.github/workflows/build.yml'
   pull_request:
@@ -40,7 +43,10 @@ on:
       - 'REUSE.toml'
       - 'license-policy.json'
       - '.clang-tidy'
+      - '.clang-format'
       - 'scripts/**'
+      - 'shaders/**'
+      - 'tools/**'
       - '.github/actions/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
@@ -791,7 +797,7 @@ jobs:
         run: |
           base="${{ github.event.pull_request.base.sha }}"
           if [ -z "$base" ]; then base="$(git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)"; fi
-          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$base"...HEAD -- 'src/*' 'tests/*' 'examples/*' \
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$base"...HEAD -- 'src/*' 'tests/*' 'examples/*' 'tools/octarine-shaderc/src/*' \
             | grep -E '\.(cpp|h|hpp)$' || true)
           if [ ${#files[@]} -eq 0 ]; then
             echo "No changed C/C++ sources to format-check."

@@ -615,6 +615,8 @@ if (CLANG_FORMAT_EXE)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/octarine-shaderc/src/*.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/octarine-shaderc/src/*.h"
     )
     add_custom_target(format
             COMMAND ${CLANG_FORMAT_EXE} -i -style=file ${FORMAT_SOURCES}

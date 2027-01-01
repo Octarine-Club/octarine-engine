@@ -10,6 +10,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(OCTARINE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors in all configurations" OFF)
+
 if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif ()
@@ -33,7 +35,7 @@ endif ()
 add_library(octarine_spirv_reflect STATIC
     third_party/spirv-reflect/spirv_reflect.c
 )
-target_include_directories(octarine_spirv_reflect PUBLIC
+target_include_directories(octarine_spirv_reflect SYSTEM PUBLIC
     "${CMAKE_CURRENT_LIST_DIR}/third_party/spirv-reflect"
     "${CMAKE_CURRENT_LIST_DIR}/third_party/spirv-reflect/include"
 )
@@ -53,7 +55,7 @@ target_link_libraries(octarine-shaderc PRIVATE octarine_spirv_reflect)
 if (nlohmann_json_FOUND)
     target_link_libraries(octarine-shaderc PRIVATE nlohmann_json::nlohmann_json)
 elseif (OCTARINE_NLOHMANN_JSON_INCLUDE_DIR)
-    target_include_directories(octarine-shaderc PRIVATE "${OCTARINE_NLOHMANN_JSON_INCLUDE_DIR}")
+    target_include_directories(octarine-shaderc SYSTEM PRIVATE "${OCTARINE_NLOHMANN_JSON_INCLUDE_DIR}")
 else ()
     message(FATAL_ERROR "nlohmann/json.hpp not found. Pass -DCMAKE_PREFIX_PATH=<vcpkg_installed> or -DOCTARINE_NLOHMANN_JSON_INCLUDE_DIR=<dir>.")
 endif ()
@@ -67,8 +69,21 @@ set_target_properties(octarine-shaderc PROPERTIES
 )
 
 if (MSVC)
-    target_compile_options(octarine-shaderc PRIVATE /W4 /utf-8)
+    target_compile_options(octarine-shaderc PRIVATE
+        /W4 /permissive- /utf-8
+        /w14242 /w14244 /w14254 /w44456 /w44457 /w44458 /w44459
+    )
+    if (OCTARINE_WARNINGS_AS_ERRORS)
+        target_compile_options(octarine-shaderc PRIVATE /WX)
+    else ()
+        target_compile_options(octarine-shaderc PRIVATE $<IF:$<CONFIG:Debug>,,/WX>)
+    endif ()
     target_compile_definitions(octarine-shaderc PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 else ()
-    target_compile_options(octarine-shaderc PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(octarine-shaderc PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion)
+    if (OCTARINE_WARNINGS_AS_ERRORS)
+        target_compile_options(octarine-shaderc PRIVATE -Werror)
+    else ()
+        target_compile_options(octarine-shaderc PRIVATE $<IF:$<CONFIG:Debug>,,-Werror>)
+    endif ()
 endif ()

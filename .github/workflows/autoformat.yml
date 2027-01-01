@@ -48,7 +48,7 @@ jobs:
         shell: bash
         run: |
           base="${{ github.event.pull_request.base.sha }}"
-          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$base"...HEAD -- 'src/*' 'tests/*' \
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$base"...HEAD -- 'src/*' 'tests/*' 'examples/*' 'tools/octarine-shaderc/src/*' \
             | grep -E '\.(cpp|h|hpp)$' || true)
           if [ ${#files[@]} -eq 0 ]; then
             echo "No changed C/C++ sources to format."
