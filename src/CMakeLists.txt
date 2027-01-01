@@ -162,9 +162,10 @@ target_link_libraries(octarine_assets PUBLIC
         $<IF:$<TARGET_EXISTS:SDL3_mixer::SDL3_mixer>,SDL3_mixer::SDL3_mixer,SDL3_mixer::SDL3_mixer-static>
         $<IF:$<TARGET_EXISTS:SDL3_image::SDL3_image-shared>,SDL3_image::SDL3_image-shared,SDL3_image::SDL3_image-static>
 )
-# libs/stb is its own include root so TextureAtlasBaker.cpp / AtlasBaker.cpp / GlyphAtlas.cpp can
-# write `#include "stb_image.h"` (matches the pattern in scripts/octarine-icon-tool/).
-target_include_directories(octarine_assets PRIVATE "${PROJECT_SOURCE_DIR}/libs/stb")
+# libs/stb is its own SYSTEM include root so vendored stb single-header implementations
+# stay warning-isolated while engine code in TextureAtlasBaker / AtlasBaker / GlyphAtlas
+# compiles under full -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror.
+target_include_directories(octarine_assets SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/libs/stb")
 if (NOT MSVC)
     target_compile_options(octarine_assets PRIVATE $<$<NOT:$<CONFIG:Debug>>:-Os>)
 endif ()
