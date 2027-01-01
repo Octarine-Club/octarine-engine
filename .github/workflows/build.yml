@@ -668,12 +668,13 @@ jobs:
       - name: Build
         run: cmake --build --preset asan-ubsan --parallel
 
-      - name: Run engine tests (ctest under ASan+UBSan)
+      - name: Run engine tests (ctest under ASan+UBSan+LSan)
         env:
           # halt_on_error makes the first finding fail the test instead of logging past it.
-          # Leak checking stays off for now: exit-time leaks in non-instrumented third-party
-          # libs (SDL/Lua via vcpkg) would drown real findings - revisit once a baseline exists.
-          ASAN_OPTIONS: halt_on_error=1:detect_leaks=0
+          # LSan uses tests/lsan.supp to filter known third-party driver/SDL/FreeType/Lua
+          # one-time initializers while catching real engine leaks.
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.supp:print_suppressions=0
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: ctest --test-dir build/asan-ubsan --output-on-failure
 

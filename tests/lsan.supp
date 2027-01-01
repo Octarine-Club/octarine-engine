@@ -1,9 +1,10 @@
 # Octarine Engine - LeakSanitizer (LSan) suppressions for 3rd-party library initializers
 
-# SDL3 video/audio driver and platform initializers
+# SDL3 video/audio driver and Linux D-Bus platform initializers
 leak:libSDL3
 leak:SDL_
-leak:*SDL3*
+leak:libdbus-1
+leak:dbus_
 
 # X11 / Wayland display server handles
 leak:libX11
