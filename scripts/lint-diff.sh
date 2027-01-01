@@ -61,10 +61,13 @@ else
   exit 2
 fi
 
+# Exclude tests/fuzz/: build/lint configures with OCTARINE_BUILD_FUZZERS=OFF (libFuzzer headers are
+# only available under LLVM Clang with the clang-fuzz preset, not in the standard lint database).
+# Include .h/.hpp headers so edits to header-only systems, components, and Lua bindings are gated.
 merge_base="$(git merge-base "$base" HEAD 2>/dev/null || echo "$base")"
-changed="$(git diff --name-only --diff-filter=ACMR "$merge_base" -- 'src/*' 'tests/*' 'examples/*' | grep -E '\.cpp$' | grep -v '^tests/fuzz/' || true)"
+changed="$(git diff --name-only --diff-filter=ACMR "$merge_base" -- 'src/*' 'tests/*' 'examples/*' | grep -E '\.(cpp|h|hpp)$' | grep -v '^tests/fuzz/' || true)"
 if [ -z "$changed" ]; then
-  echo "lint-diff: no changed .cpp files under src/, tests/, or examples/ — nothing to lint."
+  echo "lint-diff: no changed C/C++ source or header files under src/, tests/, or examples/ - nothing to lint."
   exit 0
 fi
 printf 'lint-diff: tidying changed lines in:\n%s\n' "$(printf '  %s\n' $changed)"
@@ -88,7 +91,7 @@ fi
 if [ -z "$diff_tool" ]; then
   diff_tool="$(mktemp -t clang-tidy-diff.XXXXXX.py)"
   diff_tool_is_temp=1
-  curl -fsSL https://raw.githubusercontent.com/llvm/llvm-project/main/clang-tools-extra/clang-tidy/tool/clang-tidy-diff.py -o "$diff_tool"
+  curl -fsSL https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-18.1.8/clang-tools-extra/clang-tidy/tool/clang-tidy-diff.py -o "$diff_tool"
 fi
 
 # Guard: never run a clang-tidy-diff.py that lacks -warnings-as-errors — without it, diagnostics on
@@ -145,7 +148,7 @@ fi
 # vcpkg_installed headers.
 report="$(git diff -U0 "$merge_base" -- $changed \
   | python3 "$diff_tool" -p1 -j0 -path "$tidy_dir" \
-      -clang-tidy-binary "$tidy_bin" "${extra_args[@]}" 2>&1)" || true
+      -clang-tidy-binary "$tidy_bin" ${extra_args[@]+"${extra_args[@]}"} 2>&1)" || true
 printf '%s\n' "$report"
 
 findings="$(printf '%s\n' "$report" \
