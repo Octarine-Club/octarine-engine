@@ -199,14 +199,121 @@ double ComputeIndexedTriangleArea(const SDL_Vertex* vertices, const int vertexCo
 #endif
 
 #if defined(__APPLE__) && TARGET_OS_OSX
+struct ScopedMacAutoreleasePool {
+  void* pool = nullptr;
+
+  ScopedMacAutoreleasePool() noexcept {
+    Class poolClass = objc_getClass("NSAutoreleasePool");
+    if (poolClass == nullptr) {
+      return;
+    }
+    using MsgSendClass = void* (*)(Class, SEL);
+    using MsgSendId = void* (*)(void*, SEL);
+    void* allocated = reinterpret_cast<MsgSendClass>(objc_msgSend)(poolClass, sel_registerName("alloc"));
+    if (allocated != nullptr) {
+      pool = reinterpret_cast<MsgSendId>(objc_msgSend)(allocated, sel_registerName("init"));
+    }
+  }
+  ScopedMacAutoreleasePool(const ScopedMacAutoreleasePool&) = delete;
+  ScopedMacAutoreleasePool& operator=(const ScopedMacAutoreleasePool&) = delete;
+  ScopedMacAutoreleasePool(ScopedMacAutoreleasePool&&) = delete;
+  ScopedMacAutoreleasePool& operator=(ScopedMacAutoreleasePool&&) = delete;
+
+  ~ScopedMacAutoreleasePool() noexcept {
+    if (pool != nullptr) {
+      using MsgSendVoid = void (*)(void*, SEL);
+      reinterpret_cast<MsgSendVoid>(objc_msgSend)(pool, sel_registerName("drain"));
+    }
+  }
+};
+
+void* FindMetalLayerInView(void* rootView, Class metalLayerClass) {
+  if (rootView == nullptr || metalLayerClass == nullptr) {
+    return nullptr;
+  }
+  using MsgSendId = void* (*)(void*, SEL);
+  using MsgSendBoolClass = BOOL (*)(void*, SEL, Class);
+  using MsgSendUInt = unsigned long (*)(void*, SEL);
+  using MsgSendIdAtIndex = void* (*)(void*, SEL, unsigned long);
+
+  SEL layerSel = sel_registerName("layer");
+  SEL isKindSel = sel_registerName("isKindOfClass:");
+  SEL subviewsSel = sel_registerName("subviews");
+  SEL countSel = sel_registerName("count");
+  SEL objectAtIndexSel = sel_registerName("objectAtIndex:");
+
+  constexpr std::size_t kMaxViewStack = 64U;
+  constexpr std::size_t kMaxVisitedViews = 256U;
+  std::array<void*, kMaxViewStack> stack{};
+  stack[0] = rootView;
+  std::size_t stackSize = 1U;
+  std::size_t visited = 0U;
+
+  while (stackSize > 0U && visited < kMaxVisitedViews) {
+    void* view = stack[--stackSize];
+    ++visited;
+    if (void* layer = reinterpret_cast<MsgSendId>(objc_msgSend)(view, layerSel);
+        layer != nullptr && reinterpret_cast<MsgSendBoolClass>(objc_msgSend)(layer, isKindSel, metalLayerClass) != NO) {
+      return layer;
+    }
+    void* subviews = reinterpret_cast<MsgSendId>(objc_msgSend)(view, subviewsSel);
+    if (subviews == nullptr) {
+      continue;
+    }
+    const unsigned long count = reinterpret_cast<MsgSendUInt>(objc_msgSend)(subviews, countSel);
+    for (unsigned long i = 0; i < count && stackSize < kMaxViewStack; ++i) {
+      if (void* subview = reinterpret_cast<MsgSendIdAtIndex>(objc_msgSend)(subviews, objectAtIndexSel, i);
+          subview != nullptr) {
+        stack[stackSize++] = subview;
+      }
+    }
+  }
+  return nullptr;
+}
+
+void* FindMetalLayerForRenderer(SDL_Renderer* sdlRenderer) {
+  if (sdlRenderer == nullptr) {
+    return nullptr;
+  }
+  if (void* layer = SDL_GetRenderMetalLayer(sdlRenderer); layer != nullptr) {
+    return layer;
+  }
+  // SDL3's SDL_GPU 2D renderer does not populate SDL_GetRenderMetalLayer; its CAMetalLayer
+  // lives on the SDL metal subview attached under NSWindow.contentView.
+  SDL_Window* window = SDL_GetRenderWindow(sdlRenderer);
+  if (window == nullptr) {
+    return nullptr;
+  }
+  const SDL_PropertiesID props = SDL_GetWindowProperties(window);
+  void* nsWindow = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
+  if (nsWindow == nullptr) {
+    return nullptr;
+  }
+  Class metalLayerClass = objc_getClass("CAMetalLayer");
+  if (metalLayerClass == nullptr) {
+    return nullptr;
+  }
+  using MsgSendId = void* (*)(void*, SEL);
+  void* contentView = reinterpret_cast<MsgSendId>(objc_msgSend)(nsWindow, sel_registerName("contentView"));
+  return FindMetalLayerInView(contentView, metalLayerClass);
+}
+
 void ConfigureMacMetalLayerVSync(SDL_Renderer* sdlRenderer, const bool enabled) {
-  if (sdlRenderer == nullptr) return;
-  void* layer = SDL_GetRenderMetalLayer(sdlRenderer);
-  if (layer == nullptr) return;
+  const ScopedMacAutoreleasePool autoreleasePool;
+  void* layer = FindMetalLayerForRenderer(sdlRenderer);
+  if (layer == nullptr) {
+    return;
+  }
   // Disable direct WindowServer scanout compositing when VSync is off so WindowServer does not
   // pin two of the three CAMetalLayer drawables across display refresh intervals on lower-Hz monitors.
-  reinterpret_cast<void (*)(void*, SEL, bool)>(objc_msgSend)(layer, sel_registerName("setAllowsDisplayCompositing:"),
-                                                             enabled);
+  SEL setCompositingSel = sel_registerName("setAllowsDisplayCompositing:");
+  using MsgSendResponds = BOOL (*)(void*, SEL, SEL);
+  if (reinterpret_cast<MsgSendResponds>(objc_msgSend)(layer, sel_registerName("respondsToSelector:"),
+                                                      setCompositingSel) == NO) {
+    return;
+  }
+  using MsgSendVoidBool = void (*)(void*, SEL, BOOL);
+  reinterpret_cast<MsgSendVoidBool>(objc_msgSend)(layer, setCompositingSel, enabled ? YES : NO);
 }
 #endif
 
