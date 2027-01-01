@@ -12,8 +12,16 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+// <winsock2.h> pulls in <windows.h>, whose Win32 macros collide with engine method names
+// (e.g. EngineRuntime::CreateWindow).
+#ifdef CreateWindow
+#undef CreateWindow
+#endif
 using socket_t = SOCKET;
 using io_size_t = int;
 using io_ssize_t = int;
