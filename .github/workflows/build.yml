@@ -580,31 +580,7 @@ jobs:
       - name: clang-tidy (changed lines, blocking)
         if: matrix.platform == 'linux' && matrix.preset == 'player-debug' && github.event_name == 'pull_request'
         shell: bash
-        run: |
-          base="${{ github.event.pull_request.base.sha }}"
-          changed="$(git diff --name-only --diff-filter=ACMR "$base"...HEAD -- 'src/*' 'tests/*' 'examples/*' | grep -E '\.cpp$' | grep -v '^tests/fuzz/' || true)"
-          if [ -z "$changed" ]; then
-            echo "No changed .cpp files to lint."
-            exit 0
-          fi
-          printf 'tidying changed lines in:\n%s\n' "$(printf '  %s\n' $changed)"
-          diff_tool="$(find /usr/lib/llvm-18 -name 'clang-tidy-diff.py' 2>/dev/null | head -1)"
-          if [ -z "$diff_tool" ]; then
-            diff_tool="$RUNNER_TEMP/clang-tidy-diff.py"
-            curl -fsSL https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-18.1.8/clang-tools-extra/clang-tidy/tool/clang-tidy-diff.py -o "$diff_tool"
-          fi
-          report="$(git diff -U0 "$base"...HEAD -- $changed \
-            | python3 "$diff_tool" -p1 -j0 -path "build/lint" -clang-tidy-binary clang-tidy-18 2>&1)" || true
-          printf '%s\n' "$report"
-          # Fail on any lint finding OR any [clang-diagnostic-*] compiler/parse error in repo files
-          # (exclude third-party vcpkg_installed headers such as sol2/clang-18 overload quirks).
-          findings="$(printf '%s\n' "$report" \
-            | grep -E '(^[^ ]+:[0-9]+:[0-9]+: (warning|error):|error:.*\[clang-diagnostic-)' \
-            | grep -v '/vcpkg_installed/' || true)"
-          if [ -n "$findings" ]; then
-            echo "::error::clang-tidy reported issues or diagnostic errors on changed lines (see log above)."
-            exit 1
-          fi
+        run: ./scripts/lint-diff.sh "${{ github.event.pull_request.base.sha }}" build/lint
 
       # Minimal in-repo native game module check (ENG-DX-08): verifies CMake link visibility,
       # header hygiene, GameModuleHooks seam, and native C++/Lua component bindings.
@@ -856,8 +832,9 @@ jobs:
         run: |
           python3 scripts/check_architecture.py
 
-      - name: Check static license policy and scanner tests
+      - name: Check static license policy and script unit tests
         shell: bash
         run: |
           python3 -m unittest scripts/test_check_licenses.py
+          python3 -m unittest scripts/test_diff_coverage.py
           python3 scripts/check_licenses.py --static-only --scan-source
