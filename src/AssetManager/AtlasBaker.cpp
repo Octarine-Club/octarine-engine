@@ -4,9 +4,32 @@
 #include <cstring>
 #include <fstream>
 
-#define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "General/Logger.h"
+
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Weverything"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wall"
+#pragma GCC diagnostic ignored "-Wextra"
+#pragma GCC diagnostic ignored "-Wpedantic"
+#pragma GCC diagnostic ignored "-Wshadow"
+#pragma GCC diagnostic ignored "-Wconversion"
+#pragma GCC diagnostic ignored "-Wsign-conversion"
+#pragma GCC diagnostic ignored "-Wunused-function"
+#elif defined(_MSC_VER)
+#pragma warning(push, 0)
+#endif
+#define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb/stb_image_write.h"
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#elif defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 namespace {
 constexpr int kAtlasWidth = 512;
@@ -70,17 +93,25 @@ int ShelfPackGlyphs(std::vector<StagedGlyph>& staged) {
 }
 
 std::vector<std::uint8_t> CompositeAtlasPixels(const std::vector<StagedGlyph>& staged, const int atlasH) {
-  std::vector<std::uint8_t> pixels(static_cast<std::size_t>(kAtlasWidth) * atlasH * 4, 0);
+  constexpr auto kAtlasWidthU = static_cast<std::size_t>(kAtlasWidth);
+  const auto atlasHU = static_cast<std::size_t>(atlasH);
+  std::vector<std::uint8_t> pixels(kAtlasWidthU * atlasHU * 4U, 0);
   for (const auto& g : staged) {
+    if (g.w <= 0 || g.h <= 0 || g.atlasX < 0 || g.atlasY < 0) {
+      continue;
+    }
     // TTF_RenderGlyph_Blended yields an RGBA surface. Just memcpy each row at the destination
     // offset - same pixel format, no conversion needed.
     SDL_Surface* surf = g.surface;
     SDL_LockSurface(surf);
     const auto* src = static_cast<const std::uint8_t*>(surf->pixels);
+    const auto glyphW = static_cast<std::size_t>(g.w);
+    const auto atlasXU = static_cast<std::size_t>(g.atlasX);
+    const auto atlasYU = static_cast<std::size_t>(g.atlasY);
     for (int row = 0; row < g.h; ++row) {
-      const int dstY = g.atlasY + row;
-      std::uint8_t* dst = pixels.data() + (static_cast<std::size_t>(dstY) * kAtlasWidth + g.atlasX) * 4;
-      std::memcpy(dst, src + static_cast<std::ptrdiff_t>(row) * surf->pitch, static_cast<std::size_t>(g.w) * 4);
+      const std::size_t dstY = atlasYU + static_cast<std::size_t>(row);
+      std::uint8_t* dst = pixels.data() + (dstY * kAtlasWidthU + atlasXU) * 4U;
+      std::memcpy(dst, src + static_cast<std::ptrdiff_t>(row) * surf->pitch, glyphW * 4U);
     }
     SDL_UnlockSurface(surf);
   }
