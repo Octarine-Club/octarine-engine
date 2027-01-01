@@ -13,15 +13,29 @@ on:
     paths:
       - 'src/ECS/**'
       - 'src/General/ThreadPool*'
+      - 'src/General/FrameAllocTracker*'
+      - 'src/General/TraceRecorder*'
+      - 'src/General/Logger*'
+      - 'src/General/FileWatcher*'
       - 'src/Systems/KDTreeCollisionSystem*'
       - 'src/Systems/CollisionResponse*'
+      - 'src/Systems/AudioSystem*'
+      - 'src/Systems/Particles/**'
       - 'src/Dev/DevListenServer*'
+      - 'src/Dev/DevListenDispatch*'
       - 'tests/CommandBufferTest.cpp'
       - 'tests/SimulationFuzzTest.cpp'
       - 'tests/KDTreeCollisionSystemTest.cpp'
       - 'tests/CollisionResponseTest.cpp'
       - 'tests/DevListenServerTest.cpp'
       - 'tests/UserSettingsTest.cpp'
+      - 'tests/AudioSystemsTest.cpp'
+      - 'tests/LoggerTest.cpp'
+      - 'tests/FileWatcherTest.cpp'
+      - 'tests/TraceAndTimingTest.cpp'
+      - 'tests/ParticleSystemTest.cpp'
+      - 'tests/ParticleWorldV2Test.cpp'
+      - 'tests/MemoryAndAllocTest.cpp'
       - 'tests/tsan.supp'
       - '.github/workflows/sanitize-tsan.yml'
 
@@ -97,7 +111,7 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             echo "Running targeted concurrency test suite under TSan..."
-            ctest --test-dir build/player-debug -R "^(CommandBufferTest|SimulationFuzzTest|KDTreeCollisionSystemTest|CollisionResponseTest|DevListenServerTest|UserSettingsTest)$" --output-on-failure
+            ctest --test-dir build/player-debug -R "^(CommandBufferTest|SimulationFuzzTest|KDTreeCollisionSystemTest|CollisionResponseTest|DevListenServerTest|UserSettingsTest|AudioSystemsTest|LoggerTest|FileWatcherTest|TraceAndTimingTest|ParticleSystemTest|ParticleWorldV2Test|MemoryAndAllocTest)$" --no-tests=error --output-on-failure
           else
             ctest --test-dir build/player-debug --output-on-failure
           fi
