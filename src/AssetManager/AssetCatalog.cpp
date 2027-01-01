@@ -9,7 +9,9 @@
 #include <limits>
 #include <optional>
 #include <sol/sol.hpp>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include "AssetManager/AssetPak.h"
 #include "Crypto/LuaProtect.h"
@@ -743,9 +745,8 @@ void AssetCatalog::InstallLuaIdTable(sol::state& lua, const std::string& globalN
   // Raise on any key not backed by a real asset id — turns a typo into an immediate scripting
   // error rather than a silent bad-string load downstream.
   sol::table meta = lua.create_table();
-  meta.set_function("__index", [](sol::this_state ts, const sol::table&, const std::string& key) -> sol::object {
-    luaL_error(ts, "Unknown asset id: '%s'", key.c_str());
-    return sol::lua_nil;
+  meta.set_function("__index", [](const sol::table&, const std::string_view key) -> sol::object {
+    throw std::runtime_error("Unknown asset id: '" + std::string(key) + "'");
   });
   ids[sol::metatable_key] = meta;
 

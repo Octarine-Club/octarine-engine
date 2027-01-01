@@ -49,10 +49,15 @@ std::string ResolveDofilePath(const std::string& rawPath, const AssetManager* as
   return norm.string();
 }
 
-int LuaDofileViaSDL(lua_State* L) {
-  std::size_t plen = 0;
-  const char* p = luaL_checklstring(L, 1, &plen);
-  const std::string rawPath(p, plen);
+int PushDofileError(lua_State* L, const std::string& msg) {
+  luaL_where(L, 1);
+  lua_pushlstring(L, msg.data(), msg.size());
+  lua_concat(L, 2);
+  return -1;
+}
+
+int TryDofileViaSDL(lua_State* L, const char* rawPathCStr, const std::size_t rawPathLen) {
+  const std::string rawPath(rawPathCStr, rawPathLen);
 
   lua_getfield(L, LUA_REGISTRYINDEX, "octarine_assets");
   const auto* assets = static_cast<const AssetManager*>(lua_touserdata(L, -1));
@@ -60,17 +65,17 @@ int LuaDofileViaSDL(lua_State* L) {
 
   const std::string path = ResolveDofilePath(rawPath, assets);
   if (path.empty()) {
-    return luaL_error(L, "dofile: rejected path '%s'", rawPath.c_str());
+    return PushDofileError(L, "dofile: rejected path '" + rawPath + "'");
   }
 
   auto bytes = ReadFileViaSDL(path, assets);
   if (!bytes) {
-    return luaL_error(L, "dofile: cannot open '%s'", path.c_str());
+    return PushDofileError(L, "dofile: cannot open '" + path + "'");
   }
   const bool wasScrambledOct = bytes->size() >= 4 && std::memcmp(bytes->data(), "\x1bOCT", 4) == 0;
   const bool requireProtected = (assets != nullptr && assets->GetAssetPak() != nullptr);
   if (!DecryptLuaBytes(*bytes, requireProtected)) {
-    return luaL_error(L, "dofile: rejected unprotected or corrupted script '%s'", path.c_str());
+    return PushDofileError(L, "dofile: rejected unprotected or corrupted script '" + path + "'");
   }
 
   lua_settop(L, 0);
@@ -82,13 +87,27 @@ int LuaDofileViaSDL(lua_State* L) {
   std::fill(bytes->begin(), bytes->end(), '\0');
   bytes->clear();
   if (loadRc != 0) {
-    return luaL_error(L, "dofile load '%s': %s", path.c_str(), lua_tostring(L, -1));
+    const char* err = lua_tostring(L, -1);
+    return PushDofileError(L, "dofile load '" + path + "': " + (err != nullptr ? err : ""));
   }
   if (lua_pcall(L, 0, LUA_MULTRET, msghIdx) != 0) {
-    return luaL_error(L, "dofile run '%s': %s", path.c_str(), lua_tostring(L, -1));
+    const char* err = lua_tostring(L, -1);
+    return PushDofileError(L, "dofile run '" + path + "': " + (err != nullptr ? err : ""));
   }
   lua_remove(L, msghIdx);
   return lua_gettop(L);
+}
+
+int LuaDofileViaSDL(lua_State* L) {
+  // Keep only trivial POD locals in this frame: C Lua longjmp in luaL_checklstring/lua_error
+  // would otherwise bypass C++ destructors and leak heap-backed strings.
+  std::size_t plen = 0;
+  const char* p = luaL_checklstring(L, 1, &plen);
+  const int rc = TryDofileViaSDL(L, p, plen);
+  if (rc < 0) {
+    return lua_error(L);
+  }
+  return rc;
 }
 
 #ifndef OCTARINE_SHIPPED
