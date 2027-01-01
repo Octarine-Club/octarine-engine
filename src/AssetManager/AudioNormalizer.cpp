@@ -93,10 +93,10 @@ bool ReadWav(const std::string& path, WavData& out) {
     f.seekg(static_cast<std::streamoff>(h.fmtSize - 16U), std::ios::cur);
   }
   // Walk subchunks until `data` is found - some encoders emit LIST/INFO before data.
-  char tag[4];
+  char tag[4]{};
   std::uint32_t sz = 0;
   while (f.read(tag, 4)) {
-    f.read(reinterpret_cast<char*>(&sz), 4);
+    if (!f.read(reinterpret_cast<char*>(&sz), 4)) break;
     if (std::memcmp(tag, "data", 4) == 0) break;
     f.seekg(static_cast<std::streamoff>(sz), std::ios::cur);
   }
@@ -104,9 +104,10 @@ bool ReadWav(const std::string& path, WavData& out) {
     Logger::Warn("AudioNormalizer: " + path + " has no data chunk");
     return false;
   }
+  constexpr std::size_t kMaxWavDataBytes = std::size_t{256} * 1024U * 1024U;
   const std::size_t sampleCount = static_cast<std::size_t>(sz) / sizeof(std::int16_t);
   const std::size_t bytesToRead = sampleCount * sizeof(std::int16_t);
-  if (bytesToRead > static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max())) {
+  if (bytesToRead > kMaxWavDataBytes) {
     Logger::Warn("AudioNormalizer: data chunk too large in " + path);
     return false;
   }

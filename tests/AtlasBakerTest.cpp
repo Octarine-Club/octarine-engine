@@ -200,6 +200,29 @@ void TestBakeAndGlyphAtlasRoundTrip(const std::vector<unsigned char>& ttfBytes, 
   Check(movedAssign.Find(0x10FFFDU) == nullptr, "GlyphAtlas::Find returns nullptr for unbaked codepoint");
 }
 
+void TestGlyphAtlasLoadErrorPaths() {
+  GlyphAtlas atlas;
+  const char dummyLua[] = "return { glyphs = {} }";
+  const char badPng[] = "not_a_png_payload";
+
+  // Null PNG or Lua IO stream closes the non-null peer and fails cleanly.
+  SDL_IOStream* luaOnly = SDL_IOFromConstMem(dummyLua, sizeof(dummyLua) - 1U);
+  Check(!atlas.Load(nullptr, luaOnly, "null.png", "dummy.lua"), "GlyphAtlas::Load rejects null pngIo");
+
+  SDL_IOStream* pngOnly = SDL_IOFromConstMem(badPng, sizeof(badPng) - 1U);
+  Check(!atlas.Load(pngOnly, nullptr, "bad.png", "null.lua"), "GlyphAtlas::Load rejects null luaIo");
+
+  // 0-byte PNG fails cleanly.
+  SDL_IOStream* emptyPngIo = SDL_IOFromConstMem(badPng, 0U);
+  SDL_IOStream* luaIo1 = SDL_IOFromConstMem(dummyLua, sizeof(dummyLua) - 1U);
+  Check(!atlas.Load(emptyPngIo, luaIo1, "empty.png", "dummy.lua"), "GlyphAtlas::Load rejects empty PNG");
+
+  // Corrupt PNG fails stbi_load_from_memory cleanly.
+  SDL_IOStream* badPngIo = SDL_IOFromConstMem(badPng, sizeof(badPng) - 1U);
+  SDL_IOStream* luaIo2 = SDL_IOFromConstMem(dummyLua, sizeof(dummyLua) - 1U);
+  Check(!atlas.Load(badPngIo, luaIo2, "corrupt.png", "dummy.lua"), "GlyphAtlas::Load rejects corrupt PNG bytes");
+}
+
 }  // namespace
 
 OCTARINE_TEST_SUITE(AtlasBakerTest) {
@@ -223,6 +246,7 @@ OCTARINE_TEST_SUITE(AtlasBakerTest) {
   }
 
   TestBakeAndGlyphAtlasRoundTrip(ttfBytes, tmp.path);
+  TestGlyphAtlasLoadErrorPaths();
 
   return octarine::test::ReportSummary("AtlasBakerTest");
 }
