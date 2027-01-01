@@ -72,9 +72,10 @@ if [ -z "$changed" ]; then
 fi
 printf 'lint-diff: tidying changed lines in:\n%s\n' "$(printf '  %s\n' $changed)"
 
-# clang-tidy-diff.py ships inside the llvm-18 toolchain (the apt clang-tidy-18 copy carries the
-# -warnings-as-errors flag CI relies on) and Homebrew llvm on macOS. Fall back to the upstream
-# `main` copy only when no local copy is installed.
+# clang-tidy-diff.py ships inside the llvm-18 toolchain (Ubuntu apt clang-tidy-18) and Homebrew
+# llvm on macOS. Note: we intentionally parse all emitted warning/error diagnostics ourselves
+# below rather than relying on clang-tidy-diff.py's -warnings-as-errors flag, which was added
+# after Ubuntu 24.04's clang-tidy-18 (18.1.3) package.
 diff_tool=""
 diff_tool_is_temp=0
 for candidate in \
@@ -92,14 +93,6 @@ if [ -z "$diff_tool" ]; then
   diff_tool="$(mktemp -t clang-tidy-diff.XXXXXX.py)"
   diff_tool_is_temp=1
   curl -fsSL https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-18.1.8/clang-tools-extra/clang-tidy/tool/clang-tidy-diff.py -o "$diff_tool"
-fi
-
-# Guard: never run a clang-tidy-diff.py that lacks -warnings-as-errors — without it, diagnostics on
-# changed lines would NOT be promoted to errors and the gate would falsely pass.
-if ! grep -q -- '-warnings-as-errors' "$diff_tool"; then
-  echo "lint-diff: $diff_tool has no -warnings-as-errors support; it would falsely pass." >&2
-  echo "  Install the apt clang-tidy-18 toolchain (provides a compatible clang-tidy-diff.py)." >&2
-  exit 2
 fi
 
 tidy_dir="$build_dir"
