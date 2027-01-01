@@ -5,6 +5,7 @@
 // builds it. Test spawns the server on an ephemeral port, dials in over loopback, and validates
 // the hello + ping ops round-trip.
 
+#include "Dev/DevListenDispatch.h"
 #include "Dev/DevListenServer.h"
 
 #ifdef _WIN32
@@ -29,16 +30,31 @@ using io_ssize_t = ssize_t;
 constexpr socket_t kInvalidSocket = -1;
 #endif
 
+#include <SDL3/SDL.h>
+
 #include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <sol/sol.hpp>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "AssetManager/AssetManager.h"
+#include "Components/NameComponent.h"
+#include "Components/PositionComponent.h"
+#include "ECS/Registry.h"
+#include "Game/EngineContext.h"
+#include "Game/Game.h"
+#include "Game/GameConfig.h"
+#include "General/Utf8Path.h"
+#include "Lua/HotReload/ScriptHotReload.h"
+#include "TestBuildConfig.h"
 #include "TestHarness.h"
 
 namespace {
@@ -150,6 +166,212 @@ std::string RoundTrip(std::uint16_t port, std::uint32_t op, const std::string& b
     return {};
   }
   return out;
+}
+
+std::vector<char> ToBody(const std::string& s) { return {s.begin(), s.end()}; }
+
+std::vector<char> MakePushBody(const std::string& relPath, const std::string& payload) {
+  std::vector<char> out(sizeof(std::uint32_t) + relPath.size() + payload.size());
+  const auto pathLen = static_cast<std::uint32_t>(relPath.size());
+  std::memcpy(out.data(), &pathLen, sizeof(pathLen));
+  std::memcpy(out.data() + sizeof(pathLen), relPath.data(), relPath.size());
+  if (!payload.empty()) {
+    std::memcpy(out.data() + sizeof(pathLen) + relPath.size(), payload.data(), payload.size());
+  }
+  return out;
+}
+
+void TestDevListenDispatchRouting() {
+  using namespace octarine::dev;
+  namespace fs = std::filesystem;
+
+  const fs::path tmpRoot = fs::temp_directory_path() / "octarine_dev_listen_dispatch_test";
+  std::error_code ec;
+  fs::remove_all(tmpRoot, ec);
+  fs::create_directories(tmpRoot / "assets" / "images", ec);
+  struct ScopedCleanup {
+    fs::path dir;
+    ~ScopedCleanup() {
+      std::error_code rmEc;
+      fs::remove_all(dir, rmEc);
+    }
+  };
+  const ScopedCleanup cleanup{tmpRoot};
+
+  Registry registry;
+  sol::state lua;
+  lua.open_libraries(sol::lib::base, sol::lib::string, sol::lib::math, sol::lib::table);
+
+  auto invoke = [](const CommandHandler& h, const OpCode op, const std::vector<char>& body, std::uint32_t& replyOp,
+                   std::string& replyBody) {
+    replyOp = 0;
+    replyBody.clear();
+    h(op, body, replyOp, replyBody);
+  };
+
+  CommandHandler handler = MakeEngineCommandHandler(registry, lua, nullptr);
+  std::uint32_t replyOp = 0;
+  std::string replyBody;
+
+  // 1. EvalLua: string, bool true/false, double, nil/table, and runtime error.
+  invoke(handler, OpCode::EvalLua, ToBody("return 'hello'"), replyOp, replyBody);
+  Check(replyOp == static_cast<std::uint32_t>(OpCode::EvalLua) && replyBody == "\1hello",
+        "Dispatch EvalLua stringifies string result");
+
+  invoke(handler, OpCode::EvalLua, ToBody("return true"), replyOp, replyBody);
+  Check(replyBody == "\1true", "Dispatch EvalLua stringifies true");
+
+  invoke(handler, OpCode::EvalLua, ToBody("return false"), replyOp, replyBody);
+  Check(replyBody == "\1false", "Dispatch EvalLua stringifies false");
+
+  invoke(handler, OpCode::EvalLua, ToBody("return 42.5"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\1' && replyBody.find("42.5") != std::string::npos,
+        "Dispatch EvalLua stringifies numeric result");
+
+  invoke(handler, OpCode::EvalLua, ToBody("return { a = 1 }"), replyOp, replyBody);
+  Check(replyBody == "\1", "Dispatch EvalLua returns empty ok payload for table result");
+
+  invoke(handler, OpCode::EvalLua, ToBody("error('boom')"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\0' && replyBody.find("boom") != std::string::npos,
+        "Dispatch EvalLua returns ErrReply with Lua error text");
+
+  // 2. ReloadScene with missing SceneLoader*.
+  invoke(handler, OpCode::ReloadScene, {}, replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\0' && replyBody.find("no scene loader") != std::string::npos,
+        "Dispatch ReloadScene rejects missing SceneLoader");
+
+  // 3. PushScript / PushAsset error cases: truncated body, bad length, missing AssetManager.
+  invoke(handler, OpCode::PushScript, {'x'}, replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\0', "Dispatch PushScript rejects <4-byte body");
+
+  {
+    std::vector<char> overLen(4, '\0');
+    const std::uint32_t huge = 9999U;
+    std::memcpy(overLen.data(), &huge, sizeof(huge));
+    invoke(handler, OpCode::PushScript, overLen, replyOp, replyBody);
+    Check(!replyBody.empty() && replyBody[0] == '\0', "Dispatch PushScript rejects out-of-bounds path_len");
+  }
+
+  invoke(handler, OpCode::PushScript, MakePushBody("scripts/a.lua", "return 1"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\0', "Dispatch PushScript rejects missing AssetManager base path");
+
+  invoke(handler, OpCode::PushAsset, {'a'}, replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\0', "Dispatch PushAsset rejects malformed push body");
+
+  // Wire AssetManager + GameConfig + software SDL_Renderer + ScriptHotReload for valid push tests.
+  {
+    std::ofstream cfgOut(tmpRoot / "config.ini", std::ios::trunc);
+    cfgOut << "Title = DispatchTest\nStartupScript = main.lua\n";
+  }
+  GameConfig config;
+  Check(config.LoadConfigFromFile(octarine::PathToUtf8(tmpRoot)), "Loaded GameConfig for DispatchTest");
+  auto& assets = registry.Set<AssetManager>(AssetManager{});
+  assets.LoadGameConfig(config);
+
+  SDL_Surface* surf = SDL_CreateSurface(32, 32, SDL_PIXELFORMAT_RGBA32);
+  SDL_Renderer* swRenderer = (surf != nullptr) ? SDL_CreateSoftwareRenderer(surf) : nullptr;
+  EngineContext engineCtx{};
+  engineCtx.sdlRenderer = swRenderer;
+  registry.Set<EngineContext>(engineCtx);
+  registry.Set<ScriptHotReload>(ScriptHotReload{});
+  registry.Set<octarine::LuaScriptHotReloadTracker>(octarine::LuaScriptHotReloadTracker{});
+
+  // Path traversal rejected by sandbox.
+  invoke(handler, OpCode::PushScript, MakePushBody("../escape.lua", "return 0"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\0', "Dispatch PushScript rejects ../ sandbox traversal");
+
+  // Valid PushScript creates nested dirs, writes bytes, and runs hot-reload hooks.
+  invoke(handler, OpCode::PushScript, MakePushBody("scripts/nested/pushed.lua", "return 123\n"), replyOp, replyBody);
+  Check(replyBody == "\1scripts/nested/pushed.lua", "Dispatch PushScript writes inside project sandbox");
+  Check(fs::is_regular_file(tmpRoot / "scripts" / "nested" / "pushed.lua", ec), "Pushed script file exists on disk");
+
+  // PushAsset traversal rejected & valid PushAsset succeeds.
+  invoke(handler, OpCode::PushAsset, MakePushBody("../evil.png", "abc"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\0', "Dispatch PushAsset rejects ../ sandbox traversal");
+
+  const fs::path fixtureHero = fs::path(ASSET_TEST_FIXTURE_DIR) / "images" / "hero.png";
+  std::ifstream heroIn(fixtureHero, std::ios::binary);
+  const std::string heroBytes((std::istreambuf_iterator<char>(heroIn)), std::istreambuf_iterator<char>());
+  invoke(handler, OpCode::PushAsset, MakePushBody("assets/images/pushed_hero.png", heroBytes), replyOp, replyBody);
+  Check(replyBody == "\1assets/images/pushed_hero.png", "Dispatch PushAsset writes and reloads asset cleanly");
+  Check(fs::is_regular_file(tmpRoot / "assets" / "images" / "pushed_hero.png", ec), "Pushed asset file exists");
+
+  // 4. Inspect endpoints: summary, entities, hash variants, entity:<id>, query:<names>, unknown mode.
+  const Entity ent = registry.CreateEntity();
+  registry.AddComponent<PositionComponent>(ent, PositionComponent(glm::vec2{12.0F, 34.0F}));
+  registry.AddComponent<NameComponent>(ent, NameComponent{"dispatch_unit"});
+  registry.ValidateInvariants();
+
+  invoke(handler, OpCode::Inspect, {}, replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\1', "Dispatch Inspect empty body returns summary");
+
+  invoke(handler, OpCode::Inspect, ToBody("summary\r\n "), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\1', "Dispatch Inspect trims trailing CR/LF/spaces on summary");
+
+  invoke(handler, OpCode::Inspect, ToBody("entities"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\1' && replyBody.find(std::to_string(ent.GetId())) != std::string::npos,
+        "Dispatch Inspect entities dumps registered entity id");
+
+  invoke(handler, OpCode::Inspect, ToBody("hash"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\1' && replyBody.size() > 1, "Dispatch Inspect hash returns state hash");
+
+  invoke(handler, OpCode::Inspect, ToBody("hash:100"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\1', "Dispatch Inspect hash:100 succeeds");
+
+  invoke(handler, OpCode::Inspect, ToBody("hash:-5"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\1', "Dispatch Inspect hash:-5 falls back safely to default precision");
+
+  invoke(handler, OpCode::Inspect, ToBody("hash:1e9"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\1', "Dispatch Inspect hash:1e9 clamps safely to default precision");
+
+  invoke(handler, OpCode::Inspect, ToBody("entity:" + std::to_string(ent.id)), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\1' && replyBody.find("dispatch_unit") != std::string::npos,
+        "Dispatch Inspect entity:<id> dumps matching entity");
+
+  invoke(handler, OpCode::Inspect, ToBody("query:Position,Name"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\1', "Dispatch Inspect query:Position,Name succeeds");
+
+  invoke(handler, OpCode::Inspect, ToBody("unknown_mode"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\0' && replyBody.find("unknown inspect mode") != std::string::npos,
+        "Dispatch Inspect rejects unknown mode");
+
+  // 5. Step / Pause / Capture with null Game* + unknown OpCode.
+  invoke(handler, OpCode::Step, ToBody("2 0.016"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\0' && replyBody.find("no game instance") != std::string::npos,
+        "Dispatch Step rejects null Game*");
+
+  invoke(handler, OpCode::Pause, ToBody("1"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\0' && replyBody.find("no game instance") != std::string::npos,
+        "Dispatch Pause rejects null Game*");
+
+  invoke(handler, OpCode::Capture, ToBody("out.bmp"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\0' && replyBody.find("no game instance") != std::string::npos,
+        "Dispatch Capture rejects null Game*");
+
+  invoke(handler, OpCode::Invalid, {}, replyOp, replyBody);
+  Check(replyOp == kErrorReplyOp && replyBody.empty(), "Dispatch unknown/Invalid OpCode returns kErrorReplyOp");
+
+  // 6. Pause & Capture against a default-constructed Game (exercises pause toggle, empty capture path, failed capture).
+  Game game;
+  CommandHandler gameHandler = MakeEngineCommandHandler(registry, lua, &game);
+
+  invoke(gameHandler, OpCode::Pause, ToBody("1"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\1', "Dispatch Pause with Game* succeeds");
+
+  invoke(gameHandler, OpCode::Pause, {}, replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\1', "Dispatch Pause query with empty body succeeds");
+
+  invoke(gameHandler, OpCode::Capture, ToBody("   \r\n"), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\0' && replyBody.find("requires output path") != std::string::npos,
+        "Dispatch Capture rejects blank output path");
+
+  invoke(gameHandler, OpCode::Capture, ToBody(octarine::PathToUtf8(tmpRoot / "cap.bmp")), replyOp, replyBody);
+  Check(!replyBody.empty() && replyBody[0] == '\0' && replyBody.find("capture failed") != std::string::npos,
+        "Dispatch Capture reports failure cleanly when FrameLoop is not initialized");
+
+  assets.ClearAssets();
+  if (swRenderer != nullptr) SDL_DestroyRenderer(swRenderer);
+  if (surf != nullptr) SDL_DestroySurface(surf);
 }
 }  // namespace
 
@@ -285,6 +507,8 @@ OCTARINE_TEST_SUITE(DevListenServerTest) {
   // Restart on a fresh port to confirm Stop+Start cycle is clean.
   Check(server.Start(opts), "Start() after Stop succeeds again");
   server.Stop();
+
+  TestDevListenDispatchRouting();
 
 #ifdef _WIN32
   ::WSACleanup();

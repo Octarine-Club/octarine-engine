@@ -205,6 +205,8 @@ set(OCTARINE_ENGINE_TEST_FILES
         AssetPipelineTest.cpp
         AssetPakTest.cpp
         AssetStoreTest.cpp
+        AtlasBakerTest.cpp
+        AssetHotReloadTest.cpp
         SceneSwapStressTest.cpp
         LuaApiSmokeTest.cpp
         LuaBehaviorTest.cpp
